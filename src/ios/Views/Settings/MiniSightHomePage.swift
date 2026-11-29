@@ -212,12 +212,17 @@ struct MiniSightDownloadPage: View {
     @State private var notice = ""
     @State private var failed = false
     @State private var importing = false
+    @State private var showWebsiteZip = false
     @State private var showFiles = false
+    @State private var drawPet = false
+    @State private var sketch = Array(repeating: 0, count: 256)
+    @State private var ink = 1
     @State private var showActionFolder = false
     @State private var showPhotos = false
     @State private var operation: MiniSightAssetOperation?
     @State private var downloader: MiniSightAssetDownload?
     @State private var thumbs: [String: UIImage] = [:]
+    @State private var websiteOutfits: [String: [MSWebsiteModel.OutfitChoice]] = [:]
 
     var body: some View {
         List {
@@ -231,18 +236,27 @@ struct MiniSightDownloadPage: View {
                 Picker("素材格式", selection: $kind) {
                     ForEach(MiniSightAssetCatalog.ImportKind.allCases) { Text($0.title).tag($0) }
                 }.disabled(importing)
-                TextField("图片、GIF 或 8×9 图集直链", text: $link)
+                if kind.wardrobe {
+                    Text("仅单张正面居中角色；按画面比例贴披肩和表情，不识别骨骼。生成新素材，原文件不变。")
+                        .font(.caption)
+                    Button("自画像素角色") { drawPet = true }.disabled(importing)
+                }
+                TextField("素材直链（网站 ZIP 须为 HTTPS）", text: $link)
                     .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                 Button("从链接添加") { importLink() }.disabled(importing || link.isEmpty)
+                Group { Button("从 HTTPS 直链添加网站 ZIP") { importLink(website: true) }.disabled(importing || link.isEmpty)
+                Button("选择已下载的网站 ZIP") { showWebsiteZip = true }.disabled(importing) }
                 Button("从相册添加") { showPhotos = true }.disabled(importing)
                 Button("从文件添加图片 / GIF") { showFiles = true }.disabled(importing)
-                Button("从文件夹添加 JSON 动作包") { showActionFolder = true }.disabled(importing)
+                Button("从文件夹添加动作包 / 网站模型") { showActionFolder = true }.disabled(importing)
                 if importing {
-                    HStack { ProgressView(); Button("取消") { if operation?.cancel() == true { notice = "正在取消…" } } }
+                    HStack { ProgressView(); Button("取消") {
+                        if let op = operation { notice = op.cancel() ? "正在取消…" : "已进入原子提交，完成后可删除；尚未切换当前宠物。" }
+                    }.disabled(operation == nil) }
                 }
                 if !notice.isEmpty { Text(notice).font(.caption).foregroundStyle(failed ? Color.red : Color.secondary) }
             } header: { Text("添加素材") } footer: {
-                Text("原静态图和已知 8×9 图集导入不变。单个 GIF 保留帧时长并明确映射为 idle；相册可能转换 GIF，保留动画请优先用文件。JSON 包请选择根目录含 actions.json 的文件夹，资源仅用相对路径，role 须显式填写且至少含 idle（可选 music），不会按文件名猜动作。所有资源先复制、校验再添加，不覆盖原素材；添加后点列表才切换。ZIP、网页素材包、视频/WebM、任意图集自动拆分和远程 JSON 包均不支持。")
+                Text("原静态图和已知 8×9 图集导入不变。单个 GIF 保留帧时长并明确映射为 idle；相册可能转换 GIF，保留动画请优先用文件。JSON 包请选择根目录含 actions.json 的文件夹，资源仅用相对路径，role 须显式填写且至少含 idle（可选 music），不会按文件名猜动作。所有资源先复制、校验再添加，不覆盖原素材；添加后点列表才切换。网站 ZIP 支持 PetDFY-assets 和兼容静态角色子集，不运行网页脚本。仅已校验大肥鱼版本生成部件动作；未知角色只保留静态部件，不套人形骨架。不支持动态表情、弹簧及网格变形。长按添加其他套装会生成独立条目，不自动切换。视频/WebM、任意图集自动拆分和远程 JSON 包均不支持。")
             }
             Section {
                 TextField("素材目录地址（可选记录）", text: $config.downloadSource)
@@ -275,7 +289,16 @@ struct MiniSightDownloadPage: View {
                         .buttonStyle(.plain)
                         .disabled(importing || item.metadata == nil)
                         .contextMenu {
+                            if let outfits = websiteOutfits[item.id], outfits.count > 1 {
+                                Menu("原模型衣服 · 添加后点选切换") {
+                                    ForEach(outfits) { outfit in
+                                        Button(outfit.title) { addOutfit(item, outfitID: outfit.id) }
+                                            .disabled(importing)
+                                    }
+                                }
+                            }
                             Button(role: .destructive) { remove(item) } label: { Label("删除", systemImage: "trash") }
+                                .disabled(importing)
                         }
                     }
                 }
@@ -285,8 +308,57 @@ struct MiniSightDownloadPage: View {
         .navigationTitle("添加素材")
         .onAppear { reload() }
         .onDisappear { _ = operation?.cancel() }
+        .sheet(isPresented: $showWebsiteZip) {
+            MiniSightFilePicker(contentTypes: [.zip], asCopy: false, onCancel: { showWebsiteZip = false }) { url in
+                showWebsiteZip = false
+                let op = begin()
+                MiniSightAssetCatalog.io.async {
+                    do {
+                        try op.check()
+                        complete(.success(try MSWebsiteModel.importZipFile(url, operation: op)))
+                    } catch { complete(.failure(error)) }
+                }
+            }
+        }
         .sheet(isPresented: $showFiles) {
             MiniSightFilePicker(onCancel: { showFiles = false }) { file in showFiles = false; importFile(file) }
+        }
+        .sheet(isPresented: $drawPet) {
+            VStack {
+                Text("自画角色 · 16×16").font(.headline)
+                Text("将脸画在上半部中央，肩部画在中线下方。")
+                Canvas { context, size in
+                    let cell = size.width / 16
+                    for (i, color) in sketch.enumerated() where color != 0 {
+                        let rect = CGRect(x: CGFloat(i%16)*cell, y: CGFloat(i/16)*cell, width: cell, height: cell)
+                        context.fill(Path(rect), with: .color(Color(uiColor: Self.inks[color])))
+                    }
+                }.frame(width: 256,height: 256).background(Color.secondary.opacity(0.12))
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                        let p = value.location
+                        guard p.x >= 0, p.y >= 0, p.x < 256, p.y < 256 else { return }
+                        sketch[Int(p.y/16)*16+Int(p.x/16)] = ink
+                    })
+                Picker("画笔", selection: $ink) {
+                    Text("擦除").tag(0); Text("栗色").tag(1); Text("奶油").tag(2); Text("黑色").tag(3)
+                }.pickerStyle(.segmented)
+                Button("添加动作版") {
+                    let cells = sketch, selected = kind, op = begin()
+                    drawPet = false
+                    MiniSightAssetCatalog.io.async {
+                        do {
+                            let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1; fmt.opaque = false
+                            let png = UIGraphicsImageRenderer(size: CGSize(width: 16,height: 16),format: fmt).pngData { ctx in
+                                for (i,k) in cells.enumerated() where k != 0 {
+                                    Self.inks[k].setFill(); ctx.fill(CGRect(x: i%16,y: i/16,width: 1,height: 1))
+                                }
+                            }
+                            complete(.success(try MiniSightAssetCatalog.importData(png, kind: selected, title: "自画角色", operation: op)))
+                        } catch { complete(.failure(error)) }
+                    }
+                }.disabled(!sketch.contains(where: { $0 != 0 }))
+                Button("返回") { drawPet = false }
+            }.padding()
         }
         .sheet(isPresented: $showActionFolder) {
             MiniSightFilePicker(contentTypes: [.folder], asCopy: false, onCancel: { showActionFolder = false }) { root in
@@ -318,6 +390,7 @@ struct MiniSightDownloadPage: View {
             }
         }
     }
+    private static let inks: [UIColor] = [.clear, .brown, UIColor(red: 1, green: 0.88, blue: 0.69, alpha: 1), .black]
     private func begin() -> MiniSightAssetOperation {
         let op = MiniSightAssetOperation()
         operation = op; importing = true; failed = false; notice = "正在读取素材…"
@@ -335,16 +408,18 @@ struct MiniSightDownloadPage: View {
             } catch { complete(.failure(error)) }
         }
     }
-    private func importLink() {
+    private func importLink(website: Bool = false) {
         do {
             let url = try MiniSightAssetCatalog.inputURL(link)
+            guard !website || url.scheme?.lowercased() == "https" else { throw MiniSightAssetCatalog.Failure.invalidURL }
             let op = begin(), selectedKind = kind
-            let download = MiniSightAssetDownload(operation: op, progress: { count, expected in
+            let download = MiniSightAssetDownload(operation: op, website: website, progress: { count, expected in
                 DispatchQueue.main.async { notice = expected > 0 ? "下载中 \(count * 100 / max(Int(expected), 1))%" : "下载中 \(count / 1024) KB" }
             }, completion: { result in
                 MiniSightAssetCatalog.io.async {
                     do {
-                        let item = try MiniSightAssetCatalog.importData(result.get(), kind: selectedKind, title: "链接素材", operation: op)
+                        let data = try result.get()
+                        let item = website ? try MSWebsiteModel.importZip(data, operation: op) : try MiniSightAssetCatalog.importData(data, kind: selectedKind, title: "链接素材", operation: op)
                         complete(.success(item))
                     } catch { complete(.failure(error)) }
                 }
@@ -373,13 +448,24 @@ struct MiniSightDownloadPage: View {
             do {
                 let snapshot = try MiniSightAssetCatalog.snapshot()
                 var images: [String: UIImage] = [:]
+                var outfits: [String: [MSWebsiteModel.OutfitChoice]] = [:]
                 for item in snapshot.items {
+                    if let choices = try? MSWebsiteModel.outfits(in: item) { outfits[item.id] = choices }
                     if let image = try? MiniSightAssetCatalog.preview(at: MiniSightAssetCatalog.dir.appendingPathComponent(item.name), variant: item.variant) {
                         images[item.id] = image
                     }
                 }
-                DispatchQueue.main.async { items = snapshot.items; thumbs = images; currentID = snapshot.currentID; canRestore = snapshot.canRestore }
+                DispatchQueue.main.async { items = snapshot.items; thumbs = images; websiteOutfits = outfits; currentID = snapshot.currentID; canRestore = snapshot.canRestore }
             } catch { DispatchQueue.main.async { failed = true; notice = error.localizedDescription } }
+        }
+    }
+    private func addOutfit(_ item: MiniSightAssetCatalog.Item, outfitID: String) {
+        guard !importing else { return }
+        let op = begin()
+        MSDiagEvent("assets", "start", "ok", ["source": "settings", "reason": "website_outfit"])
+        MiniSightAssetCatalog.io.async {
+            do { complete(.success(try MSWebsiteModel.importOutfit(item, outfitID: outfitID, operation: op))) }
+            catch { complete(.failure(error)) }
         }
     }
     private func activate(_ item: MiniSightAssetCatalog.Item) {

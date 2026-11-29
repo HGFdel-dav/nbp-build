@@ -148,6 +148,9 @@ def definition(text,key):
 def translate(raw,owner):
     s=raw[raw.index('{')+1:-1].replace('self->','')
     s=re.sub(r'//[^\n]*|/\*.*?\*/','',s,flags=re.S)
+    # A diagnostic-only single-line branch still needs a C statement after its
+    # call is removed. Do not strip any behavioural condition or assignment.
+    s=s.replace('if (_dailyFallback) MSDiagEvent', 'MSDiagEvent')
     s=strip_call(strip_call(s,'MSDiagEvent'),'NSAssert')
     s=re.sub(r'NSString \*source = [^\n]*;','',s)
     # ObjC object reads have controllable fixture metadata, not fake asset decoding.
@@ -179,7 +182,7 @@ def translate(raw,owner):
     s=s.replace('UIBezierPath *stars','FixturePathData *stars')
     # Assignments still dispatch the real production setter/body where necessary.
     s=re.sub(r'_effects.musicPlaying = ([^;]+);',r'E_setMusicPlaying(\1);',s)
-    s=re.sub(r'(?:self|pet).center = ([^;]+);',r'FixtureSetCenter(\1);',s)
+    s=re.sub(r'(?<![\w>.])(?:_pet|self|pet)\.center = ([^;]+);',r'FixtureSetCenter(\1);',s)
     reads={'_effects.presentationBlocked':'FixtureBlocked()', '_effects.autonomyHeld':'E_autonomyHeld()',
       '_effects.landingRecoveryHeld':'E_landingRecoveryHeld()', '_effects.hasActions':'E.ownsSprite',
       '_effects.hasDailyActions':'FixtureHasDailyActions()',

@@ -37,12 +37,15 @@ enum MiniSightPetPalette: String, CaseIterable {
 /// performed on `io`, never in a SwiftUI body or a MainActor callback.
 enum MiniSightAssetCatalog {
     enum ImportKind: String, CaseIterable, Identifiable {
-        case auto, singleImage, petdex8x9
+        case auto, singleImage, petdex8x9, mintCape, roseCape
+        var wardrobe: Bool { self == .mintCape || self == .roseCape }
         var id: String { rawValue }
         var title: String {
             switch self {
             case .auto: return "自动识别（推荐）"
             case .singleImage: return "单张静态图片"
+            case .mintCape: return "单张角色 → 薄荷披肩动作版"
+            case .roseCape: return "单张角色 → 玫瑰披肩动作版"
             case .petdex8x9: return "8 列 × 9 行动作图集"
             }
         }
@@ -104,7 +107,7 @@ enum MiniSightAssetCatalog {
             (sourceKind == ImportKind.singleImage.rawValue
                 ? ((variants ?? 1) >= 1 && (variants ?? 1) <= 72 && (layoutVersion ?? 1) <= 4)
                 : ((variants ?? 72) == 72 && (layoutVersion ?? 1) <= 2)) &&
-            ImportKind(rawValue: sourceKind) != nil && sourceKind != ImportKind.auto.rawValue &&
+            [ImportKind.singleImage.rawValue, ImportKind.petdex8x9.rawValue].contains(sourceKind) &&
             bytes > 0 && bytes <= maxStoredBytes &&
             sha256.count == 64 && UUID(uuidString: revision) != nil && title.utf8.count <= 512 &&
             (actionPack == nil || (MiniSightActionImport.validReference(actionPack!, id: id) &&
@@ -320,19 +323,20 @@ enum MiniSightAssetCatalog {
         // Every new record is stored losslessly at its own resolution; the
         // renderer crops frames from it. Keeping the whole sheet is what the
         // user's import produced, not a second downscaled copy.
-        let maxPixel = 1536
+        let maxPixel = kind.wardrobe ? 192 : 1536
         let thumbnailOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel
         ]
-        guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) else {
+        guard let portrait = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) else {
             throw Failure.unreadable
         }
         try operation.check()
         // Keep the decoded resolution for every kind. Tiling a sheet into
         // 12x11 frames is what made the pet look like a static card.
+        let decoded = kind.wardrobe ? try wardrobeSheet(portrait, rose: kind == .roseCape, operation: operation) : portrait
         let canvasW = decoded.width
         let canvasH = decoded.height
         guard canvasW > 0, canvasH > 0,
@@ -355,20 +359,48 @@ enum MiniSightAssetCatalog {
         CGImageDestinationAddImage(writer, cg, nil)
         guard CGImageDestinationFinalize(writer), encoded.length <= maxStoredBytes else { throw Failure.verification }
         let output = encoded as Data
-        let name = String(title.prefix(100))
+        let name = String((title + (kind.wardrobe ? (kind == .roseCape ? " · 玫瑰披肩" : " · 薄荷披肩") : "")).prefix(100))
         var metadata = Metadata(id: UUID().uuidString, title: name.isEmpty ? "本地素材" : name,
                                 sourceKind: resolved.rawValue, bytes: output.count, sha256: digest(output),
                                 revision: UUID().uuidString, createdAt: Date().timeIntervalSince1970)
         if resolved == .singleImage {
             // 3 = one 8x9 animation sheet (row = action, column = frame).
             // 1 = an ordinary static picture, shown whole.
-            metadata.layoutVersion = packRatio ? 3 : 1
+            metadata.layoutVersion = (kind.wardrobe || packRatio) ? 3 : 1
             metadata.variants = 1
             metadata.selectedVariant = 0
         }
         try verify(output, metadata: metadata)
         try operation.check()
         return (output, metadata)
+    }
+
+    // Paint once during import, not on a display link. Use exactly the same
+    // storage inversion, verification and activation path as an imported atlas.
+    private static func wardrobeSheet(_ image: CGImage, rose: Bool,
+                                      operation: MiniSightAssetOperation) throws -> CGImage {
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        func bitmap(_ w: Int, _ h: Int) -> CGContext? {
+            CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info)
+        }
+        guard let input = bitmap(image.width,image.height), let sheet = bitmap(768,936),
+              let src = input.data?.assumingMemoryBound(to: UInt8.self),
+              let dst = sheet.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure.unreadable }
+        defer { withExtendedLifetime(input) {} }
+        input.draw(image, in: CGRect(x: 0,y: 0,width: image.width,height: image.height))
+        var bodyWidth: Int32 = 0, bodyHeight: Int32 = 0
+        guard MSWardrobeTrim(src, Int32(image.width), Int32(image.height), &bodyWidth, &bodyHeight) != 0 else { throw Failure.unreadable }
+        for row in 0..<9 {
+            try operation.check()
+            for col in 0..<8 {
+                MSWardrobePaint(src, bodyWidth, bodyHeight,
+                                dst.advanced(by: (row*104*768 + col*96)*4), 768*4,
+                                Int32(row), Int32(col), rose ? 1 : 0)
+            }
+        }
+        guard let atlas = sheet.makeImage() else { throw Failure.unreadable }
+        return atlas
     }
 
     private static func verify(_ data: Data, metadata: Metadata) throws {
@@ -659,6 +691,7 @@ enum MiniSightAssetCatalog {
         // and known Petdex inputs continue through the unchanged old pipeline.
         if let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
            CGImageSourceGetType(source) as String? == "com.compuserve.gif" {
+            guard !kind.wardrobe else { throw Failure.format }
             let staged = try MiniSightActionImport.temporary()
             defer { try? FileManager.default.removeItem(at: staged) }
             let id = try MiniSightActionImport.stageGIF(data, to: staged, operation: operation)
@@ -686,13 +719,17 @@ enum MiniSightAssetCatalog {
 
     static func importActionDirectory(_ root: URL, title: String,
                                       operation: MiniSightAssetOperation) throws -> Item {
+        let access = root.startAccessingSecurityScopedResource()
+        let website = FileManager.default.fileExists(atPath: root.appendingPathComponent("originals/model.json").path)
+        if access { root.stopAccessingSecurityScopedResource() }
+        if website { return try MSWebsiteModel.importFolder(root, operation: operation) }
         let staged = try MiniSightActionImport.temporary()
         defer { try? FileManager.default.removeItem(at: staged) }
         let id = try MiniSightActionImport.stageDirectory(root, to: staged, operation: operation)
         return try commitAction(staged, id: id, title: title, operation: operation)
     }
 
-    private static func commitAction(_ staged: URL, id: String, title: String,
+    static func commitAction(_ staged: URL, id: String, title: String,
                                      operation: MiniSightAssetOperation) throws -> Item {
         let manifest = try MiniSightActionImport.validate(staged, operation: operation)
         guard manifest.id == id else { throw Failure.verification }
@@ -1314,8 +1351,10 @@ final class MiniSightAssetDownload: NSObject, URLSessionDataDelegate {
         value.qualityOfService = .utility
         return value
     }()
-    init(operation: MiniSightAssetOperation, progress: @escaping (Int, Int64) -> Void,
+    private let website: Bool
+    init(operation: MiniSightAssetOperation, website: Bool = false, progress: @escaping (Int, Int64) -> Void,
          completion: @escaping (Result<Data, Error>) -> Void) {
+        self.website = website
         self.operation = operation; self.progress = progress; self.completion = completion
     }
     func start(_ url: URL) {
@@ -1337,7 +1376,8 @@ final class MiniSightAssetDownload: NSObject, URLSessionDataDelegate {
                 let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
                 self.session = session
                 var request = URLRequest(url: url)
-                request.setValue("image/png, image/jpeg, image/heic, image/heif, image/webp, image/gif", forHTTPHeaderField: "Accept")
+                guard !website || url.scheme?.lowercased() == "https" else { throw MiniSightAssetCatalog.Failure.invalidURL }
+                request.setValue(website ? "application/zip, application/x-zip-compressed, application/octet-stream" : "image/png, image/jpeg, image/heic, image/heif, image/webp, image/gif", forHTTPHeaderField: "Accept")
                 task = session.dataTask(with: request)
                 operation.setCancellation { [weak self] in self?.cancel() }
                 let work = DispatchWorkItem { [weak self] in
@@ -1358,6 +1398,7 @@ final class MiniSightAssetDownload: NSObject, URLSessionDataDelegate {
                     completionHandler: @escaping (URLRequest?) -> Void) {
         guard let url = request.url,
               (try? MiniSightAssetCatalog.inputURL(url.absoluteString)) != nil,
+              (!website || url.scheme?.lowercased() == "https"),
               !(response.url?.scheme == "https" && url.scheme == "http") else {
             completionHandler(nil); finish(.failure(MiniSightAssetCatalog.Failure.invalidURL)); return
         }
@@ -1369,8 +1410,8 @@ final class MiniSightAssetDownload: NSObject, URLSessionDataDelegate {
             try operation.check()
             guard let http = response as? HTTPURLResponse else { throw MiniSightAssetCatalog.Failure.contentType }
             guard (200...299).contains(http.statusCode) else { throw MiniSightAssetCatalog.Failure.http(http.statusCode) }
-            guard ["image/png", "image/jpeg", "image/heic", "image/heif", "image/webp", "image/gif", "application/octet-stream"]
-                .contains(http.mimeType?.lowercased() ?? "") else { throw MiniSightAssetCatalog.Failure.contentType }
+            let types = website ? ["application/zip", "application/x-zip-compressed", "application/octet-stream"] : ["image/png", "image/jpeg", "image/heic", "image/heif", "image/webp", "image/gif", "application/octet-stream"]
+            guard types.contains(http.mimeType?.lowercased() ?? "") else { throw MiniSightAssetCatalog.Failure.contentType }
             guard response.expectedContentLength <= Int64(MiniSightAssetCatalog.maxInputBytes) else {
                 throw MiniSightAssetCatalog.Failure.tooLarge
             }

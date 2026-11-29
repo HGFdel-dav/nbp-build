@@ -21,6 +21,19 @@ def sourcechecks(s,r):
   assert 'if (!usingDefault && atlas && !action)' in r and 'MSCompanionManifest(container,petMeta,NO)' in r
  return True
 class Checks(unittest.TestCase):
+ def test_website_native_swift(self):
+  import os,platform,sys
+  if not (R/'src/ios/Agent/Chat/MSWebsiteModel.swift').is_file():
+   if (C/'Tweak.xm').is_file():self.skipTest('Website importer is App-only; plugin has no website Swift target')
+   self.fail('App website model missing')
+  gate=R/'scripts/website_swift_gates/test_website_native_swift.py'
+  self.assertTrue(gate.is_file(),'required Swift website gate missing')
+  required=platform.system()=='Darwin' or os.environ.get('MS_WEBSITE_REQUIRE_SWIFT')=='1'
+  with tempfile.TemporaryDirectory(prefix='website-native-result-') as d:
+   r=subprocess.run([sys.executable,str(gate),'--app',str(R),'--mode','all' if required else 'audit','--result',str(Path(d)/'result.json')],capture_output=True,text=True,timeout=1800)
+   self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+   print(r.stdout)
+  if not required:self.skipTest('audit passed; native Swift NOT_RUN on non-Darwin')
  def test_readonly_integration(self):sourcechecks(HEAD.read_text(),RESOURCE.read_text())
  def test_real_production_C_all_128_states(self):
   text=HEAD.read_text();f=text[text.index('static inline bool MSCompanionEligible('):text.index('static NSString *MSCompanionRoot')]

@@ -71,6 +71,9 @@
 
 // CppJieba Chinese word segmentation (ObjC++ wrapper)
 #import "JiebaWrapper.h"
+#import "Agent/Chat/MSPetZip.h"
+#import "MiniSightCore/MSWardrobePose.h"
+#import "MiniSightCore/MSWardrobeTrim.h"
 
 #endif /* MinisApp_Bridging_Header_h */
 

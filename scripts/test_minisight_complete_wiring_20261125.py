@@ -104,7 +104,7 @@ class CompleteWiring(unittest.TestCase):
   for n in ['MiniSightMusicMonitor.m','MiniSightMusicPlayerABI.h','MiniSightPetEffects.m','MiniSightPetDailyPolicy.h','MiniSightRhythmClient.m','MiniSightLog.m']:
    self.assertEqual((CORE/n).read_bytes(),(PLUGIN/n).read_bytes(),n)
   t=(PLUGIN/'Tweak.xm').read_text();r=(PLUGIN/'MiniSightResources.m').read_text()
-  self.assertIn('static NSString *const kMiniSightVersion   = @"0.8.60";',t)
+  self.assertIn('static NSString *const kMiniSightVersion   = @"0.8.61";',t)
   self.assertIn('gMiniSightPet.dailyActionsEnabled = MiniSightDailyActionsEnabled();',t)
   self.assertIn('if (gMiniSightUsingDefaultAtlas) return 3;',t)
   self.assertIn('MSAssetNeedsHostRebuild(resourcesFresh',t)

@@ -88,7 +88,13 @@ class Integration(unittest.TestCase):
             self.assertIn('path = ' + name + '.m;', project)
         if PLUGIN.is_dir():
             for name in ['MiniSightPetEffects.h', 'MiniSightPetEffects.m', 'MiniSightLiveliness.h', 'MiniSightActionLibrary.h', 'MiniSightActionLibrary.m', 'MiniSightLyrics.h', 'MiniSightLyrics.m']:
-                self.assertEqual((CORE / name).read_bytes(), (PLUGIN / name).read_bytes(), name)
+                left=(CORE / name).read_bytes(); right=(PLUGIN / name).read_bytes()
+                if name == 'MiniSightPetEffects.m':
+                    # Only source labels differ at the two local daily diagnostic
+                    # events; all executable behaviour still compares byte-exactly.
+                    left=left.replace(b'@"source": @"app"',b'@"source": @"HOST"')
+                    right=right.replace(b'@"source": @"plugin"',b'@"source": @"HOST"')
+                self.assertEqual(left,right,name)
 
 class PortablePolicy(unittest.TestCase):
     def run_policy(self, header):

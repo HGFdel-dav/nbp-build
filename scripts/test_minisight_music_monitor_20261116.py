@@ -14,6 +14,10 @@ import tempfile
 import unittest
 import test_minisight_music_host_bridge_20261126 as host_bridge
 from test_minisight_music_host_bridge_20261126 import MusicLeasePortableTests, MusicHostSourceTests, MusicHostNativeTests
+import test_minisight_commands_20261129 as command_gate
+import test_music_scoped_reader_20261129 as scoped_gate
+from test_music_scoped_reader_20261129 import ScopedReaderPortableTests, ScopedReaderNativeTests
+from test_minisight_commands_20261129 import CommandPortableTests, CommandNativeTests
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PLUGIN = ROOT.parent.parent / 'MiniSight-complete-20261105'
@@ -80,7 +84,7 @@ def errors(source):
         'unknown metadata motion': 'track.cacheKey ?: @"unknown"',
         'lyrics independent freshness': 'self->_lyricsAwaitingFreshInfo = YES;',
         'lock ABI': "(type[0] != 'B' && type[0] != 'c')",
-        'reference time': 'age <= progressTrack.duration + 3.',
+        'reference time': 'BOOL timing = MSMusicMeasuredProgress(elapsed, rate, age, progressDuration) &&',
         'finite duration continuity': 'return isfinite(first) && isfinite(last) && fabs(first - last) <= 1.0;',
         'epsilon requires successful timeline': 'return hasTimeline && MSMusicTrackConflictMask(firstTrack, lastTrack) == 0 &&',
         'epsilon retains ID fence': '!(firstID.length && lastID.length && ![firstID isEqualToString:lastID]);',
@@ -131,6 +135,12 @@ def errors(source):
 
 
 class SourceTests(unittest.TestCase):
+    def test_soft_metadata_refresh_real_control_flow(self):
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name('test_music_soft_refresh_20261129.py'))],
+                                text=True, capture_output=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        print(result.stdout + result.stderr)
+
     def test_mr_source_authority_regressions(self):
         result = subprocess.run([sys.executable, str(Path(__file__).with_name('test_music_source_authority_20261128.py'))],
                                 text=True, capture_output=True, timeout=120)
@@ -355,5 +365,7 @@ if __name__ == '__main__':
     parser.add_argument('--require-native', action='store_true')
     OPTIONS, rest = parser.parse_known_args()
     host_bridge.REQUIRE_NATIVE = OPTIONS.require_native
+    command_gate.REQUIRE_NATIVE = OPTIONS.require_native
+    scoped_gate.REQUIRE_NATIVE = OPTIONS.require_native
     print('Source conformance only; native SKIP is NOT runtime success.', flush=True)
     unittest.main(argv=[__file__] + rest, verbosity=2)

@@ -79,6 +79,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)close;
 /// Hides without key-window transitions for host teardown paths.
 - (void)hideWithoutKey;
+/// App-only host deactivation: preserves ONLY already-dispatched finite receipt
+/// waiting. Explicit close/settings/container changes still cancel immediately.
+- (void)hideForHostDeactivation;
 /// Cancels an in-flight request and forgets the whole conversation.
 - (void)clearConversation;
 @end

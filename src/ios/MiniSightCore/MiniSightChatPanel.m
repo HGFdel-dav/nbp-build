@@ -1,4 +1,8 @@
 #import "MiniSightChatPanel.h"
+#import "MiniSightLocalLaunch.h"
+#import "MSPetSongIntent.h"
+#import "MSPetSongAction.h"
+#import "MSPetVoiceCommandPolicy.h"
 #import "MiniSightNameWakeGate.h"
 #import "MiniSightLog.h"
 #import "MiniSightChatLayout.h"
@@ -269,6 +273,8 @@ static CGRect MSChatScreenRect(UIWindowScene *scene) {
 @property (nonatomic, assign) CGPoint chatOffset;
 @property (nonatomic, assign) CGRect lastAnchorRect;
 @property (nonatomic, assign) CFTimeInterval lastAnchorTime;
+@property (nonatomic, strong, nullable) MSPetSongAction *songAction;
+@property (nonatomic, copy, nullable) NSString *pendingSongNotice;
 @property (nonatomic, assign) NSUInteger voiceGeneration;
 @property (nonatomic, assign) BOOL voicePending;
 @property (nonatomic, assign) BOOL voiceListening;
@@ -446,6 +452,7 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
 - (void)setContainerPath:(NSString *)containerPath {
     NSCAssert([NSThread isMainThread], @"chat panel is main-thread only");
     if (_containerPath == containerPath || [_containerPath isEqualToString:containerPath]) return;
+    [self.songAction cancel:NO]; self.songAction = nil; self.pendingSongNotice = nil;
     if (self.sending) {
         ++self.requestGeneration;
         [self endSendingUI];
@@ -728,6 +735,9 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
     self.closing = NO;
     self.composerVisible = NO;
     self.visible = YES;
+    if (self.pendingSongNotice.length) {
+        NSString *notice=self.pendingSongNotice;self.pendingSongNotice=nil;[self appendNotice:notice];
+    }
     [self updateAppearance];
     self.keyboardOverlap = 0;
     self.keyboardTop = 0;
@@ -894,7 +904,14 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
     [self inputChanged];
 }
 
-- (void)hideWithoutKey {
+- (void)hideWithoutKey { [self hideWithoutKeyPreservingReceipt:NO]; }
+- (void)hideForHostDeactivation {
+    BOOL preserve = [NSBundle.mainBundle.bundleIdentifier isEqual:@"com.openminis.app"] &&
+        UIApplication.sharedApplication.applicationState != UIApplicationStateActive && self.songAction.awaitingReceipt;
+    [self hideWithoutKeyPreservingReceipt:preserve];
+}
+- (void)hideWithoutKeyPreservingReceipt:(BOOL)preserve {
+    if (!preserve) { [self.songAction cancel:NO]; self.songAction = nil; }
     NSCAssert([NSThread isMainThread], @"chat panel is main-thread only");
     if (!self.built) return;
     [self invalidateNameWakeResponse];
@@ -920,6 +937,7 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
 }
 
 - (void)close {
+    [self.songAction cancel:NO]; self.songAction = nil;
     NSCAssert([NSThread isMainThread], @"chat panel is main-thread only");
     MSDiag(@"chat close visible=%d sending=%d generation=%lu", self.visible, self.sending,
            (unsigned long)self.requestGeneration);
@@ -1081,9 +1099,32 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
         return;
     }
     NSString *text = [payload[@"text"] isKindOfClass:NSString.class] ? payload[@"text"] : @"";
-    BOOL final = [payload[@"final"] boolValue];
-    if (text.length) [self voiceText:text final:final];
+    id finalValue = payload[@"final"];
+    BOOL final = [finalValue isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)finalValue) == CFBooleanGetTypeID() && [finalValue boolValue];
+    NSString *trimmed = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    BOOL localCommand = MSLaunchName(trimmed) != nil || MSPetSongCommandLike(trimmed) ||
+        (MSPetSongSelection(trimmed) >= 0 && self.songAction.choosing) ||
+        ([trimmed isEqual:@"取消点歌"] && self.songAction.active);
+    BOOL dispatchCommand = MSPetVoiceCommandMayDispatch([state isEqual:@"finished"], final,
+        payload[@"reason"] != nil, self.voiceDraft.length == 0, localCommand, self.visible, self.sending);
+    // Ordinary speech remains an editable draft. Only a fresh successful final
+    // explicit command from an empty pre-mic draft can use the shared action path.
+    if (MSLaunchFinalDraft(state, final, payload[@"reason"], text))
+        [self voiceText:text final:YES];
+    NSUInteger voiceGeneration = self.voiceGeneration, requestGeneration = self.requestGeneration;
+    NSUInteger lifecycleGeneration = self.lifecycleGeneration;
     if (final) [self finishVoiceWithReason:[payload[@"reason"] isKindOfClass:NSString.class] ? payload[@"reason"] : nil];
+    if (dispatchCommand) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MiniSightChatPanel *panel = weakSelf;
+            if (!panel || !panel.visible || panel.sending || panel.voicePending || panel.voiceListening ||
+                panel.voiceGeneration != voiceGeneration || panel.requestGeneration != requestGeneration ||
+                panel.lifecycleGeneration != lifecycleGeneration || ![panel.inputField.text isEqual:text]) return;
+            MSPSDiag(@"apply", @"pending", 7600, voiceGeneration, 0);
+            [panel sendTapped]; // Same app matching, song picker, cancellation and receipts as typed input.
+        });
+    }
 }
 
 - (void)voiceText:(NSString *)text final:(BOOL)final {
@@ -1545,8 +1586,80 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
 - (void)sendTapped {
     NSCAssert([NSThread isMainThread], @"chat panel is main-thread only");
     MSDiag(@"chat send-entry visible=%d sending=%d hasClient=%d", self.visible, self.sending, self.ai != nil);
+    UITextField *composer = self.editorActive ? self.editorField : self.inputField;
+    NSString *submitted = [composer.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (self.visible && [submitted isEqual:@"取消点歌"] && !self.voicePending && !self.voiceListening) {
+        self.inputField.text = @""; self.editorField.text = @""; [self inputChanged];
+        if (self.songAction.active) [self.songAction cancel:YES];
+        else [self appendNotice:@"当前没有待处理的点歌请求。"];
+        return;
+    }
     if (self.sending || !self.visible) {
         MSDiagEvent(@"chat", @"skip", @"skipped", @{ @"reason": self.sending ? @"busy" : @"not_visible" });
+        return;
+    }
+    NSInteger songSelection = MSPetSongSelection(submitted);
+    if (songSelection >= 0) {
+        if (self.voicePending || self.voiceListening) return;
+        [self invalidateNameWakeResponse]; [self deactivateEditor];
+        self.inputField.text = @""; self.editorField.text = @""; [self inputChanged];
+        [self appendMessage:submitted role:MiniSightChatRoleUser];
+        if (self.songAction.choosing) [self.songAction choose:(NSUInteger)songSelection];
+        else [self appendNotice:@"没有有效的点歌候选；请重新发送完整点歌要求。"];
+        return;
+    }
+    if (submitted.length && self.songAction.active) [self.songAction cancel:NO];
+    NSDictionary *song = MSPetSongIntent(submitted);
+    if (song) {
+        if (self.voicePending || self.voiceListening) return;
+        [self invalidateNameWakeResponse];
+        [self deactivateEditor];
+        self.inputField.text = @"";
+        self.editorField.text = @"";
+        [self inputChanged];
+        [self appendMessage:submitted role:MiniSightChatRoleUser];
+        ++self.requestGeneration; // Fence any old AI completion before local work.
+        [self.ai cancel];
+        self.songAction = [MSPetSongAction new];
+        self.songAction.containerPath = self.containerPath;
+        __weak typeof(self) weakSelf = self;
+        MSPetSongAction *ownedAction = self.songAction;
+        __weak MSPetSongAction *weakAction = ownedAction;
+        self.songAction.update = ^(NSString *notice, BOOL busy, BOOL terminal) {
+            MiniSightChatPanel *panel = weakSelf;
+            MSPetSongAction *action = weakAction;
+            if (!panel || !action || panel.songAction != action) return;
+            if (!panel.visible) {
+                if (terminal) { panel.pendingSongNotice = notice; panel.songAction = nil; }
+                return; // A hidden host never becomes key or starts a new request.
+            }
+            if (busy && !panel.sending) [panel beginSendingUI];
+            if (!busy && panel.sending) [panel endSendingUI];
+            if (notice.length) [panel appendNotice:notice];
+            if (terminal) panel.songAction = nil;
+        };
+        [self.songAction start:song];
+        return;
+    }
+    if (MSPetSongCommandLike(submitted)) {
+        if (self.voicePending || self.voiceListening) return;
+        self.inputField.text = @""; self.editorField.text = @""; [self inputChanged];
+        MSPSDiag(@"parse", @"skipped", 7209, self.requestGeneration, 0);
+        [self appendNotice:@"点歌格式不完整；请发送“打开网易云音乐并播放《歌名》”。未打开、未播放。"];
+        return; // Malformed explicit action must not reach a success-inventing LLM.
+    }
+    NSString *name = MSLaunchName(submitted);
+    if (name != nil) {
+        if (self.voicePending || self.voiceListening) return;
+        [self invalidateNameWakeResponse];
+        [self deactivateEditor];
+        // Consume before calling out; repeated taps cannot resubmit this draft.
+        self.inputField.text = @"";
+        self.editorField.text = @"";
+        [self inputChanged];
+        [self appendMessage:submitted role:MiniSightChatRoleUser];
+        NSString *result = MSLaunchInstalledName(name);
+        [self appendMessage:result role:MiniSightChatRoleAssistant];
         return;
     }
     if (!self.ai) self.ai = [[MiniSightAI alloc] initWithContainer:self.containerPath];
@@ -1686,6 +1799,7 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
 }
 
 - (void)cancelSend {
+    if (self.songAction.active) { [self.songAction cancel:YES]; return; }
     if (!self.sending) return;
     MSDiagEvent(@"chat", @"cancel", @"cancelled", @{ @"generation": @(self.requestGeneration), @"reason": @"user" });
     MSDiag(@"chat cancel generation=%lu", (unsigned long)self.requestGeneration);
@@ -1733,6 +1847,7 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
 #pragma mark Clear
 
 - (void)clearConversation {
+    [self.songAction cancel:NO]; self.songAction = nil; self.pendingSongNotice = nil;
     [self invalidateNameWakeResponse];
     if (self.voiceFromNameWake) [self cancelVoice];
     for (NSLayoutConstraint *c in self.bubbleWidths) [c setActive:NO];
@@ -1751,6 +1866,7 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
 }
 
 - (void)dealloc {
+    [_songAction cancel:NO];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 

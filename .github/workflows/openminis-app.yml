@@ -12,7 +12,7 @@ on:
       - '.github/workflows/**'
 
 permissions:
-  contents: write
+  contents: read # Candidate validation cannot mutate releases/tags/update feed.
 
 # One group across every ref; an old rerun cannot race a new release.
 # Do not cancel a job in the middle of switching the live update manifest.
@@ -38,7 +38,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 scripts/app_release.py prepare
+          if [ -f scripts/app-release-validation-only.json ]; then
+            python3 scripts/app_release_validation.py
+          else
+            echo 'APP_PUBLISH_ALLOWED=1' >> "$GITHUB_ENV"
+            python3 scripts/app_release.py prepare
+          fi
       - name: Resume verified publication without rebuilding
         if: env.APP_MODE == 'resume'
         env:
@@ -151,6 +156,7 @@ jobs:
           python3 scripts/test_minisight_rhythm_20261125.py
           python3 scripts/test_minisight_complete_wiring_20261125.py
           python3 scripts/test_app_release.py
+          python3 scripts/test_app_release_validation.py
           python3 scripts/test_app_release_recovery.py
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_app_workflow.py
           # The cross-tree settings audit runs locally with both repositories;
@@ -303,7 +309,7 @@ jobs:
       # Keep the original release/tag and old IPA assets. Publish is incomplete
       # until anonymous, App-equivalent latest.json and IPA URLs are verified.
       - name: Publish beta release for the in-app updater
-        if: success() && env.APP_MODE == 'build'
+        if: success() && env.APP_MODE == 'build' && env.APP_PUBLISH_ALLOWED == '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

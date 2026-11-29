@@ -1,0 +1,32 @@
+"""No network: verify build-only preparation and publication refusal before host init."""
+from pathlib import Path
+import json,os,tempfile,subprocess,sys,unittest
+import app_release_validation as gate
+R=Path(__file__).resolve().parents[1]
+class Tests(unittest.TestCase):
+ def test_local_prepare_and_invalid_markers(self):
+  with tempfile.TemporaryDirectory(prefix='build-only-') as d:
+   root=Path(d);(root/'scripts').mkdir();env=root/'env'
+   c={'build':393,'version':'1.16','notes':'candidate'}
+   marker={'schema':1,'mode':'build-verify-only','build':393,'publication_allowed':False,'reason':'test'}
+   (root/'scripts/app-release.json').write_text(json.dumps(c))
+   f=root/'scripts/app-release-validation-only.json';f.write_text(json.dumps(marker))
+   values=gate.prepare(root,env)
+   self.assertEqual(values['APP_MODE'],'build');self.assertEqual(values['APP_PUBLISH_ALLOWED'],'0')
+   self.assertIn('APP_BUILD=393\n',env.read_text())
+   for key,value in [('publication_allowed',True),('build',392),('mode','publish')]:
+    bad=dict(marker);bad[key]=value;f.write_text(json.dumps(bad));before=env.read_bytes()
+    with self.assertRaises(RuntimeError):gate.prepare(root,env)
+    self.assertEqual(env.read_bytes(),before)
+ def test_publisher_and_resume_cannot_run_on_candidate(self):
+  for action in ['prepare','publish','resume']:
+   e={k:v for k,v in os.environ.items() if not k.startswith(('GITHUB','GH_TOKEN'))}
+   p=subprocess.run([sys.executable,str(R/'scripts/app_release.py'),action],env=e,capture_output=True,text=True,timeout=15)
+   self.assertEqual(p.returncode,1);self.assertIn('BUILD_VALIDATION_ONLY',p.stdout)
+ def test_workflow_keeps_every_gate_and_has_no_publish_permission(self):
+  s=(R/'.github/workflows/openminis-app.yml').read_text()
+  for token in ['contents: read','app_release_validation.py',"env.APP_PUBLISH_ALLOWED == '1'",'app_release.py prepare','app_release.py resume','app_release.py publish','steps.source_gate.outcome','codesign --verify --deep --strict','scripts/ci_verify_lyrics_ipa.py']:
+   self.assertIn(token,s)
+  src=(R/'scripts/app_release.py').read_text();main=src.split('def main():',1)[1]
+  self.assertLess(main.index('BUILD_VALIDATION_ONLY'),main.index('host = GitHub()'))
+if __name__=='__main__':unittest.main(verbosity=2)

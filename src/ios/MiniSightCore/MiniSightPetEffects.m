@@ -269,6 +269,10 @@
     _selectionBegan = CACurrentMediaTime();
     _clipStart = 0; _displayedFrame = NSNotFound; _frameRetryAt = 0; _frameFailures = 0;
     ++_frameRequest; _framePending = NO;
+    if ([actual isEqualToString:@"idleAlt"]) {
+        NSUInteger ordinal = [_library.roles[actual] indexOfObjectIdenticalTo:next];
+        MSDiagEvent(@"pet", @"daily_action", @"ok", @{@"source": @"app", @"reason": @"daily_selected", @"action_id": @(100 + ordinal), @"frame_count": @(next.frameCount)});
+    }
     [self requestFrame:0];
 }
 - (void)requestFrame:(NSUInteger)index {
@@ -284,6 +288,10 @@
         self->_framePending = NO;
         if (!image.CGImage) {
             self->_frameFailures++;
+            if (self->_frameFailures == 1 && [self->_role isEqualToString:@"idleAlt"]) {
+                NSUInteger ordinal = [self->_library.roles[@"idleAlt"] indexOfObjectIdenticalTo:clip];
+                MSDiagEvent(@"pet", @"daily_action", @"failed", @{@"source": @"app", @"reason": @"action_decode_failed", @"action_id": @(100 + ordinal), @"frame_index": @(index)});
+            }
             self->_frameRetryAt = CACurrentMediaTime() + fmin(30., .5 * (double)self->_frameFailures);
             if (self->_frameFailures >= 3) {
                 self->_failedClips = [self->_failedClips setByAddingObject:clip.identifier];
@@ -446,7 +454,10 @@
     if (_dragging && !cancelled) MSPetReleaseVelocity(&_trail, CACurrentMediaTime(), &vx, &vy);
     _dragging = NO; memset(&_trail, 0, sizeof(_trail));
     _wantedRole = nil;
-    if (!cancelled && vx == 0 && vy == 0) [self land];
+    if (!cancelled && vx == 0 && vy == 0) {
+        _pet.center = _dragTarget; // Commit the last clamped gesture sample, not the lagging spring.
+        [self land];
+    }
     [self chooseRole];
     return CGPointMake(vx, vy);
 }

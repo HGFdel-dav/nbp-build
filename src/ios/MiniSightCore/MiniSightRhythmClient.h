@@ -21,5 +21,9 @@ FOUNDATION_EXPORT void MiniSightRhythmConfigurePet(MiniSightPetView * _Nullable 
 /// Pass NAN when real MediaRemote position evidence is missing. This API does
 /// not treat interpolated musicPosition/default zero as a seek observation.
 FOUNDATION_EXPORT void MiniSightRhythmConfigurePetWithPosition(MiniSightPetView * _Nullable pet, BOOL enabled, NSUInteger token, double measuredPosition);
+/// Full evidence entry. position is normalized once at sampleWall by the MR
+/// callback; hosts MUST NOT interpolate or stamp a new date during redraw.
+/// Missing progress never synthesizes beats or disables otherwise eligible PCM.
+FOUNDATION_EXPORT void MiniSightRhythmConfigurePetWithEvidence(MiniSightPetView * _Nullable pet, BOOL enabled, NSUInteger token, double position, double rate, double sampleWall);
 FOUNDATION_EXPORT BOOL MiniSightRhythmLiveTransportCompiled(void);
 NS_ASSUME_NONNULL_END

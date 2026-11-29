@@ -1,6 +1,8 @@
 #import "MiniSightRhythmClient.h"
+#import "MiniSightMusicProgressPolicy.h"
 #import "MiniSightRhythmReceivePolicy.h"
 #import "MiniSightRhythmTransportHealth.h"
+#import "MiniSightRhythmCaptureHealth.h"
 #import "MiniSightPet.h"
 #import "MiniSightLog.h"
 #import <objc/runtime.h>
@@ -23,7 +25,8 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
 @interface MiniSightRhythmClient () {
     int _socket;
     uint64_t _session,_requestSequence,_server;
-    double _renewAt;
+    double _renewAt, _captureHealthAt, _captureHealthUntil;
+    uint64_t _captureHealthSequence;
     MSRhythmReceiveState _received;
     NSTimer *_timer;
     BOOL _cleared;
@@ -58,6 +61,15 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
         if(subscribe)[self reportHealth:MSRhythmHealthSendError now:CACurrentMediaTime()];
     }
 }
+- (void)requestCaptureHealthAt:(double)now {
+    if (!_server || now < _captureHealthAt || _socket < 0) return;
+    _captureHealthAt = now + 30.; _captureHealthUntil = now + 2.;
+    uint8_t packet[MS_RHYTHM_HEADER];
+    size_t n = MSCaptureHealthRequest(packet,sizeof(packet),_session,_server,++_requestSequence);
+    struct sockaddr_in a={0};a.sin_len=sizeof(a);a.sin_family=AF_INET;
+    a.sin_port=htons(MS_RHYTHM_PORT);a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    if(n) (void)sendto(_socket,packet,n,0,(const struct sockaddr *)&a,sizeof(a));
+}
 - (void)configureEnabled:(BOOL)enabled {
     NSAssert(NSThread.isMainThread,@"rhythm receiver must be main-thread");
     // No sockets, subscription, or audio service demand in the default candidate.
@@ -71,7 +83,7 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
     struct sockaddr_in a={0};a.sin_len=sizeof(a);a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     if(flags<0||fcntl(_socket,F_SETFL,flags|O_NONBLOCK)<0||bind(_socket,(const struct sockaddr*)&a,sizeof(a))<0){MSRhythmHealthIncrement(&_ioErrors);[self reportHealth:MSRhythmHealthSocketError now:_startedAt];[self stop];return;}
     arc4random_buf(&_session,sizeof(_session));if(!_session)_session=1;
-    _requestSequence=_server=0;_renewAt=0;_cleared=NO;MSRhythmReceiveResetState(&_received);
+    _requestSequence=_server=0;_renewAt=_captureHealthAt=_captureHealthUntil=0;_captureHealthSequence=0;_cleared=NO;MSRhythmReceiveResetState(&_received);
     __weak typeof(self) weakSelf=self;
     _timer=[NSTimer timerWithTimeInterval:1./60. repeats:YES block:^(NSTimer*t){(void)t;[weakSelf drain];}];
     [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
@@ -89,11 +101,26 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
         if(n<0){if(errno==EINTR)continue;if(errno!=EAGAIN&&errno!=EWOULDBLOCK){MSRhythmHealthIncrement(&_ioErrors);[self reportHealth:MSRhythmHealthReceiveError now:now];}break;}
         MSRhythmHealthIncrement(&_datagrams);
         if(len!=sizeof(a)||a.sin_family!=AF_INET||a.sin_addr.s_addr!=htonl(INADDR_LOOPBACK)||a.sin_port!=htons(MS_RHYTHM_PORT))continue;
+        MSRhythmCaptureHealth health={0};
+        if (_captureHealthUntil > 0 && now <= _captureHealthUntil &&
+            MSCaptureHealthDecode(data,(size_t)n,_session,_server,_captureHealthSequence,&health)) {
+            _captureHealthUntil=0; _captureHealthSequence=health.sequence;
+            // Process-lifetime counters are evidence only, NEVER fresh audio.
+            const unsigned stages[]={0,2,3,5,9,10,12,16,17}; unsigned stage=0;
+            while(stage<sizeof(stages)/sizeof(stages[0]) && health.counts[stages[stage]])++stage;
+            MSDiagEvent(@"pet",@"state",@"ok",@{
+                @"source":([NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"]?@"plugin":@"app"),
+                @"reason":@"rhythm_capture_health",@"read_stage":@(stage),@"code":@(health.flags),
+                @"count":@(health.counts[3]),@"samples":@(health.counts[12]),
+                @"value":@(health.counts[16]),@"input_ready":@NO});
+            continue;
+        }
         MSRhythmEnvelope envelope={0};MSRhythmFrame frame={0};
         if(!MSRhythmDecodePacket(data,(size_t)n,_session,&envelope,&frame))continue;
         int decision=MSRhythmReceive(&_received,&envelope,&frame,now);
         if(decision==MSRhythmReceiveReject)continue;
         if(_server!=envelope.server){
+            _captureHealthSequence=0;_captureHealthAt=_captureHealthUntil=0;
             uint64_t owner=0;arc4random_buf(&owner,sizeof(owner));if(!owner)owner=1;
             if(_sessionHandler)_sessionHandler(owner);
         }
@@ -104,6 +131,7 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
         MSRhythmHealthIncrement(&_updates);_lastUpdate=frame;_hasUpdate=YES;
         latest=frame;have=YES;
     }
+    [self requestCaptureHealthAt:now];
     if(have){_cleared=NO;if(_updateHandler)_updateHandler(latest,now);}
     else if(!MSRhythmReceiveFresh(&_received,now))[self clearOnce];
     MSRhythmHealthSample sample={now,_startedAt,_datagrams,_decoded,
@@ -122,8 +150,7 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
 @property(nonatomic,strong) MiniSightRhythmClient *client;
 @property(nonatomic) NSUInteger token;
 @property(nonatomic) BOOL enabled;
-@property(nonatomic) double lastPosition,lastPositionAt;
-@property(nonatomic) BOOL hasPosition;
+@property(nonatomic) MSMusicProgressFence progress;
 @property(nonatomic) NSUInteger inputEvidenceMode;
 @end
 @implementation MSRhythmPetBinding
@@ -144,6 +171,11 @@ void MiniSightRhythmConfigurePet(MiniSightPetView *pet,BOOL enabled,NSUInteger t
     MiniSightRhythmConfigurePetWithPosition(pet,enabled,token,NAN);
 }
 void MiniSightRhythmConfigurePetWithPosition(MiniSightPetView *pet,BOOL enabled,NSUInteger token,double position) {
+    // Legacy callers do not supply a sampling date: no seek proof is inferred.
+    (void)position;
+    MiniSightRhythmConfigurePetWithEvidence(pet,enabled,token,NAN,NAN,NAN);
+}
+void MiniSightRhythmConfigurePetWithEvidence(MiniSightPetView *pet,BOOL enabled,NSUInteger token,double position,double rate,double sampleWall) {
     NSCAssert(NSThread.isMainThread,@"rhythm host wiring must be main-thread");
     if(!pet)return;
     MSRhythmPetBinding *binding=objc_getAssociatedObject(pet,&MSRhythmPetBindingKey);
@@ -171,12 +203,17 @@ void MiniSightRhythmConfigurePetWithPosition(MiniSightPetView *pet,BOOL enabled,
             @"input_mode": @(inputMode), @"input_ready": @NO, @"enabled": @(enabled)});
     }
     double now=CACurrentMediaTime();
-    if(!isfinite(position)||position<0)position=NAN;
-    BOOL seek=enabled&&binding.enabled&&binding.hasPosition&&isfinite(position)&&
-        fabs(position-(binding.lastPosition+fmax(0.,now-binding.lastPositionAt)))>.8;
-    if(binding.token!=token||binding.enabled!=enabled||seek){[binding.client stop];[pet clearRhythm];}
+    MSMusicProgressFence progress=binding.progress;
+    BOOL wasReady=progress.valid;
+    MSMusicProgressDecision decision=MSMusicProgressObserve(&progress,enabled,token,
+        position,rate,sampleWall,NSDate.date.timeIntervalSince1970,now);
+    binding.progress=progress;
+    if(binding.token!=token||binding.enabled!=enabled||decision.reset){[binding.client stop];[pet clearRhythm];}
+    if (wasReady != decision.ready || decision.reset) {
+        MSDiagEvent(@"pet", @"state", @"ok", @{@"source": ([NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"] ? @"plugin" : @"app"),
+            @"reason": @"rhythm_progress_evidence", @"valid": @(decision.ready), @"code": @(decision.reset)});
+    }
     binding.token=token;binding.enabled=enabled;
-    binding.hasPosition=enabled&&isfinite(position);binding.lastPosition=position;binding.lastPositionAt=now;
-    pet.rhythmFollowing=YES; // No data means ordinary life, never a fabricated beat.
+    pet.rhythmFollowing=YES; // Only audio features can animate a beat.
     [binding.client configureEnabled:enabled];
 }

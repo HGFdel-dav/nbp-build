@@ -1,5 +1,7 @@
 #import "MiniSightMusicMonitor.h"
+#import "MiniSightMusicProgressPolicy.h"
 #import "MiniSightMusicPlayerABI.h"
+#import "MSMusicScopedReader.h"
 #import "MiniSightLyrics.h"
 #import "MiniSightBridgeIO.h"
 #import "MiniSightLog.h"
@@ -403,7 +405,9 @@ static MSMusicDiagnosticStages MSMusicDiagnose(bool active, bool mediaAvailable,
 }
 // END MUSIC DIAGNOSTIC STAGES
 
+static NSDictionary *MSMusicCopyInfo(CFDictionaryRef raw);
 @interface MiniSightMusicMonitor () {
+    MSMusicScopedReader *_scopedReader;
     NSTimer *_timer;
     MiniSightLyricsClient *_client;
     MiniSightLyricsTimeline *_timeline;
@@ -414,6 +418,7 @@ static MSMusicDiagnosticStages MSMusicDiagnose(bool active, bool mediaAvailable,
     BOOL _playerIdentified, _progressAvailable, _lyricsRequestFinished;
     NSUInteger _readGeneration, _trackGeneration, _readTicket, _readStage;
     NSTimeInterval _pollAt, _readAt, _elapsed, _stamp, _rate, _validAt, _writeAt;
+    double _progressSampleWall, _progressPosition; // Immutable between real MR callbacks.
     int _pidRead, _verifiedPID; BOOL _sourceFromPID;
     BOOL _metadataRevalidate, _eventStrong;
     NSTimeInterval _candidateUntil;
@@ -477,6 +482,20 @@ static MSMusicDiagnosticStages MSMusicDiagnose(bool active, bool mediaAvailable,
                 MSMusicInfo = (MSMusicInfoFn)MSMusicSymbol(MSMusicHandle, "MRMediaRemoteGetNowPlayingInfo", YES);
                 MSMusicPID = (MSMusicPIDFn)MSMusicSymbol(MSMusicHandle, "MRMediaRemoteGetNowPlayingApplicationPID", YES);
                 MSMusicIsPlaying = (MSMusicPlayingFn)MSMusicSymbol(MSMusicHandle, "MRMediaRemoteGetNowPlayingApplicationIsPlaying", YES);
+                // Target-iOS15.5 signatures were checked in the system image.
+                // Resolve executable symbols, never static cache addresses.
+                MSMusicScopedFunctions f = {0};
+                f.clients = (__typeof__(f.clients))MSMusicSymbol(MSMusicHandle, "MRMediaRemoteGetNowPlayingClients", YES);
+                f.origin = (__typeof__(f.origin))MSMusicSymbol(MSMusicHandle, "MRMediaRemoteGetLocalOrigin", YES);
+                f.bundle = (__typeof__(f.bundle))MSMusicSymbol(MSMusicHandle, "MRNowPlayingClientGetBundleIdentifier", YES);
+                f.pid = (__typeof__(f.pid))MSMusicSymbol(MSMusicHandle, "MRNowPlayingClientGetProcessIdentifier", YES);
+                f.pathCreate = (__typeof__(f.pathCreate))MSMusicSymbol(MSMusicHandle, "MRNowPlayingPlayerPathCreate", YES);
+                f.info = (__typeof__(f.info))MSMusicSymbol(MSMusicHandle, "MRMediaRemoteGetNowPlayingInfoForPlayer", YES);
+                f.state = (__typeof__(f.state))MSMusicSymbol(MSMusicHandle, "MRMediaRemoteGetPlaybackStateForPlayer", YES);
+                f.copyInfo = ^NSDictionary *(CFDictionaryRef raw) { return MSMusicCopyInfo(raw); };
+                f.admitBundle = ^BOOL(NSString *bundle) { return MSMusicBundle(bundle, NULL) != nil; };
+                if (f.clients && f.origin && f.bundle && f.pid && f.pathCreate && f.info && f.state)
+                    _scopedReader = [[MSMusicScopedReader alloc] initWithFunctions:f];
             }
             for (NSString *name in @[@"kMRMediaRemoteNowPlayingInfoDidChangeNotification",
                     @"kMRMediaRemoteNowPlayingApplicationDidChangeNotification",
@@ -492,6 +511,7 @@ static MSMusicDiagnosticStages MSMusicDiagnose(bool active, bool mediaAvailable,
     }
     return self;
 }
+- (BOOL)hasMediaReader { return _scopedReader != nil || (MSMusicInfo && MSMusicIsPlaying); }
 - (NSDictionary *)snapshot { return _snapshot; }
 - (void)identityEvidence:(NSString *)reason {
     // Fixed reasons + numeric stages only. Separate per-reason slots keep a
@@ -530,6 +550,7 @@ static MSMusicDiagnosticStages MSMusicDiagnose(bool active, bool mediaAvailable,
     _timeline = nil; _track = nil; _identity = nil; _identifier = nil;
     _candidateUntil = 0.; _verifiedPID = 0; _lyricsRequestFinished = NO;
     _lyricsDetail = nil; _progressAvailable = NO;
+    _progressSampleWall = _progressPosition = 0.;
     _metadataRevalidate = NO; _awaitingFreshInfo = YES; _playing = NO;
     _stateReason = reason; [self identityEvidence:reason];
 }
@@ -583,6 +604,8 @@ static MSMusicDiagnosticStages MSMusicDiagnose(bool active, bool mediaAvailable,
     // Invalidation is not cancellation: MediaRemote has no cancellation API.
     // Keep the physical slot occupied across close/open until its callback arrives.
     ++_readGeneration; ++_trackGeneration; _fetching = NO;
+    // Logical cancel cannot release an outstanding native callback slot.
+    [_scopedReader cancel];
     [_client cancel]; _timeline = nil; _track = nil; _identity = nil; _source = nil;
     _playing = NO; _validAt = 0; _awaitingFreshInfo = YES;
     _playerIdentified = NO; _progressAvailable = NO; _lyricsRequestFinished = NO;
@@ -592,7 +615,7 @@ static MSMusicDiagnosticStages MSMusicDiagnose(bool active, bool mediaAvailable,
     [self identityEvidence:_stateReason];
     [_timer invalidate]; _timer = nil;
     [self publishLine:nil playing:NO force:YES];
-    if (!_allowed || (!_lyrics && !_motion) || !_container.length || !MSMusicInfo || !MSMusicIsPlaying) {
+    if (!_allowed || (!_lyrics && !_motion) || !_container.length || ![self hasMediaReader]) {
         MSMusicEvidence(@"stop", @"skipped", _readGeneration, !_allowed ? @"not_visible_or_disabled" : @"media_api_unavailable", NO, NO, NO, (_lyrics || _motion));
         return;
     }
@@ -628,10 +651,17 @@ static MSMusicDiagnosticStages MSMusicDiagnose(bool active, bool mediaAvailable,
     BOOL sameSource = MSMusicMetadataSourceOK(direct.length && [direct isEqualToString:_source],
         _sourceFromPID, _verifiedPID);
     if (!MSMusicMetadataLease(verified, sameSource, MSMusicNow(), _validAt)) {
-        [self handleMediaChange]; return;
+        // A metadata hint is NOT a source/playback invalidation. Hide expired
+        // evidence, but do not keep cancelling the very read needed to renew it.
+        // First/last metadata and scoped identity still must agree before apply.
+        [self beginCandidate:@"metadata_lease_expired"];
+        _pollAt = fmin(_pollAt, fmax(_readAt + 0.5, MSMusicNow()));
+        [self publishLine:nil playing:NO force:NO];
+        [self tick]; return;
     }
-    // Do not invalidate an in-flight sandwich for redundant metadata hints.
-    // Keep only the existing <=1s evidence, never refresh its timestamp here.
+    // Soft metadata hints do not invalidate a sample already comparing two
+    // dictionaries. A real conflict in either side still clears immediately;
+    // unchanged data retains only the ORIGINAL <=1s lease until revalidation.
     _metadataRevalidate = YES;
     _pollAt = fmin(_pollAt, fmax(_readAt + 0.5, MSMusicNow()));
     [self identityEvidence:@"metadata_revalidate"];
@@ -647,7 +677,7 @@ static MSMusicDiagnosticStages MSMusicDiagnose(bool active, bool mediaAvailable,
     // SB's value is only a hint when MR can identify its own metadata source.
     // A hard change hides immediately; only a fresh full PID sandwich may
     // re-admit this invisible candidate, even if the hint says unsupported.
-    BOOL awaitPID = MSMusicUsePIDSource(MSMusicPID != NULL);
+    BOOL awaitPID = MSMusicUsePIDSource(_scopedReader != nil || MSMusicPID != NULL);
     _playerIdentified = !awaitPID && source.length > 0;
     if (!awaitPID && (!source || ![_source isEqualToString:source])) {
         [self discardCandidate:@"player_changed"];
@@ -701,7 +731,7 @@ static MSMusicDiagnosticStages MSMusicDiagnose(bool active, bool mediaAvailable,
     BOOL playing = current && _playing && !_awaitingFreshInfo;
     if (!current && _playing) _stateReason = @"music_stale";
     NSString *line = nil;
-    if (_lyrics && playing && _track && !_lyricsAwaitingFreshInfo) {
+    if (_lyrics && playing && _progressAvailable && _track && !_lyricsAwaitingFreshInfo) {
         double position = _elapsed + fmax(0., now - _stamp) * _rate;
         if (isfinite(position) && position >= 0 && position <= _track.duration + 0.1)
             line = [_timeline lineAtTime:position];
@@ -758,7 +788,62 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
         dispatch_async(dispatch_get_main_queue(), ^{ completion(info); });
     });
 }
+- (void)pollScopedAt:(NSTimeInterval)now {
+    _pollAt = now + 2.; _readStage = 0; _pidRead = 0; ++_readGeneration;
+    _playerOrigin = @"scoped"; _playerKind = @"unknown";
+    // The persistent native reader owns orphan slots after timeout/cancel.
+    // Never make another reader or fall back to a different global source.
+    if (_scopedReader.busy) {
+        [self rejectPlayer:@"scoped_awaiting_callback" at:now]; return;
+    }
+    _reading = YES; _readTimedOut = NO; _readAt = now;
+    NSUInteger request = _readGeneration, ticket = ++_readTicket;
+    __weak typeof(self) weakSelf = self;
+    _scopedReader.eligibilityHandler = ^BOOL {
+        typeof(self) owner = weakSelf;
+        return owner && owner->_reading && owner->_timer && owner->_allowed &&
+            owner->_readTicket == ticket && owner->_readGeneration == request &&
+            [owner refreshPresentation];
+    };
+    [_scopedReader start:^(NSDictionary *first, NSDictionary *last, uint32_t state,
+        NSString *player, int pid, NSString *reason) {
+        typeof(self) self = weakSelf;
+        if (!self || !self->_reading || ticket != self->_readTicket) return;
+        self->_reading = NO;
+        if (!self->_timer || request != self->_readGeneration || ![self refreshPresentation]) return;
+        if (![reason isEqualToString:@"ok"] || state != 1 || pid <= 0 ||
+            !MSMusicBundle(player, NULL) || MSMusicNow() - self->_readAt > 3.) {
+            if ([reason isEqualToString:@"not_playing"] || [reason isEqualToString:@"no_playing"]) {
+                self->_playerDetail = @"scoped_not_playing";
+                [self beginPause]; return;
+            }
+            self->_readTimedOut = [reason isEqualToString:@"timeout"];
+            NSString *detail = self->_readTimedOut ? @"media_callback_timeout" :
+                [reason isEqualToString:@"multiple_playing"] ? @"scoped_ambiguous" :
+                [reason isEqualToString:@"identity_changed"] ? @"scoped_identity_changed" : @"scoped_sample_rejected";
+            [self rejectPlayer:detail at:MSMusicNow()]; return;
+        }
+        self->_readStage = 5; self->_pidRead = pid;
+        self->_playerKind = MSMusicPlayerKind(player, nil);
+        self->_playerDetail = @"scoped_player_selected";
+        if ((self->_source.length && ![self->_source isEqualToString:player]) ||
+            (self->_verifiedPID > 0 && self->_verifiedPID != pid)) {
+            [self discardCandidate:@"player_changed"];
+            [self publishLine:nil playing:NO force:NO];
+        }
+        if (!MSMusicTrackIdentityCompatible(first, last, player)) {
+            [self conflictEvidence:MSMusicIdentityConflictMask(first, last) stage:3];
+            [self discardCandidate:@"metadata_conflict"];
+            [self publishLine:nil playing:NO force:NO]; return;
+        }
+        // Reuse the exact existing same-track/progress/lyrics admission path.
+        // No global metadata or PID participates in this scoped result.
+        NSDictionary *resolved = MSMusicResolvedInfo(first, last, player);
+        [self applyInfo:resolved playing:1 player:player];
+    }];
+}
 - (void)pollAt:(NSTimeInterval)now {
+    if (_scopedReader) { [self pollScopedAt:now]; return; }
     _pollAt = now + 2.;
     // A rejected poll is still a new diagnostic attempt. Never retain stage 4
     // or a PID from the previous successful sample on an early return.
@@ -953,17 +1038,17 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
             // A retained timeline always uses its ORIGINAL track as the duration
             // and progress anchor; samples must never slide it by repeated +0.8s.
             MiniSightLyricsTrack *progressTrack = track && self->_timeline ? self->_track : track;
-            BOOL timing = !track || (isfinite(elapsed) && elapsed >= 0 && elapsed <= progressTrack.duration &&
-                // Timestamp is the elapsed-time reference, not the date of this reply.
-                // Many players keep it unchanged while the track plays normally.
-                isfinite(age) && age >= -3. && age <= progressTrack.duration + 3. &&
-                elapsed + fmax(0., age) * rate <= progressTrack.duration + .1);
+            // Lyrics identity and real motion position are independent. A track
+            // without a searchable title/artist may still carry measured progress.
+            double progressDuration = progressTrack ? progressTrack.duration : duration;
+            BOOL timing = MSMusicMeasuredProgress(elapsed, rate, age, progressDuration) &&
+                (!track || MSMusicProgressValid(info, progressTrack));
             self->_playing = playing == 1 && [info isKindOfClass:NSDictionary.class] &&
-                isfinite(rate) && rate > 0 && rate <= 4 && timing;
+                isfinite(rate) && rate > 0 && rate <= 4; // Playback authority is independent of lyric progress.
             self->_playerIdentified = player.length > 0;
-            self->_progressAvailable = MSMusicProgressValid(info, progressTrack);
-            NSString *sample = !track ? @"metadata_missing" : !self->_progressAvailable ? @"progress_missing"
-                : !timing ? @"progress_invalid" : !self->_playing ? @"not_playing" : @"track_valid";
+            self->_progressAvailable = timing;
+            NSString *sample = !track ? @"metadata_missing" : !timing ? @"progress_invalid"
+                : !self->_progressAvailable ? @"progress_missing" : !self->_playing ? @"not_playing" : @"track_valid";
             self->_stateReason = playing != 1 ? (hasMetadata ? @"confirmed_pause" : @"confirmed_stop") : sample;
             if (usedCandidate && track && self->_timeline && self->_playing)
                 [self identityEvidence:@"candidate_revalidated"];
@@ -971,6 +1056,8 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
                 track != nil, self->_progressAvailable, NO, (self->_lyrics || self->_motion));
             self->_elapsed = elapsed; self->_rate = self->_playing ? rate : 0;
             self->_stamp = received - fmax(0., age);
+            self->_progressSampleWall = wall;
+            self->_progressPosition = timing ? elapsed + fmax(0., age) * rate : 0.;
             NSString *retryKey = self->_track.cacheKey;
             if (self->_playing && self->_lyrics && track && self->_track && self->_progressAvailable && !self->_timeline &&
                 !self->_fetching && received >= [self->_retryTimes[retryKey] doubleValue]) {
@@ -990,7 +1077,7 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
                         MSMusicEvidence(@"finish", timeline ? @"ok" : @"skipped", generation,
                             detail, YES, timeline != nil, NO, YES);
                         NSString *sourceReason = nil, *direct = MSMusicResolvePlayer(&sourceReason);
-                        if (!MSMusicPID && ![player isEqualToString:direct]) {
+                        if (!self->_scopedReader && !MSMusicPID && ![player isEqualToString:direct]) {
                             [self handleMediaChange]; return;
                         }
                         // A result never publishes against the old sample: force a fresh
@@ -1012,7 +1099,7 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
     NSString *stopReason = [_presentation[@"stopReason"] isKindOfClass:NSString.class] ? _presentation[@"stopReason"] : @"unknown_gate";
     NSString *reason = !_allowed ? @"not_visible_or_disabled"
         : (!_lyrics && !_motion) ? @"settings_disabled"
-        : (!MSMusicInfo || !MSMusicIsPlaying) ? @"media_api_unavailable"
+        : ![self hasMediaReader] ? @"media_api_unavailable"
         : _readTimedOut && _reading ? @"media_callback_timeout"
         : _awaitingFreshInfo ? @"waiting_for_current_state"
         : !playing ? @"not_playing"
@@ -1022,7 +1109,7 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
         : !_timeline ? @"no_synced_lyrics"
         : !safeLine.length ? @"no_current_line" : @"current_line";
     MSMusicDiagnosticStages stages = MSMusicDiagnose(_allowed && (_lyrics || _motion),
-        (bool)(MSMusicInfo && MSMusicIsPlaying), _playerIdentified, _awaitingFreshInfo,
+        (bool)[self hasMediaReader], _playerIdentified, _awaitingFreshInfo,
         _track != nil, _progressAvailable, _lyrics, playing, _fetching,
         _lyricsAwaitingFreshInfo, _lyricsRequestFinished, _timeline != nil, safeLine.length > 0);
     NSDictionary *diagnostics = @{@"version": @1,
@@ -1045,6 +1132,7 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
         isfinite(motionPosition) && motionPosition >= 0. && motionPosition <= 3600.;
     BOOL changed = nextRhythmGeneration != _rhythmGeneration ||
         [_snapshot[@"progressAvailable"] boolValue] != measuredProgress ||
+        ![_snapshot[@"progressSampleTime"] isEqual:@(measuredProgress ? _progressSampleWall : 0.)] ||
         ![_snapshot[@"motionRate"] isEqual:@(_rate)] ||
         ![_snapshot[@"line"] isEqual:safeLine] || [_snapshot[@"playing"] boolValue] != playing ||
         ![_snapshot[@"source"] isEqual:source] || [_snapshot[@"lyricsEnabled"] boolValue] != (_allowed && _lyrics) ||
@@ -1070,6 +1158,8 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
         @"requestedLyrics": @((BOOL)_lyrics), @"requestedMotion": @((BOOL)_motion),
         @"diagnostics": diagnostics, @"presentation": _presentation ?: @{}, @"stopReason": stopReason,
         @"motionTime": @(motionPosition), @"progressAvailable": @((BOOL)measuredProgress),
+        // Additive v1 fields: publication time and UI interpolation are NOT samples.
+        @"progressPosition": @(measuredProgress ? _progressPosition : 0.), @"progressSampleTime": @(measuredProgress ? _progressSampleWall : 0.),
         @"motionRate": @(isfinite(_rate) ? _rate : 0.),
         @"rhythmGeneration": @(motionActive ? _rhythmGeneration : 0),
         @"time": @(now), @"generation": @(_trackGeneration), @"reason": reason};
@@ -1096,6 +1186,8 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
             NSMutableDictionary *clear = [snapshot mutableCopy];
             clear[@"line"] = @""; clear[@"source"] = @""; clear[@"playing"] = @NO;
             clear[@"allowed"] = @NO; clear[@"lyricsEnabled"] = @NO; clear[@"motionEnabled"] = @NO;
+            clear[@"progressAvailable"] = @NO; clear[@"progressPosition"] = @0;
+            clear[@"progressSampleTime"] = @0; clear[@"motionRate"] = @0; clear[@"rhythmGeneration"] = @0;
             clear[@"reason"] = @"container_changed"; clear[@"stopReason"] = @"container_changed";
             clear[@"presentation"] = @{@"allowed": @NO, @"stopReason": @"container_changed"};
             if (MSBridgeWrite(_writtenContainer, @"music-state.json", clear) &&

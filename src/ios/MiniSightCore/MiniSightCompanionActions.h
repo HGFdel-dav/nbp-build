@@ -5,6 +5,11 @@
 #import <dispatch/dispatch.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <dlfcn.h>
+#import <stdlib.h>
+#import <limits.h>
+#if defined(MS_COMPANION_ROOTHIDE)
+#import <roothide.h>
+#endif
 #import <fcntl.h>
 #import <sys/stat.h>
 #import <unistd.h>
@@ -18,40 +23,38 @@ static inline bool MSCompanionEligible(bool sameImage, bool schemaOK, bool singl
     return sameImage && schemaOK && single && layout == 3 && variant == 0 && !explicitPack && !usingDefault;
 }
 static NSString *MSCompanionRoot(void) {
-    static NSString *cached;
-    static NSObject *lock; static dispatch_once_t once;
-    dispatch_once(&once, ^{ lock = [NSObject new]; });
-    @synchronized (lock) {
-        NSFileManager *fm = NSFileManager.defaultManager;
-        if (cached.length && [fm fileExistsAtPath:cached]) return cached;
-        // Own loaded image wins; App has no injected image and uses the same
-        // existing-root ranking as the preference resolver, once then cached.
-        Dl_info image;
-        if (dladdr((const void *)&MSCompanionRoot, &image) && image.dli_fname) {
-            NSString *path = [NSString stringWithUTF8String:image.dli_fname];
-            NSRange r = [path rangeOfString:@"/Library/MobileSubstrate/DynamicLibraries/MiniSight.dylib" options:NSBackwardsSearch];
-            if (r.location != NSNotFound && r.location+r.length == path.length) {
-                NSString *root = [path substringToIndex:r.location];
-                if (([root containsString:@"/.jbroot-"] || [root isEqual:@"/var/jb"] || [root isEqual:@"/private/var/jb"]) &&
-                    [fm fileExistsAtPath:root]) { cached=root; return cached; }
-            }
-        }
-        NSString *base=@"/var/mobile/Containers/Shared/AppGroup";
-        NSInteger best=0; NSDate *date=NSDate.distantPast;
-        for (NSString *name in [fm contentsOfDirectoryAtPath:base error:nil]) {
-            if (![name hasPrefix:@".jbroot-"]) continue;
-            NSString *root=[base stringByAppendingPathComponent:name];
-            NSInteger score=[fm fileExistsAtPath:[root stringByAppendingPathComponent:@"Library/MobileSubstrate/DynamicLibraries/MiniSight.dylib"]] ? 3 :
-                [fm fileExistsAtPath:[root stringByAppendingPathComponent:@"Library/MobileSubstrate"]] ? 2 :
-                [fm fileExistsAtPath:[root stringByAppendingPathComponent:@"usr/lib"]] ? 1 : 0;
-            NSDate *modified=[fm attributesOfItemAtPath:root error:nil][NSFileModificationDate] ?: NSDate.distantPast;
-            if (score>best || (score>0 && score==best && [modified compare:date]==NSOrderedDescending)) {
-                cached=root;best=score;date=modified;
-            }
-        }
-        if (!cached.length && [fm fileExistsAtPath:@"/var/jb/usr/lib"]) cached=@"/var/jb";
-        return cached;
+    // Canonicalize ONLY the installation anchor. Never resolve user-controlled
+    // pack, binding, frame or container components through symlinks.
+    NSString *suffix=@"Library/Application Support/MiniSight/CompanionActions/current-blue-maid-supplement-v1/actions.json";
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSMutableArray<NSString *> *roots=[NSMutableArray array];
+#if defined(MS_COMPANION_ROOTHIDE)
+    NSString *mapped=jbroot(@"/");
+    if(mapped.length) [roots addObject:mapped];
+#endif
+    Dl_info info;
+    if(dladdr((const void *)&MSCompanionRoot,&info) && info.dli_fname){
+        NSString *image=[NSString stringWithUTF8String:info.dli_fname];
+        NSString *tail=@"/Library/MobileSubstrate/DynamicLibraries/MiniSight.dylib";
+        if([image hasSuffix:tail]) [roots addObject:[image substringToIndex:image.length-tail.length]];
     }
+    // Non-Theos App: inspect the bundle installation anchor, not just its
+    // split data counterpart (which can exist without a Library directory).
+    for(NSString *base in @[@"/var/containers/Bundle/Application",@"/var/mobile/Containers/Shared/AppGroup"]){
+        for(NSString *name in [fm contentsOfDirectoryAtPath:base error:nil]){
+            if(name.length!=24 || ![name hasPrefix:@".jbroot-"] ||
+                [[name substringFromIndex:8] rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet]].location!=NSNotFound) continue;
+            [roots addObject:[base stringByAppendingPathComponent:name]];
+        }
+    }
+    [roots addObject:@"/var/jb"];
+    for(NSString *candidate in roots){
+        char resolved[PATH_MAX];
+        if(!realpath(candidate.fileSystemRepresentation,resolved)) continue;
+        NSString *root=[NSString stringWithUTF8String:resolved];
+        if([fm fileExistsAtPath:[root stringByAppendingPathComponent:suffix]]) return root;
+    }
+    return nil;
 }
 // Same descriptor-relative no-symlink policy as the existing ActionLibrary.
 static int MSCompanionDirectory(NSString *path) {

@@ -77,8 +77,8 @@ class MusicHostSourceTests(unittest.TestCase):
     def test_tweak_two_position_call_sites_and_legacy_close(self):
         if not (PLUGIN/'Tweak.xm').is_file(): self.skipTest('standalone App tree: sibling tweak unavailable')
         t=(PLUGIN/'Tweak.xm').read_text(); update=t.split('static void MiniSightUpdateMusic(void)',1)[1].split('static BOOL MiniSightGravityEnabled',1)[0]
-        self.assertEqual(update.count('MiniSightRhythmConfigurePetWithPosition('),2)
-        self.assertEqual(update.count('MiniSightSnapshotMusicToken(snapshot), MiniSightSnapshotMeasuredPosition(snapshot)'),2)
+        self.assertEqual(update.count('MiniSightRhythmConfigurePetWithEvidence('),2)
+        self.assertEqual(update.count('MiniSightSnapshotMusicToken(snapshot), progress.position, progress.rate, progress.sampleWall'),2)
         self.assertIn('MiniSightRhythmConfigurePet(gMiniSightPet, NO, 0)',t)
         self.assertIn('snapshot[@"rhythmGeneration"] ?: snapshot[@"generation"]',t)
 
@@ -87,7 +87,7 @@ class MusicHostNativeTests(unittest.TestCase):
         clang,sdk=native(self)
         if not (PLUGIN/'Tweak.xm').is_file(): self.skipTest('standalone App checkout has no tweak source')
         t=(PLUGIN/'Tweak.xm').read_text()
-        body=function(t,'MiniSightSnapshotMeasuredPosition(')+'\n'+function(t,'MiniSightSnapshotMusicToken(')
+        body='typedef struct { double position, rate, sampleWall; } MiniSightProgressSample;\n'+function(t,'MiniSightSnapshotMeasuredSample(')+'\n'+function(t,'MiniSightSnapshotMusicToken(')
         cases=(ROOT/'scripts/fixtures/minisight_music_monitor_20261116/host_bridge.m').read_text()
         with tempfile.TemporaryDirectory(prefix='music-host-objc-') as tmp:
             src=Path(tmp)/'host.m'; out=Path(tmp)/'host'
@@ -104,12 +104,12 @@ class MusicHostNativeTests(unittest.TestCase):
         s=p.read_text(); policy=s.split('// BEGIN MUSIC READER POLICY',1)[1].split('// END MUSIC READER POLICY',1)[0]
         token=s.split('                if let musicGeneration =',1)[1].split('                let defaults =',1)[0]
         token=('if let musicGeneration ='+token).replace('self.rhythmToken','rhythmToken')
-        evidence='let positionEvidence ='+s.split('                let positionEvidence =',1)[1].split('                if self.hasPositionEvidence',1)[0]
-        wrapper='\nprivate func read(_ raw: [String: Any], _ nextPlaying: Bool) -> (UInt,Bool) {\nlet value: [String: Any]? = raw\nlet snapshot=MiniSightMusicSnapshot.decode(value)!\nvar rhythmToken: UInt=0\n'+token+evidence+'return (rhythmToken,positionEvidence)\n}\n'
+        evidence=s.split('// BEGIN IMMUTABLE MUSIC PROGRESS',1)[1].split('// END IMMUTABLE MUSIC PROGRESS',1)[0]
+        wrapper='\nprivate func read(_ raw: [String: Any], _ nextPlaying: Bool) -> (UInt,Bool) {\nlet value: [String: Any]? = raw\nvar rhythmToken: UInt=0\n'+token+'let progress = nextPlaying ? MiniSightProgressEvidence.decode(value, now: 1000.75) : nil\nreturn (rhythmToken,progress != nil)\n}\n'
         cases=(ROOT/'scripts/fixtures/minisight_music_monitor_20261116/host_bridge.swift').read_text()
         with tempfile.TemporaryDirectory(prefix='music-host-swift-') as tmp:
             src=Path(tmp)/'main.swift'; binary=Path(tmp)/'host'
-            src.write_text('import Foundation\nimport CoreFoundation\n'+policy+wrapper+cases)
+            src.write_text('import Foundation\nimport CoreFoundation\n'+policy+evidence+wrapper+cases)
             p=subprocess.run(['swiftc',str(src),'-o',str(binary)],text=True,capture_output=True,timeout=90)
             self.assertEqual(p.returncode,0,p.stderr)
             subprocess.run([str(binary)],check=True,timeout=15)

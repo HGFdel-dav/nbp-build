@@ -17,6 +17,7 @@ static NSDictionary *MSBridgeRead(NSString *container, NSString *name, NSUIntege
 }
 static void MSBridgePost(NSString *name) { ++posts; }
 #define MINISIGHT_MUSIC_MONITOR_TEST 1
+#define MSMUSIC_SCOPED_READER_IMPLEMENTATION
 #import "MiniSightMusicMonitor.m"
 
 static NSString *fixturePlayer = @"com.apple.Music";
@@ -102,13 +103,44 @@ static NSTimeInterval FixtureNow(void) { return fixtureTime; }
     ++_requests; self.completion = ^(MiniSightLyricsTimeline *t){ completion(t,t ? @"lyrics_timeline" : @"lyrics_not_found"); };
 }
 @end
+@interface FixtureScopedReader : MSMusicScopedReader
+@property(copy) MSMusicScopedCompletion pending;
+@property BOOL orphan;
+@property NSUInteger starts;
+- (void)deliverFirst:(NSDictionary *)first last:(NSDictionary *)last reason:(NSString *)reason;
+@end
+@implementation FixtureScopedReader
+// Deliberately use NSObject init: all request methods are overridden, no real reader clock/API.
+- (BOOL)busy { return _orphan || _pending != nil; }
+- (void)start:(MSMusicScopedCompletion)done {
+    if (self.busy) { done(nil,nil,0,nil,0,@"busy"); return; }
+    ++_starts; _pending = [done copy];
+}
+- (void)cancel {
+    MSMusicScopedCompletion done = _pending; _pending = nil;
+    if (done) done(nil,nil,0,nil,0,@"cancelled");
+}
+- (void)deliverFirst:(NSDictionary *)first last:(NSDictionary *)last reason:(NSString *)reason {
+    MSMusicScopedCompletion done = _pending; _pending = nil;
+    if (done) done(first,last,1,@"com.netease.cloudmusic",123,reason);
+}
+@end
 static NSMutableArray *infos, *states;
 static NSUInteger maxPending;
 static void NotePending(void) { maxPending = MAX(maxPending, infos.count + states.count + pids.count); }
 static void GetInfo(dispatch_queue_t q, void (^cb)(CFDictionaryRef)) { [infos addObject:[cb copy]]; NotePending(); }
 static void GetState(dispatch_queue_t q, void (^cb)(Boolean)) { [states addObject:[cb copy]]; NotePending(); }
 static void Check(BOOL ok, const char *message) { fprintf(stderr, "CHECK %s: %s\n", ok ? "ok" : "FAIL", message); fflush(stderr); if (!ok) { fprintf(stderr, "FAIL: %s\n", message); exit(1); } }
-static void Pump(void) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]]; }
+static void Pump(void) {
+    // A fixed 15ms wall-clock nap is not a queue-delivery guarantee on busy CI.
+    // Two FIFO main-queue turns cover the fixture's callback -> apply/tick hop.
+    __block BOOL drained = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ dispatch_async(dispatch_get_main_queue(), ^{ drained = YES; }); });
+    NSTimeInterval end = NSProcessInfo.processInfo.systemUptime + 2.;
+    while (!drained && NSProcessInfo.processInfo.systemUptime < end)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
+    Check(drained, "bounded main-queue delivery");
+}
 static NSMutableDictionary *Info(NSString *title, NSString *identifier) {
     return [@{@"kMRMediaRemoteNowPlayingInfoTitle":title, @"kMRMediaRemoteNowPlayingInfoArtist":@"Fixture Artist",
         @"kMRMediaRemoteNowPlayingInfoDuration":@120, @"kMRMediaRemoteNowPlayingInfoElapsedTime":@1,
@@ -643,6 +675,28 @@ int main(void) { @autoreleasepool {
           [[m valueForKey:@"readStage"] unsignedIntegerValue] == 0,
           "PID mapping rejection is not mislabeled as direct or a completed metadata stage");
     Stop(m); MSMusicPID=NULL; fixturePIDBundle = @"com.netease.cloudmusic";
+    // Initial/expired evidence: soft metadata storms must hide old words, not
+    // indefinitely invalidate the only physical read that can establish state.
+    m = NewMonitor(&c);
+    NSUInteger startupGeneration = [[m valueForKey:@"readGeneration"] unsignedIntegerValue];
+    for (int i=0;i<40;i++) {
+        [m handleMetadataChange];
+        Check([[m valueForKey:@"readGeneration"] unsignedIntegerValue] == startupGeneration &&
+              infos.count == 1 && ![m.snapshot[@"line"] length], "initial soft hints retain invisible current sample");
+    }
+    Song(@"Startup hints",@"startup");
+    Check(c.requests == 1 && [m.snapshot[@"playing"] boolValue], "initial sample completes despite soft hint storm");
+    c.completion([MiniSightLyricsTimeline timelineWithLRC:@"[00:00]startup-current" duration:120]); Pump();
+    Kick(m); Song(@"Startup hints",@"startup");
+    Kick(m); fixtureTime += 1.01;
+    NSUInteger expiredGeneration = [[m valueForKey:@"readGeneration"] unsignedIntegerValue];
+    for(int i=0;i<40;i++) [m handleMetadataChange];
+    Check([[m valueForKey:@"readGeneration"] unsignedIntegerValue] == expiredGeneration &&
+          ![m.snapshot[@"line"] length] && infos.count == 1,
+          "expired soft hints hide old lyrics without cancelling recovery sample");
+    Song(@"Startup hints",@"startup");
+    Check([m.snapshot[@"line"] isEqual:@"startup-current"], "retained expired sample can re-admit only completed coherent lyrics");
+    Stop(m);
     // Known metadata hints are not application/play-state invalidations.
     // Observe EVERY delivered snapshot, not only the final state.
     m = NewMonitor(&c); Song(@"Hints", @"h");
@@ -656,8 +710,15 @@ int main(void) { @autoreleasepool {
         Pump();
         Check(infos.count == 1 && [m.snapshot[@"line"] isEqual:@"stable"], "recent verified same-direct metadata hints do not clear");
         GiveInfo(Info(@"Hints", @"h"), NO);
+        NSUInteger hintGeneration = [[m valueForKey:@"readGeneration"] unsignedIntegerValue];
         [m mediaChanged:[NSNotification notificationWithName:MSMusicKey("kMRMediaRemoteNowPlayingInfoDidChangeNotification") object:nil]]; Pump();
+        Check([[m valueForKey:@"readGeneration"] unsignedIntegerValue] == hintGeneration,
+              "soft hint cannot invalidate the in-flight identity sample");
         GiveState(YES); GiveInfo(Info(@"Hints", @"h"), NO);
+        Check(![[m valueForKey:@"reading"] boolValue] &&
+              ![[m valueForKey:@"metadataRevalidate"] boolValue] &&
+              [[m valueForKey:@"validAt"] doubleValue] == fixtureTime,
+              "same-song hint sample actually finishes and renews only from real callbacks");
     }
     Check(falseSnapshots == 0 && emptySnapshots == 0 && c.requests == 1, "same-song metadata bursts cannot manufacture false/empty snapshots or cancel sampler");
     fixtureTime += 0.5;
@@ -840,6 +901,38 @@ int main(void) { @autoreleasepool {
     lastProgress[@"kMRMediaRemoteNowPlayingInfoElapsedTime"] = @(-1);
     Check([MSMusicResolvedInfo(firstProgress,lastProgress,@"com.apple.Music")[@"kMRMediaRemoteNowPlayingInfoElapsedTime"] isEqual:@(-1)], "explicit invalid progress is not rescued");
     Check(maxPending <= 1, "at most one pending native API callback including PID");
+    // Actual Monitor + injected scoped reader: no dependence on global PID or
+    // SB foreground identity, no accidental fallback while a native slot is busy.
+    [infos removeAllObjects]; [states removeAllObjects]; [pids removeAllObjects];
+    NSUInteger oldPIDCalls = pidCalls;
+    MSMusicPID = GetPID; fixturePlayer = @"fixture.unsupported";
+    FixtureScopedReader *scoped = [FixtureScopedReader new];
+    m = [MiniSightMusicMonitor new]; c = [FakeClient new];
+    [m setValue:c forKey:@"client"]; [m setValue:scoped forKey:@"scopedReader"];
+    m.presentationHandler = ^{ return @{ @"allowed":@YES }; };
+    [m configureAllowed:YES lyrics:YES motion:YES container:@"fixture-A"];
+    Check(scoped.starts == 1 && !infos.count && !states.count && !pids.count,
+        "scoped selection never sends a global metadata or PID request");
+    [scoped deliverFirst:Info(@"Scoped",@"sc") last:Info(@"Scoped",@"sc") reason:@"ok"];
+    Check([m.snapshot[@"playing"] boolValue] && c.requests == 1 &&
+        [m.snapshot[@"source"] isEqual:@"com.netease.cloudmusic"] && pidCalls == oldPIDCalls,
+        "scoped sample admits actual source despite missing/unsupported foreground hint");
+    c.completion([MiniSightLyricsTimeline timelineWithLRC:@"[00:00]scoped-line" duration:120]); Pump();
+    fixtureTime += .5; Kick(m);
+    [scoped deliverFirst:Info(@"Scoped",@"sc") last:Info(@"Scoped",@"sc") reason:@"ok"];
+    Check([m.snapshot[@"line"] isEqual:@"scoped-line"], "lyrics completion requires another complete scoped sample");
+    Kick(m); [scoped deliverFirst:Info(@"A",@"a") last:Info(@"B",@"b") reason:@"ok"];
+    Check(![m.snapshot[@"line"] length] && ![m.snapshot[@"playing"] boolValue],
+        "scoped conflicting dictionaries cannot publish previous lyrics");
+    scoped.orphan = YES; NSUInteger scopedStarts = scoped.starts; Kick(m);
+    Check(scoped.starts == scopedStarts && !infos.count && !states.count && !pids.count,
+        "orphan scoped slot cannot fall back globally or create a replacement reader");
+    scoped.orphan = NO; Kick(m); MSMusicScopedCompletion lateScoped = [scoped.pending copy];
+    Stop(m);
+    lateScoped(Info(@"Late",@"late"),Info(@"Late",@"late"),1,@"com.netease.cloudmusic",123,@"ok");
+    Check(![m.snapshot[@"playing"] boolValue] && ![m.snapshot[@"line"] length],
+        "closed presentation generation rejects late scoped completion");
+    MSMusicPID = NULL;
     puts("NATIVE PASS: ABI, five players, CF copy, main callbacks, storm, timeout/reopen, sandwich, late lyrics, cooldown, pause/stale, bridge mailbox/privacy, recovery/switches, unknown gate, no-LRC motion, real JSON booleans");
     return 0;
 } }

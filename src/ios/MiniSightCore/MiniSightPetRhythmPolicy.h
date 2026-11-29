@@ -15,6 +15,7 @@ typedef struct {
     double sampleAnchor, receiptAnchor, lastSample, lastReceipt, lastNow;
     double lastBeat, lastHop, previousRMS, previousPeak;
     unsigned step;
+    int responseColumn;
 } MSPetRhythmPolicy;
 typedef struct {
     bool accepted, beat, jump, valid;
@@ -128,5 +129,10 @@ static inline MSPetRhythmAction MSPetRhythmConsume(MSPetRhythmPolicy *s,
         if (a.jump) { s->lastHop = f.sampleTime; s->hasHop = true; }
     }
     return a;
+}
+// Accepted producer strength and signed phase, never song/sample clock alone.
+static inline int MSPetRhythmResponseColumn(MSPetRhythmAction action) {
+    if (!action.accepted || action.strength < .035) return 0;
+    return action.pulse > .22 ? 3 : action.pulse < -.22 ? 1 : 2;
 }
 #endif

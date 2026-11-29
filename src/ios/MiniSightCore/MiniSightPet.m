@@ -786,18 +786,18 @@ double MiniSightGravityFilterRoll(double previous, double sample, double deltaTi
     const NSInteger packCols = kMiniSightPetMaxCols, packRows = kMiniSightPetRows;
     const NSInteger innerCols = 8, innerRows = 9;
     NSInteger v = MIN(71, MAX(0, _variantIndex));
-    // Fallback: a 12:13 sheet is always one character's animation even if
-    // the startup path failed to read pet.json (layout 0/1).
+    // Preserve the shipped legacy sheet recovery, but never reinterpret an
+    // explicit action-package poster from its aspect ratio.
     NSInteger effectiveLayout = _spriteLayout;
     CGFloat sw = (CGFloat)CGImageGetWidth(_sheet.CGImage), sh = (CGFloat)CGImageGetHeight(_sheet.CGImage);
-    // Import validates actionPack + singleImage/layoutVersion 1 as a poster.
-    // Its aspect ratio may match an atlas; never apply the legacy guess to it.
-    // A stale manifest must NOT turn an explicit sheet/pack into a whole image.
     BOOL actionPoster = effectiveLayout == 1 && _effects.actionManifestPath.length > 0;
     if (!actionPoster && effectiveLayout <= 1 && sw > 0 && sh > 0 && fabs(sw / sh - 768.0 / 936.0) < 0.03) effectiveLayout = 3;
     double position = _state == MiniSightPetStateMusic && !_rhythmFollowing ? _effects.musicPosition : 0.;
     NSInteger row = MSPetPoseAtlasRowAt((int)_state, position);
     NSInteger column = _state == MiniSightPetStateMusic ? MSPetPoseColumnAt((int)_state, position) : _column;
+    if (_state == MiniSightPetStateMusic && _rhythmFollowing) {
+        row = 3; column = _rhythmPolicy.responseColumn; // current character's four response frames
+    }
     CGRect rect;
     if (effectiveLayout == 1) {
         rect = CGRectMake(0, 0, 1, 1);
@@ -824,7 +824,7 @@ double MiniSightGravityFilterRoll(double previous, double sample, double deltaTi
     CGFloat w = (CGFloat)CGImageGetWidth(_sheet.CGImage), h = (CGFloat)CGImageGetHeight(_sheet.CGImage);
     CGRect pixels = CGRectMake(floor(rect.origin.x * w), floor(rect.origin.y * h),
                                MAX(1., floor(rect.size.width * w)), MAX(1., floor(rect.size.height * h)));
-    if (CGRectEqualToRect(pixels, _lastSpriteRect) && _gravityLayer.contents) return;
+    if (!_dailyFirstFramePending && CGRectEqualToRect(pixels, _lastSpriteRect) && _gravityLayer.contents) return;
     CGImageRef cell = CGImageCreateWithImageInRect(_sheet.CGImage, pixels);
     _lastSpriteRect = cell ? pixels : CGRectNull; // A failed crop must be retryable.
     [CATransaction begin];
@@ -1172,7 +1172,7 @@ double MiniSightGravityFilterRoll(double previous, double sample, double deltaTi
     NSTimeInterval duration = [_effects performDailyAction]; // Dedicated real artwork wins.
     if (duration <= 0.) {
         _dailyFallback = MSPetDailyChooseFallback((int)_spriteLayout, _sheet.CGImage != nil,
-            _effects.hasActions, _lastDailyFallback, (unsigned)arc4random_uniform(3));
+            _effects.hasActions, _lastDailyFallback, (unsigned)arc4random_uniform(5));
         duration = MSPetDailyFallbackDuration(_dailyFallback);
         if (duration > 0.) {
             _lastDailyFallback = (unsigned)_dailyFallback;
@@ -1188,7 +1188,7 @@ double MiniSightGravityFilterRoll(double previous, double sample, double deltaTi
     _dailyActionDue = 0.;
     _dailyActionHoldUntil = now + duration + .25;
     [self invalidateRoamTimer]; // Pose ownership never changes the center or transform.
-    MSDiagEvent(@"pet", @"daily_action", @"ok", @{@"source": @"app", @"reason": @"daily_selected", @"action_id": @((unsigned)_dailyFallback), @"duration_ms": @((NSInteger)lrint(duration * 1000.))});
+    if (_dailyFallback) MSDiagEvent(@"pet", @"daily_action", @"ok", @{@"source": @"app", @"reason": @"daily_selected", @"action_id": @((unsigned)_dailyFallback), @"duration_ms": @((NSInteger)lrint(duration * 1000.))});
 }
 
 - (void)scheduleRoam {
@@ -1318,6 +1318,7 @@ double MiniSightGravityFilterRoll(double previous, double sample, double deltaTi
 }
 - (void)clearRhythm {
     NSAssert(NSThread.isMainThread, @"Rhythm is main-thread owned");
+    _rhythmPolicy.responseColumn = 0;
     MSPetRhythmClear(&_rhythmPolicy);
     _rhythmStarting = NO;
     _rhythmAction = (MSPetRhythmAction){0};
@@ -1342,7 +1343,7 @@ double MiniSightGravityFilterRoll(double previous, double sample, double deltaTi
 - (void)applyRhythmFrame:(MSRhythmFrame)frame receivedAt:(CFTimeInterval)receivedAt {
     NSAssert(NSThread.isMainThread, @"Rhythm is main-thread owned");
     if (!_rhythmFollowing) return;
-    BOOL gate = [self mayPerformMusicMotion] && !_dragging && !_physicsMotion && !_interactionActive;
+    BOOL gate = [self mayPerformMusicMotion] && !_landingRecoveryStage && !_dragging && !_physicsMotion && !_interactionActive;
     BOOL available = gate && (!_motionActive || !_musicMotion) && !_landingRecoveryStage &&
         _stateHoldUntil <= 0. && (!_effects.autonomyHeld || _dailyActionHoldUntil > 0.);
     MSPetRhythmAction action = MSPetRhythmConsume(&_rhythmPolicy, frame,
@@ -1357,6 +1358,7 @@ double MiniSightGravityFilterRoll(double previous, double sample, double deltaTi
     }
     [self invalidateRoamTimer];
     if (_dailyActionHoldUntil > 0.) [self cancelDailyAction];
+    _rhythmPolicy.responseColumn = MSPetRhythmResponseColumn(action);
     [_effects applyRhythmStrength:action.strength pulse:action.pulse];
     [_effects applyRhythmSampleTime:frame.sampleTime];
     if (!action.valid || !available) return;

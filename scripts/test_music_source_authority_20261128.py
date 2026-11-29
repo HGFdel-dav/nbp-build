@@ -21,9 +21,9 @@ def check(s):
  need(p.index('MSMusicPIDPlayer(pid, &reason)')<p.index('self->_pidRead = pid;'),'white-listed MR mapping before sample')
  need('MSMusicReadSourceOK(MSMusicPID != NULL, _pidRead, [player isEqualToString:direct])' in a,'MR not vetoed by unrelated SB state')
  need('MSMusicMetadataSourceOK(' in m and '_sourceFromPID, _verifiedPID' in m,'verified metadata continuity')
- need('BOOL awaitPID = MSMusicUsePIDSource(MSMusicPID != NULL);' in h,'notification retains hidden candidate pending MR')
+ need('BOOL awaitPID = MSMusicUsePIDSource(_scopedReader != nil || MSMusicPID != NULL);' in h,'notification retains hidden candidate pending scoped OR legacy MR')
  need('MSMusicPIDMatches(self->_pidRead, pid, [player isEqual:lastPlayer])' in s,'fresh second MR PID and allowlist match')
- need('if (!MSMusicPID && ![player isEqualToString:direct])' in s,'lyric result not falsely discarded by stale SB')
+ need('if (!self->_scopedReader && !MSMusicPID && ![player isEqualToString:direct])' in s,'lyric result not falsely discarded by stale SB on scoped OR legacy MR')
  need('self->_lyricsAwaitingFreshInfo = YES;' in s,'lyric result still needs fresh identity')
  need('static inline bool MSMusicUsePIDSource(bool pidAPIAvailable) { return pidAPIAvailable; }' in s,'MR policy')
  need('return pidAPIAvailable ? sampledPID > 0 : sameDirect;' in s,'no known-SB bypass for MR PID0')
@@ -73,7 +73,8 @@ class Tests(unittest.TestCase):
    ('return sameDirect || (fromPID && verifiedPID > 0);','return true;')]
   for a,b in variants:
    with self.subTest(mutation=a):
-    self.assertEqual(s.count(a),1)
+    expected = 2 if a == '(self->_verifiedPID > 0 && self->_verifiedPID != pid)) {' else 1
+    self.assertEqual(s.count(a),expected)
     with self.assertRaises(AssertionError):check(s.replace(a,b))
  def test_native_positive_and_negative_cases_registered(self):
   f=FIX.read_text()

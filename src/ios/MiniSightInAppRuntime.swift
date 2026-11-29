@@ -65,7 +65,7 @@ struct MiniSightInAppRuntime: View {
                                  spriteLayout: petSpriteLayout,
                                  actionManifestPath: actionManifestPath,
                                  lyricsLine: music.line, musicPlaying: music.playing, musicAnchor: music.anchor,
-                                 musicPositionEvidence: music.hasPositionEvidence,
+                                 musicProgress: music.progressEvidence,
                                  musicToken: music.rhythmToken, dailyActionsEnabled: dailyActionsEnabled,
                                  keyboardAvoidance: keyboardAvoidance,
                                  dragGain: dragResponse ? 1.0 : 0.20, soundEnabled: petSoundEnabled,
@@ -132,7 +132,7 @@ struct MiniSightInAppRuntime: View {
             music.setVisible(shown)
             traceVisibility()
             motion.setEnabled(gravityEnabled && shown)
-            if !shown { MiniSightChatPanel.existing()?.hideWithoutKey() }
+            if !shown { MiniSightChatPanel.existing()?.hideForHostDeactivation() }
             MSDiagEvent("runtime", "visibility", shown ? "ok" : "skipped", ["source": "app", "visible": shown, "renderer": renderer, "mode": mode, "style": style])
         }
         .onChange(of: gravityEnabled) { enabled in motion.setEnabled(enabled && visible) }
@@ -506,6 +506,23 @@ private struct MiniSightMusicSnapshot {
 }
 // END MUSIC READER POLICY
 
+// BEGIN IMMUTABLE MUSIC PROGRESS
+private struct MiniSightProgressEvidence: Equatable {
+    let position: Double
+    let rate: Double
+    let sampleWall: Double
+    static func decode(_ raw: [String: Any]?, now: Double) -> MiniSightProgressEvidence? {
+        guard let raw, MiniSightMusicSnapshot.flag(raw["progressAvailable"]) == true,
+              let position = MiniSightMusicSnapshot.number(raw["progressPosition"]),
+              let rate = MiniSightMusicSnapshot.number(raw["motionRate"]),
+              let stamp = MiniSightMusicSnapshot.number(raw["progressSampleTime"]),
+              position >= 0, position <= 3600, rate > 0, rate <= 4,
+              stamp > 0, now.isFinite, now >= stamp, now - stamp <= 6 else { return nil }
+        return MiniSightProgressEvidence(position: position, rate: rate, sampleWall: stamp)
+    }
+}
+// END IMMUTABLE MUSIC PROGRESS
+
 /// Reads the tweak's already-synchronized CURRENT line; never fetches music
 /// credentials or lyrics itself. Without the tweak the snapshot expires silently.
 @MainActor
@@ -514,12 +531,13 @@ private final class MiniSightMusicBridge: ObservableObject {
     @Published private(set) var playing = false
     @Published private(set) var anchor: MiniSightMusicAnchor?
     @Published private(set) var rhythmToken: UInt = 0
-    @Published private(set) var hasPositionEvidence = false
+    @Published private(set) var progressEvidence: MiniSightProgressEvidence?
     private var timer: Timer?
     private let io = DispatchQueue(label: "com.openminis.minisight.music.read", qos: .utility)
     private var generation = 0
     private var inFlight = false
     private var visible = false
+    private var visibleSince: TimeInterval = 0
     private var lastValidAt: TimeInterval = 0
     private var lastReadAt: TimeInterval = 0
     private var lastEvidence: String?
@@ -536,8 +554,9 @@ private final class MiniSightMusicBridge: ObservableObject {
         let wanted = on && (defaults.bool(forKey: "minisight.music.lyrics") || defaults.bool(forKey: "minisight.music.motion"))
         guard visible != wanted else { if wanted { refresh() }; return }
         visible = wanted; generation &+= 1
+        if wanted { visibleSince = Date().timeIntervalSince1970 }
         timer?.invalidate(); timer = nil
-        if !wanted { line = nil; playing = false; anchor = nil; rhythmToken = 0; hasPositionEvidence = false; evidence("gate_closed", valid: false, present: false); return }
+        if !wanted { line = nil; playing = false; anchor = nil; rhythmToken = 0; progressEvidence = nil; evidence("gate_closed", valid: false, present: false); return }
         // The visible-only 250ms read is also the lost-notification fallback.
         // Common modes keep expiration/OFF reads running during UI tracking.
         let polling = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -550,7 +569,7 @@ private final class MiniSightMusicBridge: ObservableObject {
     private func refresh() {
         guard visible else { return }
         let now = Date().timeIntervalSince1970
-        if now - lastValidAt > 5 || now < lastValidAt - 1 { line = nil; playing = false; anchor = nil; rhythmToken = 0; hasPositionEvidence = false; evidence("music_stale", valid: false, present: false) }
+        if now - lastValidAt > 5 || now < lastValidAt - 1 { line = nil; playing = false; anchor = nil; rhythmToken = 0; progressEvidence = nil; evidence("music_stale", valid: false, present: false) }
         guard !inFlight else { return } // Never queue another disk read behind a stalled one.
         inFlight = true; lastReadAt = now
         let token = generation
@@ -573,7 +592,7 @@ private final class MiniSightMusicBridge: ObservableObject {
                 self.inFlight = false
                 guard self.visible, self.generation == token else { return }
                 let now = Date().timeIntervalSince1970
-                guard let snapshot, snapshot.fresh(at: now) else { self.line = nil; self.playing = false; self.anchor = nil; self.rhythmToken = 0; self.hasPositionEvidence = false; self.evidence("music_stale", valid: false, present: false); return }
+                guard let snapshot, snapshot.fresh(at: now) else { self.line = nil; self.playing = false; self.anchor = nil; self.rhythmToken = 0; self.progressEvidence = nil; self.evidence("music_stale", valid: false, present: false); return }
                 self.lastValidAt = snapshot.time
                 if let musicGeneration = MiniSightMusicSnapshot.number(value?["rhythmGeneration"] ?? value?["generation"]),
                    musicGeneration > 0, musicGeneration.rounded(.towardZero) == musicGeneration,
@@ -581,12 +600,10 @@ private final class MiniSightMusicBridge: ObservableObject {
                     self.rhythmToken = UInt(musicGeneration)
                 } else { self.rhythmToken = 0 }
                 let defaults = UserDefaults.standard
-                let nextLine = snapshot.playing && snapshot.lyricsEnabled && defaults.bool(forKey: "minisight.music.lyrics") ? snapshot.line : nil
+                let nextLine = snapshot.time >= self.visibleSince && snapshot.playing && snapshot.lyricsEnabled && defaults.bool(forKey: "minisight.music.lyrics") ? snapshot.line : nil
                 let nextPlaying = snapshot.playing && snapshot.motionEnabled && defaults.bool(forKey: "minisight.music.motion")
-                let positionEvidence = nextPlaying && snapshot.motionTime != nil &&
-                    MiniSightMusicSnapshot.flag(value?["progressAvailable"]) == true &&
-                    MiniSightMusicSnapshot.number(value?["motionRate"]) == 1
-                if self.hasPositionEvidence != positionEvidence { self.hasPositionEvidence = positionEvidence }
+                let progress = nextPlaying ? MiniSightProgressEvidence.decode(value, now: now) : nil
+                if self.progressEvidence != progress { self.progressEvidence = progress }
                 if self.lastMusicDiagnostics != diagnosticToken {
                     self.lastMusicDiagnostics = diagnosticToken
                     MSDiagEvent("music", "readback", "ok", ["source": "app", "generation": token,
@@ -867,7 +884,7 @@ private struct MiniSightPetHost: UIViewRepresentable {
     let lyricsLine: String?
     let musicPlaying: Bool
     let musicAnchor: MiniSightMusicAnchor?
-    let musicPositionEvidence: Bool
+    let musicProgress: MiniSightProgressEvidence?
     let musicToken: UInt
     let dailyActionsEnabled: Bool
     let keyboardAvoidance: Bool
@@ -966,8 +983,9 @@ private struct MiniSightPetHost: UIViewRepresentable {
             pet.lyricsLine = parent.lyricsLine
             pet.musicPosition = parent.musicAnchor?.current ?? 0
             pet.musicPlaying = parent.musicPlaying
-            MiniSightRhythmConfigurePetWithPosition(pet, parent.musicPlaying, parent.musicToken,
-                parent.musicPositionEvidence ? (parent.musicAnchor?.current ?? .nan) : .nan)
+            MiniSightRhythmConfigurePetWithEvidence(pet, parent.musicPlaying, parent.musicToken,
+                parent.musicProgress?.position ?? .nan, parent.musicProgress?.rate ?? .nan,
+                parent.musicProgress?.sampleWall ?? .nan)
             pet.activityActive = parent.activityActive
             recordAppliedActivity(pet)
             root.keyboardAvoidance = parent.keyboardAvoidance
@@ -988,8 +1006,9 @@ private struct MiniSightPetHost: UIViewRepresentable {
             pet.startPlaying()
             window.isHidden = false
             root.setNeedsLayout(); root.layoutIfNeeded()
-            MiniSightRhythmConfigurePetWithPosition(pet, parent.musicPlaying, parent.musicToken,
-                parent.musicPositionEvidence ? (parent.musicAnchor?.current ?? .nan) : .nan)
+            MiniSightRhythmConfigurePetWithEvidence(pet, parent.musicPlaying, parent.musicToken,
+                parent.musicProgress?.position ?? .nan, parent.musicProgress?.rate ?? .nan,
+                parent.musicProgress?.sampleWall ?? .nan)
             refreshChatAnchor()
             MSDiagEvent("runtime", "show", "ok", ["source": "app", "visible": true])
         }
@@ -1017,8 +1036,9 @@ private struct MiniSightPetHost: UIViewRepresentable {
             pet.activityActive = active
             recordAppliedActivity(pet)
             pet.reducedWork = ProcessInfo.processInfo.isLowPowerModeEnabled
-            MiniSightRhythmConfigurePetWithPosition(pet, parent.musicPlaying, parent.musicToken,
-                parent.musicPositionEvidence ? (parent.musicAnchor?.current ?? .nan) : .nan)
+            MiniSightRhythmConfigurePetWithEvidence(pet, parent.musicPlaying, parent.musicToken,
+                parent.musicProgress?.position ?? .nan, parent.musicProgress?.rate ?? .nan,
+                parent.musicProgress?.sampleWall ?? .nan)
             if parent.shakeGeneration != handledShakeGeneration {
                 handledShakeGeneration = parent.shakeGeneration
                 if parent.soundEnabled { MiniSightBlip.playIfEnabled(true) }
@@ -1108,7 +1128,7 @@ private struct MiniSightPetHost: UIViewRepresentable {
 
         func teardown() {
             if let panel = MiniSightChatPanel.existing(), panel.anchorView === pet {
-                panel.hideWithoutKey()
+                panel.hideForHostDeactivation()
                 panel.anchorView = nil
                 panel.hidePetHandler = nil
             }

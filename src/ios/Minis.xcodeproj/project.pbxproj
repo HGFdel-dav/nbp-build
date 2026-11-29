@@ -119,6 +119,10 @@
 		E53000001 /* AIChatViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E53000011 /* AIChatViewModel.swift */; };
 		E5ATP0001 /* AttachmentProcessing.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5ATP0011 /* AttachmentProcessing.swift */; };
 		E5CAT0001 /* MiniSightCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CAT0011 /* MiniSightCatalog.swift */; };
+		BE2911290000000000000021 /* MSWebsiteCooBank.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE2911290000000000000022 /* MSWebsiteCooBank.swift */; };
+		BE2911290000000000000031 /* MSWebsiteCooBankIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE2911290000000000000032 /* MSWebsiteCooBankIdentity.swift */; };
+		DC893741D88B461590FA2011 /* MSWebsiteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC893741D88B461590FA2012 /* MSWebsiteModel.swift */; };
+		AC873741D88B461590FA2011 /* MSPetZip.c in Sources */ = {isa = PBXBuildFile; fileRef = AC873741D88B461590FA2012 /* MSPetZip.c */; };
 		E53000002 /* AIChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E53000012 /* AIChatView.swift */; };
 		E53000004 /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E53000014 /* ChatStore.swift */; };
 		E53000005 /* UsageStatsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E53000015 /* UsageStatsView.swift */; };
@@ -590,6 +594,8 @@
 		BE1711170000000000000001 /* MiniSightResources.m in Sources */ = {isa = PBXBuildFile; fileRef = BE1711170000000000000002 /* MiniSightResources.m */; };
 		C0FFEE000000000000000001 /* MiniSightPet.m in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000002 /* MiniSightPet.m */; };
 		BE1611160000000000000001 /* MiniSightPetEffects.m in Sources */ = {isa = PBXBuildFile; fileRef = BE1611160000000000000002 /* MiniSightPetEffects.m */; };
+		BE2911290000000000000041 /* MSPetSongReceipt.m in Sources */ = {isa = PBXBuildFile; fileRef = BE2911290000000000000042 /* MSPetSongReceipt.m */; };
+		BE2911290000000000000011 /* MSMusicScopedReader.m in Sources */ = {isa = PBXBuildFile; fileRef = BE2911290000000000000012 /* MSMusicScopedReader.m */; };
 		BE231123A000000000000001 /* MiniSightRhythmClient.m in Sources */ = {isa = PBXBuildFile; fileRef = BE231123A000000000000002 /* MiniSightRhythmClient.m */; };
 		BE1611160000000000000004 /* MiniSightActionLibrary.m in Sources */ = {isa = PBXBuildFile; fileRef = BE1611160000000000000005 /* MiniSightActionLibrary.m */; };
 		BE1611160000000000000007 /* MiniSightLyrics.m in Sources */ = {isa = PBXBuildFile; fileRef = BE1611160000000000000008 /* MiniSightLyrics.m */; };
@@ -878,6 +884,10 @@
 		E53000011 /* AIChatViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIChatViewModel.swift; sourceTree = "<group>"; };
 		E5ATP0011 /* AttachmentProcessing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentProcessing.swift; sourceTree = "<group>"; };
 		E5CAT0011 /* MiniSightCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightCatalog.swift; sourceTree = "<group>"; };
+		BE2911290000000000000022 /* MSWebsiteCooBank.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MSWebsiteCooBank.swift; sourceTree = "<group>"; };
+		BE2911290000000000000032 /* MSWebsiteCooBankIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MSWebsiteCooBankIdentity.swift; sourceTree = "<group>"; };
+		DC893741D88B461590FA2012 /* MSWebsiteModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MSWebsiteModel.swift; sourceTree = "<group>"; };
+		AC873741D88B461590FA2012 /* MSPetZip.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = MSPetZip.c; sourceTree = "<group>"; };
 		E53000012 /* AIChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIChatView.swift; sourceTree = "<group>"; };
 		E53000014 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
 		E53000015 /* UsageStatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageStatsView.swift; sourceTree = "<group>"; };
@@ -1383,6 +1393,8 @@
 		C0FFEE000000000000000002 /* MiniSightPet.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightPet.m; sourceTree = "<group>"; };
 		BE1611160000000000000002 /* MiniSightPetEffects.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightPetEffects.m; sourceTree = "<group>"; };
 		BE1611160000000000000003 /* MiniSightPetEffects.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightPetEffects.h; sourceTree = "<group>"; };
+		BE2911290000000000000042 /* MSPetSongReceipt.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSPetSongReceipt.m; sourceTree = "<group>"; };
+		BE2911290000000000000012 /* MSMusicScopedReader.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSMusicScopedReader.m; sourceTree = "<group>"; };
 		BE231123A000000000000002 /* MiniSightRhythmClient.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightRhythmClient.m; sourceTree = "<group>"; };
 		BE231123A000000000000003 /* MiniSightRhythmClient.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightRhythmClient.h; sourceTree = "<group>"; };
 		BE1611160000000000000005 /* MiniSightActionLibrary.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightActionLibrary.m; sourceTree = "<group>"; };
@@ -1681,6 +1693,8 @@
 				C0FFEE000000000000000002 /* MiniSightPet.m */,
 				BE1611160000000000000002 /* MiniSightPetEffects.m */,
 				BE1611160000000000000003 /* MiniSightPetEffects.h */,
+				BE2911290000000000000042 /* MSPetSongReceipt.m */,
+				BE2911290000000000000012 /* MSMusicScopedReader.m */,
 				BE231123A000000000000002 /* MiniSightRhythmClient.m */,
 				BE231123A000000000000003 /* MiniSightRhythmClient.h */,
 				BE1611160000000000000005 /* MiniSightActionLibrary.m */,
@@ -2353,6 +2367,10 @@
 				E5VMA0011 /* AIChatViewModel+Attachments.swift */,
 				E5ATP0011 /* AttachmentProcessing.swift */,
 				E5CAT0011 /* MiniSightCatalog.swift */,
+				BE2911290000000000000022 /* MSWebsiteCooBank.swift */,
+				BE2911290000000000000032 /* MSWebsiteCooBankIdentity.swift */,
+				DC893741D88B461590FA2012 /* MSWebsiteModel.swift */,
+				AC873741D88B461590FA2012 /* MSPetZip.c */,
 				E5VMA0012 /* AIChatViewModel+SlashCommands.swift */,
 				E5VMA0013 /* AIChatViewModel+MentionMenu.swift */,
 				E5VMA0014 /* AIChatViewModel+TitleGeneration.swift */,
@@ -3134,6 +3152,10 @@
 				E5VMA0001 /* AIChatViewModel+Attachments.swift in Sources */,
 				E5ATP0001 /* AttachmentProcessing.swift in Sources */,
 				E5CAT0001 /* MiniSightCatalog.swift in Sources */,
+				BE2911290000000000000021 /* MSWebsiteCooBank.swift in Sources */,
+				BE2911290000000000000031 /* MSWebsiteCooBankIdentity.swift in Sources */,
+				DC893741D88B461590FA2011 /* MSWebsiteModel.swift in Sources */,
+				AC873741D88B461590FA2011 /* MSPetZip.c in Sources */,
 				E5VMA0002 /* AIChatViewModel+SlashCommands.swift in Sources */,
 				E5VMA0003 /* AIChatViewModel+MentionMenu.swift in Sources */,
 				E5VMA0004 /* AIChatViewModel+TitleGeneration.swift in Sources */,
@@ -3200,6 +3222,8 @@
 				BE1711170000000000000001 /* MiniSightResources.m in Sources */,
 				C0FFEE000000000000000001 /* MiniSightPet.m in Sources */,
 				BE1611160000000000000001 /* MiniSightPetEffects.m in Sources */,
+				BE2911290000000000000041 /* MSPetSongReceipt.m in Sources */,
+				BE2911290000000000000011 /* MSMusicScopedReader.m in Sources */,
 				BE231123A000000000000001 /* MiniSightRhythmClient.m in Sources */,
 				BE1611160000000000000004 /* MiniSightActionLibrary.m in Sources */,
 				BE1611160000000000000007 /* MiniSightLyrics.m in Sources */,

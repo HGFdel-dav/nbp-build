@@ -219,6 +219,8 @@ def main():
     p.add_argument('--output', type=Path, default=Path('release-evidence'))
     a = p.parse_args()
     try:
+        if (ROOT / 'scripts/app-release-validation-only.json').exists():
+            raise RuntimeError('BUILD_VALIDATION_ONLY: publication and resume are forbidden for this candidate')
         validate_context(os.environ)
         c = config(a.config)
         host = GitHub()
