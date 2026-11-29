@@ -228,19 +228,28 @@ def ensure_asset(host, file, digest):
     return a
 
 
-def publish(host, ipa, manifest, output, commit=None):
+def publish(host, ipa, manifest, output, commit=None, *, existing_request=None):
+    import app_publication_policy as policy
+    # No public unguarded wrapper: the policy itself obtains and verifies bytes.
+    ipa, manifest, commit = policy.authorize(
+        'publish-existing-394' if existing_request is not None else 'publish', existing_request)
+    host.require_private()
     import app_release_transaction as tx
     with tx.trap_signals():
-        return tx.publish(host, ipa, manifest, output, commit or os.environ.get('GITHUB_SHA', ''))
+        return tx.publish(host, ipa, manifest, output, commit)
 
 
 def prepare(host, c, env_file, commit=None, output=Path('release-evidence')):
+    import app_publication_policy as policy
+    policy.authorize('prepare')
     import app_release_transaction as tx
     with tx.trap_signals():
         return tx.prepare(host, c, env_file, commit or os.environ.get('GITHUB_SHA', ''), output)
 
 
 def resume(host, c, output, commit):
+    import app_publication_policy as policy
+    policy.authorize('resume')
     import app_release_transaction as tx
     with tx.trap_signals():
         return tx.resume(host, c, output, commit)
@@ -255,8 +264,8 @@ def main():
     p.add_argument('--output', type=Path, default=Path('release-evidence'))
     a = p.parse_args()
     try:
-        if (ROOT / 'scripts/app-release-validation-only.json').exists():
-            raise RuntimeError('BUILD_VALIDATION_ONLY: publication and resume are forbidden for this candidate')
+        import app_publication_policy as policy
+        policy.authorize(a.action)
         validate_context(os.environ)
         c = config(a.config)
         host = GitHub()

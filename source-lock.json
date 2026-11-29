@@ -1,0 +1,10 @@
+{
+  "scripts/app_release.py": "e42f548a0f6859c70960d06b36e2da56c7e4a7c03bb2ffef3e782a2aee9e77cf",
+  "scripts/app_publication_policy.py": "392aa9e2758a524caf744f53e6c87a44276cede178a1eface6c714b4601deb0e",
+  "scripts/publish_existing_394.py": "e191a75bc7e30f1f907d111c2c7cf69290810fd3491d35bff24514b08f252456",
+  ".github/workflows/publish-existing-app394.yml": "1cf754096a25f1e69af1007bb69f3e197198ec9db399e3fd3a1120a225776b33",
+  "scripts/app_release_transaction.py": "2be6d47c8e2769721d409937e7a640a8c0b997b5a3430d596aebeb16d9a2b65d",
+  "scripts/app-release.json": "2a0f82fb32fe7d05b85a6d1ad38631580b152b16cbdd822bf4fc53fa928143d4",
+  "scripts/app-release-validation-only.json": "64d6646b4dcb327ba7ede80d0d3c9dca7652a6847285028e4927522a318e4cf9",
+  ".github/workflows/openminis-app.yml": "ba6e6634d778eb17ebd845f0de7bf36de8455115050d68e8ca7885316747de4d"
+}

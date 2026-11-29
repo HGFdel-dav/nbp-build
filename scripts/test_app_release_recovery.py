@@ -5,7 +5,7 @@ import json
 import os
 import signal
 import unittest
-import app_release as p
+from test_app_release import p  # transaction-only facade; no production policy bypass
 import app_release_transaction as tx
 from test_app_release import PublicationTests as Base, Host
 

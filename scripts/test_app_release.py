@@ -6,7 +6,20 @@ import hashlib
 import json
 import tempfile
 import unittest
-import app_release as p
+import app_release as publisher
+import app_release_transaction as tx
+from types import SimpleNamespace
+# These are transaction-unit tests, NOT approval/publisher tests. Exercise the
+# unchanged engine directly; entry tests cover every guarded public wrapper.
+p = SimpleNamespace(**{k: v for k, v in vars(publisher).items() if not k.startswith('__')})
+def transaction_call(func):
+    def call(*args, **kwargs):
+        with tx.trap_signals():
+            return func(*args, **kwargs)
+    return call
+p.publish = transaction_call(tx.publish)
+p.prepare = transaction_call(tx.prepare)
+p.resume = transaction_call(tx.resume)
 
 
 def encode(m):
