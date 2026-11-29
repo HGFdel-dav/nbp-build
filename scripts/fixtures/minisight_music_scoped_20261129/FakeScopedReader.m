@@ -131,7 +131,11 @@ static void CheckOrphan(BOOL timeout, NSString *kind) {
 static void CheckEligibility(NSString *kind) {
     MSMusicScopedReader *r = Make(1); F.holdKind = kind;
     __block BOOL eligible = YES; __block int completions = 0;
-    NSObject *owner = [NSObject new]; __weak NSObject *weakOwner = owner;
+    __weak NSObject *weakOwner;
+    // ObjC property/block temporaries can be autoreleased until the enclosing
+    // pool drains. Isolate the fixture's ownership scope before asserting dealloc.
+    @autoreleasepool {
+    NSObject *owner = [NSObject new]; weakOwner = owner;
     r.eligibilityHandler = ^BOOL { NSCAssert([NSThread isMainThread], @"main lease"); (void)[owner class]; return eligible; };
     owner = nil;
     [r start:^(NSDictionary *a, NSDictionary *b, uint32_t state, NSString *bundle, int pid, NSString *why) {
@@ -145,7 +149,8 @@ static void CheckEligibility(NSString *kind) {
     dispatch_block_t late = F.pending; F.pending = nil; late();
     Spin(^BOOL{ return completions == 1; }, 1);
     NSCAssert(F.trace.count == calls && !r.busy, @"false lease prevents next native call");
-    // ready's local block dies before this next main-queue turn.
+    }
+    // Scope and autorelease temporaries are gone; the reader must not own it.
     Spin(^BOOL{ return weakOwner == nil; }, 1);
     NSCAssert(F.maximum <= 1, @"eligibility never overlaps physical calls");
 }
