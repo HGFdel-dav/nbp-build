@@ -153,7 +153,15 @@ def main():
         return 0
     except BaseException as error:
         # Never print arbitrary exception contents (HTTP/CLI may contain secrets).
-        print('APP394 BLOCKED:', type(error).__name__)
+        # Trace locations only: no source text, exception message, URLs or locals.
+        import traceback
+        frames = [{'file': Path(f.filename).name, 'line': f.lineno, 'function': f.name}
+                  for f in traceback.extract_tb(error.__traceback__)]
+        out = ROOT / 'release-evidence-existing394'
+        out.mkdir(exist_ok=True)
+        (out / 'entry-failure.json').write_text(json.dumps({
+            'error_type': type(error).__name__, 'trace_locations': frames}, indent=2) + '\n')
+        print('APP394 BLOCKED:', type(error).__name__, json.dumps(frames))
         return 1
 
 

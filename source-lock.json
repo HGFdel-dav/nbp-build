@@ -1,7 +1,7 @@
 {
   "scripts/app_release.py": "e42f548a0f6859c70960d06b36e2da56c7e4a7c03bb2ffef3e782a2aee9e77cf",
   "scripts/app_publication_policy.py": "392aa9e2758a524caf744f53e6c87a44276cede178a1eface6c714b4601deb0e",
-  "scripts/publish_existing_394.py": "e191a75bc7e30f1f907d111c2c7cf69290810fd3491d35bff24514b08f252456",
+  "scripts/publish_existing_394.py": "2be90bdd60591a78325e36f0be8c5763f1768d22f96b3f49b3452c68754a430a",
   ".github/workflows/publish-existing-app394.yml": "1cf754096a25f1e69af1007bb69f3e197198ec9db399e3fd3a1120a225776b33",
   "scripts/app_release_transaction.py": "2be6d47c8e2769721d409937e7a640a8c0b997b5a3430d596aebeb16d9a2b65d",
   "scripts/app-release.json": "2a0f82fb32fe7d05b85a6d1ad38631580b152b16cbdd822bf4fc53fa928143d4",
