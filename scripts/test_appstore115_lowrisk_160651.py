@@ -64,7 +64,29 @@ class LowRisk115Contracts(unittest.TestCase):
                        "func loadValueSync(", "func saveValueSync(", "func saveValue(",
                        "func deleteValue(", "private func saveEntries("):
             with self.subTest(marker=marker):
-                self.assertEqual(body(ENV, marker), body(original, marker))
+                actual = body(ENV, marker)
+                # Approved private-updater hooks add only a non-secret revision
+                # and event for one exact key. Reverse ONLY these exact insertions
+                # before comparing every pre-existing operation with the baseline.
+                hooks = {
+                    'func saveValue(': '            notePrivateUpdateCredentialMutation(key)\n',
+                    'func deleteValue(': '        notePrivateUpdateCredentialMutation(key)\n',
+                    'func applyRemoteItem(': '            if keyChanged {\n                Self.notePrivateUpdateCredentialMutation(existing.key)\n                Self.notePrivateUpdateCredentialMutation(key)\n            }\n',
+                }
+                if marker in hooks:
+                    self.assertEqual(actual.count(hooks[marker]), 1)
+                    actual = actual.replace(hooks[marker], '', 1)
+                self.assertEqual(actual, body(original, marker))
+
+    def test_private_update_credential_revision_is_narrow_and_durable(self):
+        hook = body(ENV, 'func notePrivateUpdateCredentialMutation(')
+        self.assertIn('guard key == "GITHUB_TOKEN" else { return }', hook)
+        self.assertIn('UserDefaults.standard.set(UUID().uuidString, forKey: privateUpdateRevisionKey)', hook)
+        self.assertIn('NotificationCenter.default.post(name: privateUpdateCredentialChanged, object: nil)', hook)
+        self.assertNotIn('loadValue', hook)
+        self.assertNotIn('saveValue', hook)
+        self.assertIn('Self.notePrivateUpdateCredentialMutation(key)', body(ENV, 'func setEnabled('))
+        self.assertIn('if status == errSecSuccess {\n            notePrivateUpdateCredentialMutation(key)', body(ENV, 'func saveValue('))
 
     def test_activation_is_opt_out_and_loaded_at_launch(self):
         self.assertIn('disabledEntryIDsKey = "envvar.disabled_entry_ids"', ENV)
