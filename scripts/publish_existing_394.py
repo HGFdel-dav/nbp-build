@@ -58,7 +58,7 @@ def source_gate():
 class HTTP:
     """Official gh API transport. No URL/token/error body ever logged or saved."""
     def json(self, path):
-        r = subprocess.run(['gh', 'api', f'repos/{p.REPOSITORY}/{path}'], capture_output=True)
+        r = subprocess.run(['gh', 'api', f'repos/{p.REPOSITORY}' + (f'/{path}' if path else '')], capture_output=True)
         p.need(r.returncode == 0, 'authenticated API read failed')
         return json.loads(r.stdout)
 

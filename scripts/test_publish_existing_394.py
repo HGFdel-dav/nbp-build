@@ -54,6 +54,15 @@ class FakeHTTP:
 
 
 class EntryTests(unittest.TestCase):
+    def test_real_transport_repository_root_has_no_trailing_slash(self):
+        reply = __import__('subprocess').CompletedProcess([], 0, b'{"private":true}', b'')
+        with patch.object(entry.subprocess, 'run', return_value=reply) as run:
+            self.assertEqual(entry.HTTP().json(''), {'private': True})
+            self.assertEqual(run.call_args.args[0], ['gh', 'api', 'repos/Niubiprass/OpenMinis'])
+        with patch.object(p.GitHub, 'command', return_value=b'{"private":true}') as command:
+            self.assertEqual(p.GitHub().api(''), {'private': True})
+            self.assertEqual(command.call_args.args[0][1], 'repos/Niubiprass/OpenMinis')
+
     def setUp(self):
         self.stack = __import__('contextlib').ExitStack()
         self.addCleanup(self.stack.close)

@@ -123,7 +123,7 @@ class GitHub:
         return result.stdout
 
     def api(self, path, method='GET', body=None):
-        args = ['api', f'repos/{REPOSITORY}/{path}', '--method', method,
+        args = ['api', f'repos/{REPOSITORY}' + (f'/{path}' if path else ''), '--method', method,
                 '-H', 'Accept: application/vnd.github+json']
         data = None
         if body is not None:
