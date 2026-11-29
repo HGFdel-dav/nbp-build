@@ -54,7 +54,27 @@ def static_checks():
     source = CAT.read_text(); ui = UI.read_text().split('struct MiniSightDownloadPage:',1)[1]
     baseline = subprocess.check_output(['git','show','82f9fb1:'+str(CAT.relative_to(ROOT))], cwd=ROOT, text=True)
     for begin,end in [('    static func prepare(', '    private static func verify('), ('    static func preview(', '    /// Records imported by')]:
-        assert source.split(begin,1)[1].split(end,1)[0] == baseline.split(begin,1)[1].split(end,1)[0], begin+' changed'
+        current = source.split(begin,1)[1].split(end,1)[0]
+        original = baseline.split(begin,1)[1].split(end,1)[0]
+        if begin == '    static func prepare(':
+            # Approved optional wardrobe path is not the old ordinary importer.
+            # Reverse only its exact additions; every ordinary operation remains
+            # byte-for-byte checked against the original 82f9fb1 behavior.
+            current = current.split('    // Paint once during import, not on a display link.',1)[0]
+            additions = [
+                ('let maxPixel = kind.wardrobe ? 192 : 1536','let maxPixel = 1536'),
+                ('guard let portrait = CGImageSourceCreateThumbnailAtIndex','guard let decoded = CGImageSourceCreateThumbnailAtIndex'),
+                ('        let decoded = kind.wardrobe ? try wardrobeSheet(portrait, rose: kind == .roseCape, operation: operation) : portrait\n',''),
+                ('let name = String((title + (kind.wardrobe ? (kind == .roseCape ? " · 玫瑰披肩" : " · 薄荷披肩") : "")).prefix(100))','let name = String(title.prefix(100))'),
+                ('metadata.layoutVersion = (kind.wardrobe || packRatio) ? 3 : 1','metadata.layoutVersion = packRatio ? 3 : 1'),
+            ]
+            for inserted, prior in additions:
+                assert current.count(inserted) == 1, 'wardrobe contract drift: '+inserted
+                current = current.replace(inserted, prior, 1)
+            wardrobe = source.split('private static func wardrobeSheet(',1)[1].split('private static func verify(',1)[0]
+            for token in ['MSWardrobeTrim(', 'MSWardrobePaint(', 'try operation.check()', 'bitmap(768,936)']:
+                assert token in wardrobe,token
+        assert current == original, begin+' ordinary path changed'
     assert 'var actionPack: String? = nil' in source
     assert 'guard meta.actionPack == nil else { return nil }' in source
     helper = source.split('enum MiniSightActionImport {',1)[1].split('/// Cancellation is accepted',1)[0]
@@ -67,7 +87,7 @@ def static_checks():
     assert 'category: String? = nil' in source and '"micro", "play", "food", "seasonal", "social"' in source
     assert 'keys == ["id", "role", "frames"] || keys == ["id", "role", "frames", "category"]' in source
     assert 'pet.backup.json' in source.split('private static func collectActionPacks()',1)[1].split('private static func changed()',1)[0]
-    print('PASS source guards; static prepare/preview byte-identical to 82f9fb1')
+    print('PASS source guards; ordinary prepare/preview byte-identical to 82f9fb1 after exact optional-wardrobe reversal')
 
 def native(directory):
     source = CAT.read_text()
@@ -94,7 +114,9 @@ enum MiniSightPetFile {
     shutil.copytree(ROOT / 'src/ios/Resources/MiniSightDefaults', directory / 'MiniSightDefaults')
     path = directory/'main.swift'
     path.write_text(source + support + defaults + (FIX/'harness.swift').read_text())
-    subprocess.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5',str(path),'-o',str(directory/'test')], check=True)
+    bridge = directory/'WardrobeFixture.h'
+    bridge.write_text('#include "'+str(ROOT/'src/ios/MiniSightCore/MSWardrobePose.h')+'"\n#include "'+str(ROOT/'src/ios/MiniSightCore/MSWardrobeTrim.h')+'"\n')
+    subprocess.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-import-objc-header',str(bridge),str(path),'-o',str(directory/'test')], check=True)
     subprocess.run([str(directory/'test'),str(directory),str(FIX)], check=True)
 
 if __name__ == '__main__':
