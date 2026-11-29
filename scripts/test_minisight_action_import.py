@@ -113,10 +113,28 @@ enum MiniSightPetFile {
     # Copy the ACTUAL bundled original artwork; no fake default bytes/parser.
     shutil.copytree(ROOT / 'src/ios/Resources/MiniSightDefaults', directory / 'MiniSightDefaults')
     path = directory/'main.swift'
-    path.write_text(source + support + defaults + (FIX/'harness.swift').read_text())
+    # Catalog now has a real website branch. Include the same current model core
+    # extraction tested in the required website native gate. UIKit render only
+    # is doubled; there is no always-successful website stub or second parser.
+    import importlib.util
+    gate_path = ROOT/'scripts/website_swift_gates/test_website_native_swift.py'
+    spec = importlib.util.spec_from_file_location('website_dependencies', gate_path)
+    gate = importlib.util.module_from_spec(spec); spec.loader.exec_module(gate)
+    imports, model_core, _, _, _, _ = gate.extract(ROOT)
+    render_seams = '''
+struct HostSkeleton { let animated: Bool }
+enum HostProbe {
+    static var actions: [String] = []
+    static var layers: [String] = []
+}
+'''
+    path.write_text(imports + source + support + defaults + render_seams + model_core + (FIX/'harness.swift').read_text())
     bridge = directory/'WardrobeFixture.h'
-    bridge.write_text('#include "'+str(ROOT/'src/ios/MiniSightCore/MSWardrobePose.h')+'"\n#include "'+str(ROOT/'src/ios/MiniSightCore/MSWardrobeTrim.h')+'"\n')
-    subprocess.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-import-objc-header',str(bridge),str(path),'-o',str(directory/'test')], check=True)
+    bridge.write_text('#include "'+str(ROOT/'src/ios/MiniSightCore/MSWardrobePose.h')+'"\n#include "'+str(ROOT/'src/ios/MiniSightCore/MSWardrobeTrim.h')+'"\n#include "'+str(ROOT/'src/ios/Agent/Chat/MSPetZip.h')+'"\n')
+    zip_object = directory/'zip.o'
+    subprocess.run(['xcrun','--sdk','macosx','clang','-c',str(ROOT/'src/ios/Agent/Chat/MSPetZip.c'),'-o',str(zip_object)], check=True)
+    banks = [ROOT/'src/ios/Agent/Chat'/name for name in ['MSWebsiteCooBank.swift','MSWebsiteCooBankIdentity.swift']]
+    subprocess.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-import-objc-header',str(bridge),str(path),*map(str,banks),str(zip_object),'-o',str(directory/'test')], check=True)
     subprocess.run([str(directory/'test'),str(directory),str(FIX)], check=True)
 
 if __name__ == '__main__':
