@@ -293,8 +293,10 @@ static void TestDurationContinuity(void) {
     NSMutableDictionary *beyondAnchor = DurationInfo(261.8, @"duration-id");
     beyondAnchor[@"kMRMediaRemoteNowPlayingInfoElapsedTime"] = @261.5;
     [m applyInfo:beyondAnchor playing:YES player:@"com.apple.Music"];
-    Check(![m.snapshot[@"playing"] boolValue] && ![m.snapshot[@"line"] length],
-        "epsilon cannot extend original timeline progress boundary"); Stop(m);
+    Check([m.snapshot[@"playing"] boolValue] && ![m.snapshot[@"progressAvailable"] boolValue] &&
+        ![m.snapshot[@"line"] length] && [m valueForKey:@"timeline"] == timeline &&
+        ((MiniSightLyricsTrack *)[m valueForKey:@"track"]).duration == 261.,
+        "epsilon cannot extend original timeline progress boundary; invalid progress is NOT playback stopped"); Stop(m);
 
     m = ReadyDuration(&c); timeline = [m valueForKey:@"timeline"];
     fixturePIDBundle = @"com.apple.Music"; fixturePlayer = nil;

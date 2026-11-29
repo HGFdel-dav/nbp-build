@@ -62,8 +62,15 @@ class DiagnosticTests(unittest.TestCase):
    ('return @"qq";','return player;')]
   for old,new in mutations:
    with self.subTest(old=old):
-    self.assertEqual(self.s.count(old),1)
-    self.assertTrue(failures(self.s.replace(old,new),self.l))
+    if old in ['_readStage = 0; _pidRead = 0; ++_readGeneration;', 'NSUInteger request = _readGeneration, ticket = ++_readTicket;']:
+     before,tail=self.s.split('- (void)pollAt:',1)
+     poll,after=tail.split('- (void)rejectPlayer:',1)
+     self.assertEqual(poll.count(old),1)
+     broken=before+'- (void)pollAt:'+poll.replace(old,new)+'- (void)rejectPlayer:'+after
+    else:
+     self.assertEqual(self.s.count(old),1)
+     broken=self.s.replace(old,new)
+    self.assertTrue(failures(broken,self.l))
  def test_logger_negative_controls(self):
   for field in ['player_origin','player_kind']:
    broken=self.l.replace('@"'+field+'": [NSSet','@"arbitrary": [NSSet')

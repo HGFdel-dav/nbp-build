@@ -29,7 +29,7 @@
 @implementation FakeMR
 @end
 static FakeMR *F;
-static void Enqueue(NSString *kind, dispatch_block_t body) {
+static void MSScopedFixtureEnqueue(NSString *kind, dispatch_block_t body) {
     FakeMR *f = F;
     ++f.inFlight; f.maximum = MAX(f.maximum, f.inFlight); [f.trace addObject:kind];
     dispatch_block_t fire = ^{ --f.inFlight; body(); if (f.duplicate) body(); };
@@ -38,7 +38,7 @@ static void Enqueue(NSString *kind, dispatch_block_t body) {
 }
 static void Clients(dispatch_queue_t q, void (^cb)(CFArrayRef, CFErrorRef)) {
     (void)q; FakeMR *f = F;
-    Enqueue(@"clients", ^{
+    MSScopedFixtureEnqueue(@"clients", ^{
         NSMutableArray *borrowed = [f.clients mutableCopy];
         NSError *e = f.returnError ? [NSError errorWithDomain:@"fake" code:1 userInfo:nil] : nil;
         cb((__bridge CFArrayRef)borrowed, (__bridge CFErrorRef)e);
@@ -56,14 +56,14 @@ static CFTypeRef Path(CFTypeRef o, CFTypeRef c, CFTypeRef player) {
 }
 static void State(CFTypeRef path, dispatch_queue_t q, void (^cb)(uint32_t)) {
     (void)q; FakePath *p = (__bridge FakePath *)path;
-    Enqueue(@"state", ^{ cb(p.client.state); });
+    MSScopedFixtureEnqueue(@"state", ^{ cb(p.client.state); });
 }
 static void Info(CFTypeRef path, Boolean flag, dispatch_queue_t q, void (^cb)(CFDictionaryRef, void *)) {
     (void)q; NSCAssert(!flag, @"Boolean ABI"); FakeMR *f = F;
     FakePath *p = (__bridge FakePath *)path;
     if (f.chosen) NSCAssert(f.chosen == p, @"one exact path through both info reads");
     f.chosen = p;
-    Enqueue(@"info", ^{
+    MSScopedFixtureEnqueue(@"info", ^{
         NSMutableDictionary *d = [NSMutableDictionary dictionary];
         if (!f.emptyInfo) d[@"fixture"] = [NSMutableString stringWithString:@"stable"];
         ++f.infoCount; cb((__bridge CFDictionaryRef)d, (void *)(uintptr_t)1);
