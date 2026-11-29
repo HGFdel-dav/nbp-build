@@ -62,6 +62,9 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/openminis-workflow-tools"
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" -m pip install --disable-pip-version-check PyYAML==6.0.3 Pillow==12.0.0
+      - name: Verify private in-app update implementation
+        if: env.APP_MODE == 'build'
+        run: python3 scripts/test_private_inapp_update.py --require-native
       - name: Fail fast on native music monitor runtime
         if: env.APP_MODE == 'build'
         run: python3 scripts/test_minisight_music_monitor_20261116.py --require-native
@@ -157,6 +160,7 @@ jobs:
           python3 scripts/test_minisight_complete_wiring_20261125.py
           python3 scripts/test_app_release.py
           python3 scripts/test_app_release_validation.py
+          python3 scripts/test_private_release.py
           python3 scripts/test_app_release_recovery.py
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_app_workflow.py
           # The cross-tree settings audit runs locally with both repositories;

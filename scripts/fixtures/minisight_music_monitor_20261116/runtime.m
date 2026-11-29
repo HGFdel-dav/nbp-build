@@ -528,7 +528,8 @@ int main(void) { @autoreleasepool {
         "reference timestamp contributes to current elapsed time");
     stale[@"kMRMediaRemoteNowPlayingInfoTimestamp"] = [NSDate dateWithTimeIntervalSinceNow:-300];
     [m applyInfo:stale playing:YES player:@"com.apple.Music"];
-    Check(![m.snapshot[@"playing"] boolValue], "impossible reference past track end fails closed");
+    Check([m.snapshot[@"playing"] boolValue] && ![m.snapshot[@"progressAvailable"] boolValue] &&
+          ![m.snapshot[@"line"] length], "impossible reference past track end rejects progress/lyrics, not playback state");
     [m applyInfo:Info(@"A", @"1") playing:NO player:@"com.apple.Music"];
     Check(![m.snapshot[@"playing"] boolValue] && ![m.snapshot[@"line"] length], "pause clears line/motion");
     dispatch_sync([m valueForKey:@"bridgeQueue"], ^{});

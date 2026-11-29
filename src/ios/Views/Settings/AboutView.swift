@@ -9,6 +9,10 @@ struct AboutView: View {
     @ObservedObject private var updater = UpdateChecker.shared
     @AppStorage("update.autoCheck") private var autoCheckEnabled = true
     @State private var confirmUpdateInstall = false
+    @State private var confirmPrivateUpdateAuthorization = false
+    @State private var privateUpdateAuthorized = PrivateUpdateAuthorization.isAuthorized
+    @State private var privateUpdateAuthError: String?
+    @State private var proposedUpdateCredential: PrivateUpdateAuthorization.Candidate?
 
     /// [T-version-display] Shows ONLY the marketing version ("1.15").
     ///
@@ -160,6 +164,22 @@ struct AboutView: View {
             // block swapping between "available" and "downloading" does not move
             // anything under the user's finger.
             Section {
+                HStack {
+                    Label("私有更新授权", systemImage: "lock.shield")
+                    Spacer()
+                    Button(privateUpdateAuthorized ? "撤销授权" : "允许本机授权") {
+                        if privateUpdateAuthorized {
+                            if PrivateUpdateAuthorization.revoke() {
+                                updater.privateAuthorizationChanged(); privateUpdateAuthorized = false
+                            } else { privateUpdateAuthError = "撤销未能持久保存，当前访问已暂停，请重试。" }
+                        } else {
+                            proposedUpdateCredential = PrivateUpdateAuthorization.candidate()
+                            if proposedUpdateCredential == nil { privateUpdateAuthError = "请先确认本机唯一且已启用的 GITHUB_TOKEN；无需在聊天中发送令牌。" }
+                            else { confirmPrivateUpdateAuthorization = true }
+                        }
+                    }.buttonStyle(.borderless)
+                }
+                NavigationLink("管理本机 GitHub 授权") { EnvironmentVariablesView() }
                 updateStateRow
                 HStack {
                     Label {
@@ -169,7 +189,7 @@ struct AboutView: View {
                             .foregroundStyle(.orange)
                     }
                     Spacer()
-                    Text("测试版")
+                    Text("私有测试版")
                         .foregroundStyle(.secondary)
                 }
                 Toggle(isOn: $autoCheckEnabled) {
@@ -198,11 +218,34 @@ struct AboutView: View {
         .navigationTitle("About")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
+            privateUpdateAuthorized = PrivateUpdateAuthorization.isAuthorized
             updater.autoCheckIfDue(enabled: autoCheckEnabled)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("com.openminis.private-update-credential.changed"))) { _ in
+            privateUpdateAuthorized = PrivateUpdateAuthorization.isAuthorized
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("com.openminis.private-update-authorization.changed"))) { _ in
+            privateUpdateAuthorized = PrivateUpdateAuthorization.isAuthorized
         }
         .onChange(of: autoCheckEnabled) { enabled in
             if enabled { updater.check(manual: true) }
         }
+        .alert("允许私有应用更新？", isPresented: $confirmPrivateUpdateAuthorization) {
+            Button("取消", role: .cancel) { }
+            Button("允许并检查更新") {
+                do {
+                    guard let chosen = proposedUpdateCredential else { throw PrivateUpdateError.consentRequired }
+                    try PrivateUpdateAuthorization.enableAfterExplicitConsent(to: chosen)
+                    proposedUpdateCredential = nil
+                    privateUpdateAuthorized = true
+                    updater.privateAuthorizationChanged()
+                    updater.check(manual: true)
+                } catch { privateUpdateAuthError = "无法使用本机 GitHub 授权；请在环境变量中确认唯一且已启用的 GITHUB_TOKEN，再重试。" }
+            }
+        } message: { Text(PrivateUpdateAuthorization.consentText) }
+        .alert("私有更新授权", isPresented: Binding(get: { privateUpdateAuthError != nil }, set: { if !$0 { privateUpdateAuthError = nil } })) {
+            Button("好") { privateUpdateAuthError = nil }
+        } message: { Text(privateUpdateAuthError ?? "授权未完成") }
         .alert("安装更新？", isPresented: $confirmUpdateInstall) {
             Button("取消", role: .cancel) { }
             Button("交给 TrollStore") { updater.installDownloaded() }
@@ -399,8 +442,9 @@ struct AboutUpdateBadge: View {
 // checker reads the manifest, compares build numbers, downloads and hands the
 // verified file to TrollStore through its URL scheme.
 //
-// Deliberately no auth: fixed public release paths avoid the anonymous REST
-// API quota. No token is shipped in the binary.
+// Private repository transport reuses an explicitly allowed LOCAL credential.
+// No token is shipped in the binary; IPA size/hash and user-confirmed installer
+// handoff remain the original updater's responsibility.
 
 struct UpdateManifest: Codable, Equatable {
     let build: Int
@@ -423,7 +467,7 @@ struct UpdateManifest: Codable, Equatable {
     var isValid: Bool {
         build > 0 && !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && version.utf8.count <= 128 && notes.utf8.count <= 32768
-            && size >= 4 && Self.isSafeAssetName(ipa) && ipa.lowercased().hasSuffix(".ipa")
+            && size >= 4 && size <= 1024 * 1024 * 1024 && Self.isSafeAssetName(ipa) && ipa.lowercased().hasSuffix(".ipa")
             && sha256.utf8.count == 64
             && sha256.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
     }
@@ -454,6 +498,7 @@ final class UpdateChecker: ObservableObject {
     private static let pendingBuildKey = "update.pendingBuild"
     private static let cachedManifestKey = "update.cachedManifest"
     private static let cachedIPAURLKey = "update.cachedIPAURL"
+    private static let cachedAuthorizationKey = "update.cachedAuthorizationBinding"
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var hasUpdate = false
@@ -464,6 +509,7 @@ final class UpdateChecker: ObservableObject {
     private var task: Task<Void, Never>?
     private var verificationTask: Task<Void, Never>?
     private var downloadObservation: AnyCancellable?
+    private var authorizationObservation: AnyCancellable?
     private var lastAttempt: Date?
     private var checkID = UUID()
     private var installID = UUID()
@@ -493,7 +539,9 @@ final class UpdateChecker: ObservableObject {
         if let pending = defaults.object(forKey: Self.pendingBuildKey) as? Int, build >= pending {
             defaults.removeObject(forKey: Self.pendingBuildKey)
         }
-        if let data = defaults.data(forKey: Self.cachedManifestKey),
+        if let credential = try? PrivateUpdateAuthorization.snapshot(),
+           defaults.string(forKey: Self.cachedAuthorizationKey) == credential.binding,
+           let data = defaults.data(forKey: Self.cachedManifestKey),
            let cached = try? JSONDecoder().decode(UpdateManifest.self, from: data), cached.isValid,
            let rawURL = defaults.string(forKey: Self.cachedIPAURLKey),
            let url = URL(string: rawURL), Self.isReleaseURL(url, asset: cached.ipa) {
@@ -504,11 +552,15 @@ final class UpdateChecker: ObservableObject {
         downloadObservation = UpdateDownloadCoordinator.shared.$state.sink { [weak self] state in
             self?.acceptDownloadState(state)
         }
+        PrivateUpdateAuthorization.onInvalidated = { [weak self] in self?.privateAuthorizationChanged() }
+        authorizationObservation = NotificationCenter.default.publisher(for: Notification.Name("com.openminis.private-update-credential.changed"))
+            .receive(on: RunLoop.main).sink { _ in PrivateUpdateAuthorization.refresh() }
     }
 
     /// Used from launch, foreground, Settings and About. Cached results survive
     /// the daily throttle; failures retry after five minutes, not after a day.
     func autoCheckIfDue(enabled: Bool) {
+        guard PrivateUpdateAuthorization.isAuthorized else { return }
         let defaults = UserDefaults.standard
         let sameBuild = defaults.integer(forKey: Self.checkedBuildKey) == build
         guard UpdateCheckSchedule.shouldCheck(enabled: enabled,
@@ -571,6 +623,7 @@ final class UpdateChecker: ObservableObject {
                 let defaults = UserDefaults.standard
                 defaults.set(data, forKey: Self.cachedManifestKey)
                 defaults.set(ipa.absoluteString, forKey: Self.cachedIPAURLKey)
+                defaults.set(try PrivateUpdateAuthorization.snapshot().binding, forKey: Self.cachedAuthorizationKey)
                 defaults.set(self.build, forKey: Self.checkedBuildKey)
                 defaults.set(Date(), forKey: Self.lastCheckKey)
                 for key in [Self.failureCountKey, Self.retryNotBeforeKey, Self.serverRetryNotBeforeKey] {
@@ -702,12 +755,17 @@ final class UpdateChecker: ObservableObject {
         guard schemeAvailable else { phase = .schemeMissing(download.version); return }
         let id = UUID()
         installID = id
+        let credential: PrivateUpdateCredential
+        do { credential = try PrivateUpdateAuthorization.snapshot() }
+        catch { phase = .failed(title: "需要私有更新授权", message: "请在应用更新中重新允许本机 GitHub 授权。"); return }
         retryAction = .install
         phase = .verifying
         verificationTask = Task { [weak self] in
             guard let self else { return }
             defer { if self.installID == id { self.verificationTask = nil } }
             do {
+                try await PrivateUpdateAPI.verifyOwner(credential)
+                guard let record = UpdateDownloadPersistence.load(), record.authorizationBinding == credential.binding else { throw UpdateError("安装包不属于当前更新授权") }
                 let worker = Task.detached(priority: .utility) {
                     try Self.verifyFile(file, manifest: download)
                 }
@@ -716,6 +774,7 @@ final class UpdateChecker: ObservableObject {
                 }, onCancel: { worker.cancel() })
                 try Task.checkCancellation()
                 guard self.installID == id else { return }
+                try PrivateUpdateAuthorization.requireCurrent(credential)
             } catch {
                 guard !Task.isCancelled, self.installID == id else { return }
                 UpdateDownloadCoordinator.shared.discardDownload()
@@ -750,6 +809,14 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
+    func privateAuthorizationChanged() {
+        cancel()
+        manifest = nil; ipaURL = nil; hasUpdate = false; isLatest = false
+        let defaults = UserDefaults.standard
+        for key in [Self.cachedManifestKey,Self.cachedIPAURLKey,Self.cachedAuthorizationKey,Self.lastCheckKey,Self.checkedBuildKey] { defaults.removeObject(forKey: key) }
+        phase = .idle
+    }
+
     func cancel() {
         checkID = UUID()
         installID = UUID()
@@ -778,23 +845,16 @@ final class UpdateChecker: ObservableObject {
 
     // MARK: - Networking
 
-    /// Releases are addressed by FIXED paths, never through api.github.com.
-    ///
-    /// The anonymous REST API allows 60 requests per hour per IP; the app, the
-    /// developer and every tool on the same network share it, and exhausting it
-    /// made every check fail with 403 (reported on device 2026-11-05). The
-    /// release tag and the asset name are constant, so the plain
-    /// `releases/download/<tag>/<asset>` URLs serve the same bytes through the
-    /// download path, which has no such quota. Nothing here needs the API.
+    /// Canonical NON-download label for persistence and manifest binding.
+    /// Actual metadata/asset access uses authenticated exact GitHub API paths;
+    /// a signed CDN capability is acquired afresh and is never persisted here.
     private static func releaseAssetURL(_ name: String) -> URL? {
         guard !name.isEmpty, name == (name as NSString).lastPathComponent,
               !name.contains("\\"), !name.contains("?"), !name.contains("#"),
-              var components = URLComponents(string: "https://github.com/\(repository)/releases/download/\(channelTag)/\(name)") else {
+              let components = URLComponents(string: "https://github.com/\(repository)/releases/download/\(channelTag)/\(name)") else {
             return nil
         }
-        // A build republishes the same tag, so never trust a cached body. The
-        // query only defeats intermediaries; GitHub ignores it.
-        components.queryItems = [URLQueryItem(name: "v", value: UUID().uuidString)]
+        // This is only a canonical label; all real reads are freshly authorized.
         return components.url
     }
 
@@ -830,23 +890,12 @@ final class UpdateChecker: ObservableObject {
     }
 
     private func fetchManifest() async throws -> (UpdateManifest, URL) {
-        guard let manifestURL = Self.releaseAssetURL("latest.json"),
-              Self.isReleaseURL(manifestURL, asset: "latest.json") else {
-            throw UpdateError("版本清单地址不合法")
-        }
-        let (data, response) = try await URLSession.shared.data(
-            for: Self.request(manifestURL, accept: "application/json"))
-        try Self.requireOK(response, stage: "读取版本清单")
-        let manifest: UpdateManifest
-        do { manifest = try JSONDecoder().decode(UpdateManifest.self, from: data) }
-        catch { throw UpdateError("版本清单格式不正确,请稍后重试") }
-        guard manifest.isValid else { throw UpdateError("版本清单的构建号、文件名、大小或校验值无效") }
-        // The IPA sits next to the manifest under the same tag; the manifest
-        // names it, and `isValid` already rejected any path-like name.
+        let credential = try PrivateUpdateAuthorization.snapshot()
+        let (manifest, _) = try await PrivateUpdateAPI.manifest(credential)
+        try PrivateUpdateAuthorization.requireCurrent(credential, verified: true)
+        // Persist only a canonical resource label, never bearer or a signed CDN URL.
         guard let ipaURL = Self.releaseAssetURL(manifest.ipa),
-              Self.isReleaseURL(ipaURL, asset: manifest.ipa) else {
-            throw UpdateError("安装包地址不合法")
-        }
+              Self.isReleaseURL(ipaURL, asset: manifest.ipa) else { throw UpdateError("安装包地址不合法") }
         return (manifest, ipaURL)
     }
 
@@ -894,6 +943,7 @@ final class UpdateChecker: ObservableObject {
 
     func becameActive() {
         schemeSettingsReturned()
+        PrivateUpdateAuthorization.refresh()
         if case .installing = phase,
            case let .downloaded(download, _) = UpdateDownloadCoordinator.shared.state {
             phase = .downloadReady(download.version)
@@ -903,13 +953,14 @@ final class UpdateChecker: ObservableObject {
 
     private static func errorText(_ error: Error) -> String {
         if let error = error as? UpdateError { return error.text }
+        if error is PrivateUpdateError { return "请在应用更新中允许本机 GitHub 授权，并确认该账号有私有仓库读取权限。" }
         if let error = error as? URLError {
             switch error.code {
             case .timedOut: return "网络请求超时，请重试"
             case .notConnectedToInternet: return "当前没有网络连接"
             case .networkConnectionLost: return "网络连接中断，请重试"
             case .cannotFindHost, .cannotConnectToHost: return "无法连接 GitHub，请检查网络"
-            default: return "网络错误（\(error.errorCode)）：\(error.localizedDescription)"
+            default: return "网络错误（\(error.errorCode)），请重试"
             }
         }
         return error.localizedDescription
@@ -998,14 +1049,19 @@ private struct PersistedUpdateDownload: Codable {
     let sourceURL: String
     let relativePath: String
     let taskIdentifier: Int
+    let authorizationBinding: String?
 
     var isValid: Bool {
-        guard manifest.isValid, UUID(uuidString: transferID) != nil,
+        guard let authorizationBinding, authorizationBinding.count <= 256,
+              authorizationBinding.contains(":"),
+              manifest.isValid, UUID(uuidString: transferID) != nil,
               let url = URL(string: sourceURL), url.scheme == "https",
               url.host?.lowercased() == "github.com",
+              url.port == nil, url.query == nil, url.fragment == nil,
               url.user == nil, url.password == nil else { return false }
         let components = url.pathComponents
-        guard components.count >= 7,
+        guard components.count == 7, components[1] == "Niubiprass", components[2] == "OpenMinis",
+              components[3] == "releases", components[4] == "download",
               components[5] == UpdateChecker.channelTag,
               components[6] == manifest.ipa else { return false }
         return relativePath == "MinisUpdates/\(transferID)/\(manifest.ipa)"
@@ -1095,7 +1151,8 @@ private final class UpdateDownloadSessionDelegate: NSObject, URLSessionDownloadD
             do { try fm.moveItem(at: location, to: staged) }
             catch { try fm.copyItem(at: location, to: staged) }
         } catch {
-            NSLog("[UpdateDownload] staging failed id=%@ error=%@", id, String(describing: error))
+            let e = error as NSError
+            NSLog("[UpdateDownload] staging failed id=%@ code=%d", id, e.code)
         }
         MainActor.assumeIsolated {
             owner?.receivedStagedFile(task: downloadTask, staged: staged)
@@ -1108,6 +1165,15 @@ private final class UpdateDownloadSessionDelegate: NSObject, URLSessionDownloadD
             guard let id = task.taskDescription else { return }
             owner?.didComplete(transferID: id, task: task, error: error)
         }
+    }
+
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask,
+                                willPerformHTTPRedirection response: HTTPURLResponse,
+                                newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        // Default/foreground sessions consult this method; background sessions
+        // automatically redirect per Apple. They NEVER receive API Authorization
+        // or cookies; signed CDN target/length are checked before and after transfer.
+        completionHandler(nil)
     }
 
     nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
@@ -1146,10 +1212,15 @@ final class UpdateDownloadCoordinator: ObservableObject {
         configuration.timeoutIntervalForRequest = 60
         configuration.timeoutIntervalForResource = 24 * 3600
         configuration.waitsForConnectivity = true
+        configuration.httpCookieStorage = nil; configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil; configuration.urlCache = nil
         return URLSession(configuration: configuration, delegate: delegate,
                           delegateQueue: OperationQueue.main)
     }()
     private var fallbackAttempted = false
+    private var preparationTask: Task<Void, Never>?
+    private var restoreVerificationTask: Task<Void, Never>?
+    private var preparationID = UUID()
     private var currentTransferID: String?
     private var currentTaskIdentifier: Int?
     private var currentManifest: UpdateManifest?
@@ -1167,6 +1238,8 @@ final class UpdateDownloadCoordinator: ObservableObject {
         configuration.allowsCellularAccess = true
         configuration.waitsForConnectivity = true
         configuration.timeoutIntervalForResource = 24 * 3600
+        configuration.httpCookieStorage = nil; configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil; configuration.urlCache = nil
         self.session = URLSession(configuration: configuration, delegate: delegate,
                                    delegateQueue: OperationQueue.main)
         delegate.owner = self
@@ -1196,29 +1269,24 @@ final class UpdateDownloadCoordinator: ObservableObject {
         let relativePath = "\(UpdateDownloadPersistence.rootName)/\(transferID)/\(manifest.ipa)"
         let destination = UpdateDownloadPersistence.fileURL(relativePath: relativePath)
         try UpdateDownloadPersistence.prepareDirectory(destination.deletingLastPathComponent())
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.setValue("OpenMinis-Updater/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        let task = session.downloadTask(with: request)
-        task.taskDescription = transferID
+        let credential = try PrivateUpdateAuthorization.snapshot()
         let record = PersistedUpdateDownload(transferID: transferID, manifest: manifest,
                                               sourceURL: url.absoluteString,
                                               relativePath: relativePath,
-                                              taskIdentifier: task.taskIdentifier)
+                                              taskIdentifier: 0, authorizationBinding: credential.binding)
         do { try UpdateDownloadPersistence.save(record) }
         catch {
-            task.cancel()
             try? FileManager.default.removeItem(at: destination.deletingLastPathComponent())
             throw error
         }
         currentTransferID = transferID
-        currentTaskIdentifier = task.taskIdentifier
+        currentTaskIdentifier = nil
         currentManifest = manifest
         fallbackAttempted = false
         lastProgressPublish = .distantPast
         backgroundEventsFinished = false
         state = .downloading(manifest, 0)
-        task.resume()
+        launchPrivateTransfer(record, foreground: false)
     }
 
     func cancel() {
@@ -1251,10 +1319,22 @@ final class UpdateDownloadCoordinator: ObservableObject {
         }
     }
 
+    private func currentAuthorizationMatches() -> Bool {
+        guard let record = UpdateDownloadPersistence.load(), record.isValid,
+              let credential = try? PrivateUpdateAuthorization.snapshot() else { return false }
+        return record.authorizationBinding == credential.binding
+    }
+
     fileprivate func didWrite(transferID: String, received: Int64, expected: Int64) {
         guard transferID == currentTransferID, let manifest = currentManifest else { return }
+        guard currentAuthorizationMatches() else { _ = finishAndClear(cancelTask: true); return }
+        guard received >= 0, received <= manifest.size, received <= 1024 * 1024 * 1024,
+              expected <= 0 || expected == manifest.size else {
+            _ = finishAndClear(cancelTask: true)
+            state = .failed(manifest, UpdateError("下载大小超限或与版本清单不一致，已停止下载")); return
+        }
         switch state {
-        case .downloaded, .failed: return
+        case .downloaded, .failed, .restoring: return
         default: break
         }
         let now = Date()
@@ -1276,16 +1356,16 @@ final class UpdateDownloadCoordinator: ObservableObject {
 
     fileprivate func didComplete(transferID: String, task: URLSessionTask, error: Error?) {
         guard transferID == currentTransferID else { return }
+        guard currentAuthorizationMatches() else { _ = finishAndClear(cancelTask: true); return }
         currentTaskIdentifier = nil
         switch state {
         case .downloaded, .failed: return
         default: break
         }
         let ns = error as NSError?
-        NSLog("[UpdateDownload] task didComplete id=%@ bytes=%lld domain=%@ code=%d error=%@",
+        NSLog("[UpdateDownload] task didComplete id=%@ bytes=%lld domain=%@ code=%d",
               transferID, task.countOfBytesReceived,
-              ns?.domain ?? "none", ns?.code ?? 0,
-              error?.localizedDescription ?? "none")
+              ns?.domain ?? "none", ns?.code ?? 0)
         // A background session that dies before its first byte (observed as
         // NSURLErrorUnknown on this install) would otherwise fail every
         // update. Retry once on a normal session, keeping the same record,
@@ -1303,34 +1383,52 @@ final class UpdateDownloadCoordinator: ObservableObject {
         }
         let detail: String
         if let ns, ns.code != 0 || !ns.domain.isEmpty {
-            detail = "\(error?.localizedDescription ?? "下载失败")（\(ns.domain) \(ns.code)）"
+            detail = "私有下载连接失败，请重试（\(ns.domain) \(ns.code)）"
         } else {
-            detail = error?.localizedDescription ?? "下载结束但未保存安装包，请重新下载"
+            detail = "下载结束但未保存安装包，请重新下载"
         }
         state = .failed(currentManifest, UpdateError(detail))
     }
 
+    private func launchPrivateTransfer(_ record: PersistedUpdateDownload, foreground: Bool) {
+        preparationTask?.cancel()
+        let id = UUID(); preparationID = id
+        preparationTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.preparationID == id { self.preparationTask = nil } }
+            do {
+                let credential = try PrivateUpdateAuthorization.snapshot()
+                guard record.authorizationBinding == credential.binding else { throw UpdateError("下载授权已更改，请重新检查更新") }
+                let signedURL = try await PrivateUpdateAPI.signedDownload(manifest: record.manifest, credential: credential)
+                try Task.checkCancellation()
+                try PrivateUpdateAuthorization.requireCurrent(credential, verified: true)
+                guard self.preparationID == id, self.currentTransferID == record.transferID else { return }
+                var request = try PrivateUpdateURLPolicy.signedAssetRequest(signedURL)
+                request.setValue("OpenMinis-Private-Updater/1.0", forHTTPHeaderField: "User-Agent")
+                let task = (foreground ? self.foregroundSession : self.session).downloadTask(with: request)
+                task.taskDescription = record.transferID
+                let updated = PersistedUpdateDownload(transferID: record.transferID, manifest: record.manifest,
+                    sourceURL: record.sourceURL, relativePath: record.relativePath,
+                    taskIdentifier: task.taskIdentifier, authorizationBinding: credential.binding)
+                do { try UpdateDownloadPersistence.save(updated) }
+                catch { task.cancel(); throw error }
+                self.currentTaskIdentifier = task.taskIdentifier
+                self.currentManifest = record.manifest
+                self.state = .downloading(record.manifest, 0)
+                task.resume()
+            } catch {
+                guard !Task.isCancelled, self.preparationID == id, self.currentTransferID == record.transferID else { return }
+                self.state = .failed(record.manifest, UpdateError("私有下载准备失败，请确认本机授权、仓库权限和网络后重试。"))
+            }
+        }
+    }
+
     private func startForegroundFallback(_ record: PersistedUpdateDownload) throws {
-        guard let url = URL(string: record.sourceURL) else {
+        guard let url = URL(string: record.sourceURL), url.host == "github.com" else {
             throw UpdateError("下载地址不合法")
         }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
-                                 timeoutInterval: 60)
-        request.setValue("OpenMinis-Updater/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        let task = foregroundSession.downloadTask(with: request)
-        task.taskDescription = record.transferID
-        let updated = PersistedUpdateDownload(transferID: record.transferID,
-                                              manifest: record.manifest,
-                                              sourceURL: record.sourceURL,
-                                              relativePath: record.relativePath,
-                                              taskIdentifier: task.taskIdentifier)
-        try UpdateDownloadPersistence.save(updated)
-        currentTaskIdentifier = task.taskIdentifier
-        currentManifest = record.manifest
-        state = .downloading(record.manifest, 0)
-        NSLog("[UpdateDownload] background session failed at 0 bytes — retrying on foreground session")
-        task.resume()
+        launchPrivateTransfer(record, foreground: true)
+        NSLog("[UpdateDownload] background failed before first byte; reauthorizing foreground transfer")
     }
 
     fileprivate func didDrainBackgroundEvents() {
@@ -1347,6 +1445,8 @@ final class UpdateDownloadCoordinator: ObservableObject {
 
     @discardableResult
     private func finishAndClear(cancelTask: Bool) -> Bool {
+        preparationID = UUID(); preparationTask?.cancel(); preparationTask = nil
+        restoreVerificationTask?.cancel(); restoreVerificationTask = nil
         let transferID = currentTransferID
         let record = UpdateDownloadPersistence.load()
         currentTransferID = nil
@@ -1387,8 +1487,17 @@ final class UpdateDownloadCoordinator: ObservableObject {
         state = .restoring
         let restoreID = UUID()
         restorationID = restoreID
+        restoreVerificationTask?.cancel()
         session.getAllTasks { [weak self] tasks in
             Task { @MainActor [weak self] in
+                guard let self, self.restorationID == restoreID else { return }
+                self.restoreVerificationTask = self.finishRestore(tasks, record: record, restoreID: restoreID)
+            }
+        }
+    }
+
+    private func finishRestore(_ tasks: [URLSessionTask], record: PersistedUpdateDownload?, restoreID: UUID) -> Task<Void, Never> {
+        Task { @MainActor [weak self] in
                 guard let self, self.restorationID == restoreID else { return }
                 guard self.currentTransferID == record?.transferID else { return }
                 let file = record.map { UpdateDownloadPersistence.fileURL(relativePath: $0.relativePath) }
@@ -1407,6 +1516,30 @@ final class UpdateDownloadCoordinator: ObservableObject {
                 guard case .restoring = self.state else { return }
                 defer { if tasks.isEmpty { self.finishBackgroundEventsIfIdle() } }
                 guard let record else { self.state = .idle; return }
+                let authorizationOK = self.currentAuthorizationMatches()
+                // snapshot may synchronously invalidate/cancel this transfer.
+                guard !Task.isCancelled, self.restorationID == restoreID,
+                      self.currentTransferID == record.transferID else { return }
+                guard case .restoring = self.state else { return }
+                guard authorizationOK else {
+                    tasks.forEach { $0.cancel() }
+                    self.state = .failed(record.manifest, UpdateError("后台下载授权已失效，请重新允许私有更新后下载")); return
+                }
+                if let matching { matching.suspend() }
+                do {
+                    let credential = try PrivateUpdateAuthorization.snapshot()
+                    try await PrivateUpdateAPI.verifyOwner(credential)
+                    guard !Task.isCancelled, self.restorationID == restoreID,
+                          self.currentTransferID == record.transferID else { return }
+                    guard case .restoring = self.state else { return }
+                    guard record.authorizationBinding == credential.binding,
+                          PrivateUpdateAuthorization.isCurrent(credential) else { throw UpdateError("恢复授权已更改") }
+                } catch {
+                    guard !Task.isCancelled, self.restorationID == restoreID,
+                          self.currentTransferID == record.transferID else { return }
+                    guard case .restoring = self.state else { return }
+                    matching?.cancel(); self.state = .failed(record.manifest, UpdateError("恢复下载前无法核验私有仓库权限，请重试")); return
+                }
                 if fileExists, let file {
                     self.currentTaskIdentifier = nil
                     self.state = .downloaded(record.manifest, file)
@@ -1419,7 +1552,6 @@ final class UpdateDownloadCoordinator: ObservableObject {
                 } else {
                     self.state = .failed(record.manifest, UpdateError("后台下载未完成，请重新下载"))
                 }
-            }
         }
     }
 
@@ -1430,8 +1562,10 @@ final class UpdateDownloadCoordinator: ObservableObject {
               let record = UpdateDownloadPersistence.load(), record.transferID == id,
               record.isValid else { return }
         do {
-            guard let http = task.response as? HTTPURLResponse else {
-                throw UpdateError("下载没有收到 HTTP 响应")
+            guard currentAuthorizationMatches() else { throw UpdateError("更新授权已失效，不能保留或安装此下载") }
+            guard let http = task.response as? HTTPURLResponse,
+                  let responseURL = http.url, PrivateUpdateURLPolicy.isCDN(responseURL) else {
+                throw UpdateError("下载没有收到有效的私有资源响应")
             }
             guard http.statusCode == 200 else {
                 throw UpdateError("下载失败：HTTP \(http.statusCode)，请重试")
@@ -1448,6 +1582,9 @@ final class UpdateDownloadCoordinator: ObservableObject {
             try FileManager.default.moveItem(at: location, to: destination)
             didFinish(transferID: id, file: destination)
         } catch {
+            // Authorization checks can synchronously revoke and clear the old
+            // transfer; never write its failed record into a new/idle context.
+            guard id == currentTransferID else { return }
             let ns = error as NSError
             let message = (error as? UpdateError)
                 ?? UpdateError("无法保存安装包：\(error.localizedDescription)（\(ns.domain) \(ns.code)）")
@@ -1463,3 +1600,503 @@ private extension UpdateChecker.Phase {
         return false
     }
 }
+
+// BEGIN PRIVATE UPDATE AUTHORIZATION
+// Append this whole file to AboutView.swift, or add it as an app target source.
+import Foundation
+import Security
+import CryptoKit
+
+// No URL wildcard, cookies, browser session, OAuth registration, or network I/O.
+enum PrivateUpdateURLPolicy {
+    typealias Failure = PrivateUpdateError
+    static let owner = "Niubiprass"
+    static let repositoryID: Int64 = 1_392_495_730
+    static let repository = "Niubiprass/OpenMinis"
+    static let repo = "OpenMinis"
+    static let repoID = repositoryID
+    static let releaseAPI = URL(string: "https://api.github.com/repos/Niubiprass/OpenMinis/releases/tags/beta-latest")!
+    static let userAPI = URL(string: "https://api.github.com/user")!
+    static let repositoryAPI = URL(string: "https://api.github.com/repos/Niubiprass/OpenMinis")!
+
+    static func assetURL(id: Int64) -> URL? { try? Endpoint.asset(id).url() }
+    static func assetURL(_ id: Int64) -> URL? { assetURL(id: id) }
+    static func isAssetAPI(_ url: URL) -> Bool {
+        guard let value = url.path.split(separator: "/").last, let id = Int64(value), id > 0 else { return false }
+        return allowsAPI(url, endpoint: .asset(id))
+    }
+    static func isAPIMetadata(_ url: URL) -> Bool {
+        [Endpoint.user, .repository, .release].contains { allowsAPI(url, endpoint: $0) }
+    }
+    static func isCDN(_ url: URL) -> Bool { allowsSignedAsset(url) }
+
+    enum Endpoint: Equatable, Sendable {
+        case user, repository, release, asset(Int64)
+        var path: String {
+            switch self {
+            case .user: return "/user"
+            case .repository: return "/repos/Niubiprass/OpenMinis"
+            case .release: return "/repos/Niubiprass/OpenMinis/releases/tags/beta-latest"
+            case .asset(let id): return "/repos/Niubiprass/OpenMinis/releases/assets/\(id)"
+            }
+        }
+        func url() throws -> URL {
+            if case .asset(let id) = self, id <= 0 { throw Failure.address }
+            guard let url = URL(string: "https://api.github.com" + path) else { throw Failure.address }
+            return url
+        }
+    }
+
+
+    static func allowsAPI(_ url: URL, endpoint: Endpoint) -> Bool {
+        guard let expected = try? endpoint.url(), let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              c.scheme == "https", c.host == "api.github.com", c.user == nil, c.password == nil,
+              c.port == nil, c.query == nil, c.fragment == nil else { return false }
+        // Exact canonical spelling also rejects encoded path separators/dot segments.
+        return url.absoluteString == expected.absoluteString
+    }
+
+    static func allowsSignedAsset(_ url: URL) -> Bool {
+        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              c.scheme == "https", c.host == "release-assets.githubusercontent.com",
+              c.user == nil, c.password == nil, c.port == nil, c.fragment == nil,
+              c.percentEncodedPath.hasPrefix("/github-production-release-asset/"),
+              !c.percentEncodedPath.contains("%"), !c.percentEncodedPath.contains("\\"),
+              !c.percentEncodedPath.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
+              let query = c.percentEncodedQuery, !query.isEmpty,
+              let items = c.queryItems, !items.isEmpty,
+              Set(items.map(\.name)).count == items.count,
+              items.contains(where: { $0.name == "sig" && !($0.value ?? "").isEmpty }),
+              items.contains(where: { $0.name == "se" && !($0.value ?? "").isEmpty }),
+              items.contains(where: { $0.name == "spr" && $0.value == "https" }) else { return false }
+        // Deliberately ONLY this current GitHub release-asset host. No suffix match,
+        // github.com web URL, raw.githubusercontent.com, objects host, or user input.
+        return !c.percentEncodedPath.hasSuffix("/")
+    }
+
+    static func signedAssetRequest(_ url: URL) throws -> URLRequest {
+        guard allowsSignedAsset(url) else { throw Failure.address }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = "GET"
+        request.httpShouldHandleCookies = false
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+        // Fresh request: never clone API headers; no Authorization or Cookie.
+        return request
+    }
+
+    static func sessionConfiguration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return config
+    }
+}
+
+/// API redirect refusal belongs to PrivateUpdateHTTP and the existing download
+/// delegate. Background sessions follow Apple's documented redirect behavior;
+/// they only receive the bearer-free signed capability, never API headers.
+
+enum PrivateUpdateError: Error { case address, consentRequired, credentialChanged, unverified, account, storage }
+typealias PrivateUpdateCredential = PrivateUpdateAuthorization.Snapshot
+
+@MainActor
+enum PrivateUpdateAuthorization {
+    typealias Failure = PrivateUpdateError
+    static let tokenKey = "GITHUB_TOKEN"
+    // This text belongs in an explicit, affirmative UI sheet; NOT an OAuth login.
+    static let consentText = "允许应用内更新使用本机已保存的 GITHUB_TOKEN？仅用于验证 Niubiprass 账户及私有仓库 Niubiprass/OpenMinis 的读取权限、检查 beta 更新并下载 IPA。不会打开 GitHub 网页或使用浏览器 Cookie。可随时撤销；令牌更换后需重新允许。这不是 GitHub OAuth 登录。"
+
+    struct Candidate: Equatable { let key: String; let entryID: String }
+    struct Snapshot: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+        let token: String // Ephemeral only. Never persist, log, interpolate, or export.
+        let fingerprint: String
+        let entryID: String
+        let generation: UUID
+        let credentialRevision: String
+        var description: String { "<private-update-credential redacted>" }
+        var debugDescription: String { description }
+    }
+    private struct Consent: Codable {
+        let key: String
+        let entryID: String
+        let fingerprint: String
+        let credentialRevision: String
+        var accountID: Int64?
+    }
+    private struct User: Decodable { let id: Int64; let login: String }
+    private struct Repository: Decodable {
+        struct Permissions: Decodable { let pull: Bool }
+        let id: Int64
+        let full_name: String
+        let `private`: Bool
+        let permissions: Permissions
+    }
+
+    private static var credentialRevision: String {
+        UserDefaults.standard.string(forKey: "envvar.private-update.revision.v1") ?? "initial-v1"
+    }
+    private(set) static var generation = UUID()
+    private static var verifiedGeneration: UUID?
+    private static var blocked = false
+    /// Wire to cancel check/download Tasks AND URLSessionTasks, remove staged IPA,
+    /// clear private manifests/asset IDs and any pending install context.
+    static var onInvalidated: (() -> Void)?
+
+    /// UI hint only: reads consent and metadata, not the token. Snapshot is the gate.
+    static var isAuthorized: Bool {
+        guard !blocked, let consent = try? readConsent(), let chosen = candidate() else { return false }
+        return consent.key == chosen.key && consent.entryID == chosen.entryID && consent.credentialRevision == credentialRevision
+    }
+    static func authorizeLocalCredential() throws {
+        guard let chosen = candidate() else { throw Failure.consentRequired }
+        try enableAfterExplicitConsent(to: chosen)
+    }
+    @discardableResult static func revoke() -> Bool {
+        do { try clear(); return true } catch { return false }
+    }
+    static func isCurrent(_ context: PrivateUpdateCredential) -> Bool {
+        do { try requireCurrent(context); return true } catch { return false }
+    }
+
+    /// Metadata only; does not touch any Keychain value. Duplicate key = fail closed.
+    static func candidate() -> Candidate? {
+        let store = EnvVarStore.shared
+        let matches = store.entries.filter { $0.key == Self.tokenKey }
+        guard matches.count == 1, let entry = matches.first, store.isEnabled(id: entry.id) else { return nil }
+        return Candidate(key: entry.key, entryID: entry.id)
+    }
+
+    /// Call ONLY inside the affirmative consent button handler, never on appear,
+    /// auto-check, an already-set toggle, or a successful network response.
+    static func enableAfterExplicitConsent(to chosen: Candidate) throws {
+        guard candidate() == chosen, chosen.key == Self.tokenKey else { throw Failure.consentRequired }
+        let revision = credentialRevision
+        let token = try readToken(for: chosen)
+        guard revision == credentialRevision else { throw Failure.credentialChanged }
+        let consent = Consent(key: chosen.key, entryID: chosen.entryID,
+                              fingerprint: Self.fingerprint(token), credentialRevision: revision, accountID: nil)
+        try Self.writeConsent(consent)
+        blocked = false
+        invalidateContext()
+    }
+
+    /// Does not delete/change GITHUB_TOKEN itself. Error means persisted removal
+    /// failed; UI must report/retry it, not claim a durable successful revocation.
+    static func clear() throws {
+        blocked = true
+        invalidateContext()
+        let status = SecItemDelete(Self.keychainQuery as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.storage }
+        if let _ = try readConsent() { throw Failure.storage }
+    }
+
+    static func snapshot() throws -> Snapshot {
+        guard !blocked else { throw Failure.consentRequired }
+        let loaded: Consent?
+        do { loaded = try Self.readConsent() }
+        catch { invalidateContext(); throw Failure.storage }
+        guard let consent = loaded else { invalidateContext(); throw Failure.consentRequired }
+        let revision = credentialRevision
+        guard let chosen = candidate(), consent.key == chosen.key, consent.entryID == chosen.entryID,
+              consent.credentialRevision == revision else {
+            try? clear(); throw Failure.credentialChanged
+        }
+        let token: String
+        do { token = try readToken(for: chosen) }
+        catch { try? clear(); throw Failure.credentialChanged }
+        let fingerprint = Self.fingerprint(token)
+        guard consent.fingerprint == fingerprint, revision == credentialRevision else { try? clear(); throw Failure.credentialChanged }
+        return Snapshot(token: token, fingerprint: fingerprint, entryID: chosen.entryID, generation: generation, credentialRevision: revision)
+    }
+
+    /// Re-read exactly one effective key before AND after each async boundary,
+    /// before publishing a result, before CDN transfer, and before existing install.
+    static func requireCurrent(_ expected: Snapshot, verified: Bool = false) throws {
+        let now = try snapshot()
+        guard now.generation == expected.generation, now.entryID == expected.entryID,
+              now.fingerprint == expected.fingerprint, now.credentialRevision == expected.credentialRevision else { throw Failure.credentialChanged }
+        if verified, verifiedGeneration != generation { throw Failure.unverified }
+    }
+
+    static func apiRequest(_ endpoint: PrivateUpdateURLPolicy.Endpoint, using context: Snapshot,
+                    binary: Bool = false) throws -> URLRequest {
+        let identityOnly = endpoint == .user || endpoint == .repository
+        try requireCurrent(context, verified: !identityOnly)
+        var request = URLRequest(url: try endpoint.url(), cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = "GET"
+        request.httpShouldHandleCookies = false
+        request.setValue("Bearer " + context.token, forHTTPHeaderField: "Authorization")
+        request.setValue(binary ? "application/octet-stream" : "application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        return request
+    }
+
+    /// Parent must supply bodies ONLY from fresh 200 /user and repository API
+    /// responses with allowsAPI(response.url, endpoint: ...) true, no redirects.
+    /// Never feed cached JSON, a release owner, a web login, or untrusted metadata.
+    static func acceptValidation(userData: Data, repositoryData: Data, for context: Snapshot) throws {
+        try requireCurrent(context)
+        do {
+            let user = try JSONDecoder().decode(User.self, from: userData)
+            let repo = try JSONDecoder().decode(Repository.self, from: repositoryData)
+            guard user.id > 0, user.login == PrivateUpdateURLPolicy.owner,
+                  repo.id == PrivateUpdateURLPolicy.repositoryID, repo.private,
+                  repo.full_name == PrivateUpdateURLPolicy.repository, repo.permissions.pull,
+                  var consent = try Self.readConsent(),
+                  consent.accountID == nil || consent.accountID == user.id else { throw Failure.account }
+            consent.accountID = user.id
+            try Self.writeConsent(consent)
+            verifiedGeneration = generation
+        } catch {
+            try? clear()
+            throw Failure.account
+        }
+    }
+
+    /// Local saves/deletes/activation and sync writes advance a persisted
+    /// credential revision and notify the updater. Foreground/current checks
+    /// additionally catch external Keychain replication at the next boundary.
+    static func refresh() { do { _ = try snapshot() } catch { invalidateContext() } }
+
+    private static func readToken(for candidate: Candidate) throws -> String {
+        guard Self.candidate() == candidate,
+              let token = EnvVarStore.shared.value(forKey: Self.tokenKey),
+              !token.isEmpty, token.utf8.count <= 4096,
+              token.utf8.allSatisfy({ (33...126).contains($0) }) else { throw Failure.consentRequired }
+        return token
+    }
+    private static func fingerprint(_ token: String) -> String {
+        SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    private static func invalidateContext() {
+        generation = UUID()
+        verifiedGeneration = nil
+        NotificationCenter.default.post(name: Notification.Name("com.openminis.private-update-authorization.changed"), object: nil)
+        onInvalidated?()
+    }
+    private static var keychainQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.openminis.private-update-consent.v1",
+         kSecAttrAccount as String: "local-github-token-consent",
+         kSecAttrSynchronizable as String: false]
+    }
+    private static func readConsent() throws -> Consent? {
+        var query = keychainQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data,
+              let consent = try? JSONDecoder().decode(Consent.self, from: data) else { throw Failure.storage }
+        return consent
+    }
+    private static func writeConsent(_ consent: Consent) throws {
+        let attrs: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(consent),
+                                   kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        var status = SecItemUpdate(keychainQuery as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound {
+            var query = keychainQuery
+            query.merge(attrs) { _, new in new }
+            status = SecItemAdd(query as CFDictionary, nil)
+        }
+        guard status == errSecSuccess,
+              let saved = try readConsent(), saved.key == consent.key,
+              saved.entryID == consent.entryID, saved.fingerprint == consent.fingerprint,
+              saved.credentialRevision == consent.credentialRevision,
+              saved.accountID == consent.accountID else { throw Failure.storage }
+    }
+}
+
+extension PrivateUpdateAuthorization.Snapshot {
+    var binding: String { entryID + ":" + fingerprint + ":" + credentialRevision }
+}
+// END PRIVATE UPDATE AUTHORIZATION
+
+// BEGIN PRIVATE UPDATE NETWORK
+// MARK: - Private in-app update transport
+// No cookies, no credential in URL/disk, no Authorization across redirects.
+private final class PrivateUpdateHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+#if PRIVATE_UPDATE_TEST
+    nonisolated(unsafe) static var fixtureProtocols: [AnyClass]?
+#endif
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var body = Data()
+    private var response: HTTPURLResponse?
+    private var cancelled = false
+    private let limit: Int
+    init(limit: Int) { self.limit = limit }
+    func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { value in
+                lock.lock()
+                if cancelled { lock.unlock(); value.resume(throwing: CancellationError()); return }
+                continuation = value
+                let c = URLSessionConfiguration.ephemeral
+#if PRIVATE_UPDATE_TEST
+                c.protocolClasses = Self.fixtureProtocols
+#endif
+                c.httpCookieStorage = nil; c.httpShouldSetCookies = false
+                c.urlCredentialStorage = nil; c.urlCache = nil
+                c.timeoutIntervalForRequest = 25; c.timeoutIntervalForResource = 45
+                let q = OperationQueue(); q.maxConcurrentOperationCount = 1
+                let s = URLSession(configuration: c, delegate: self, delegateQueue: q)
+                let t = s.dataTask(with: request); session = s; task = t
+                lock.unlock(); t.resume()
+            }
+        }, onCancel: { self.cancel() })
+    }
+    private func cancel() {
+        lock.lock(); cancelled = true; let t = task; lock.unlock()
+        t?.cancel(); finish(.failure(CancellationError()))
+    }
+    private func finish(_ result: Result<(Data, HTTPURLResponse), Error>) {
+        lock.lock(); let c = continuation; continuation = nil
+        let s = session; session = nil; task = nil; body.removeAll(keepingCapacity: false)
+        lock.unlock(); s?.invalidateAndCancel(); c?.resume(with: result)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        // Caller inspects an un-followed Location and then starts an uncredentialed request.
+        completionHandler(nil)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let h = response as? HTTPURLResponse,
+              h.expectedContentLength < 0 || h.expectedContentLength <= Int64(limit) || dataTask.originalRequest?.httpMethod == "HEAD" else {
+            completionHandler(.cancel); finish(.failure(UpdateError("私有更新响应超出限制"))); return
+        }
+        lock.lock(); self.response = h; lock.unlock(); completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        guard continuation != nil, body.count <= limit, data.count <= limit - body.count else {
+            lock.unlock(); dataTask.cancel(); finish(.failure(UpdateError("私有更新响应超出限制"))); return
+        }
+        body.append(data); lock.unlock()
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock(); let r = response; let b = body; lock.unlock()
+        if let error {
+            let e = error as NSError
+            if e.code == NSURLErrorCancelled { finish(.failure(CancellationError())) }
+            else { finish(.failure(UpdateError("私有更新连接失败（\(e.domain) \(e.code)）"))) }
+        } else if let r { finish(.success((b,r))) }
+        else { finish(.failure(UpdateError("私有更新未收到有效响应"))) }
+    }
+}
+
+@MainActor
+private enum PrivateUpdateAPI {
+    struct Asset: Decodable { let id: Int64; let name: String; let size: Int64; let state: String }
+    struct Release: Decodable { let id: Int64; let tag_name: String; let draft: Bool; let assets: [Asset] }
+    static func request(_ url: URL, credential: PrivateUpdateCredential?, accept: String,
+                        head: Bool = false, limit: Int = 2 * 1024 * 1024) async throws -> (Data, HTTPURLResponse) {
+        let allowed: Bool
+        if let _ = credential { allowed = PrivateUpdateURLPolicy.isAPIMetadata(url) || PrivateUpdateURLPolicy.isAssetAPI(url) }
+        else { allowed = PrivateUpdateURLPolicy.isCDN(url) }
+        guard allowed else {
+            throw UpdateError("私有更新地址不在允许范围")
+        }
+        if let credential, !PrivateUpdateAuthorization.isCurrent(credential) { throw UpdateError("更新授权已更改，请重新授权") }
+        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25)
+        r.httpShouldHandleCookies = false
+        r.httpMethod = head ? "HEAD" : "GET"
+        r.setValue(accept, forHTTPHeaderField: "Accept")
+        r.setValue("OpenMinis-Private-Updater/1.0", forHTTPHeaderField: "User-Agent")
+        r.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        if let credential {
+            r.setValue("Bearer " + credential.token, forHTTPHeaderField: "Authorization")
+            r.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        }
+        let result = try await PrivateUpdateHTTP(limit: limit).execute(r)
+        try Task.checkCancellation()
+        guard result.1.url == url else { throw UpdateError("私有更新响应地址已变化") }
+        if let credential, !PrivateUpdateAuthorization.isCurrent(credential) { throw UpdateError("更新授权已更改，请重新授权") }
+        return result
+    }
+    static func checkedJSON<T: Decodable>(_ url: URL, credential: PrivateUpdateCredential, as type: T.Type) async throws -> T {
+        let (b,r) = try await request(url, credential: credential, accept: "application/vnd.github+json")
+        try UpdateHTTPPolicy.requireOK(r, stage: "读取私有更新")
+        do { return try JSONDecoder().decode(T.self, from: b) }
+        catch { throw UpdateError("私有更新接口返回格式无效") }
+    }
+    static func verifyOwner(_ c: PrivateUpdateCredential) async throws {
+        let (user,ur) = try await request(PrivateUpdateURLPolicy.userAPI, credential: c, accept: "application/vnd.github+json")
+        try UpdateHTTPPolicy.requireOK(ur, stage: "验证更新账号")
+        let (repo,rr) = try await request(PrivateUpdateURLPolicy.repositoryAPI, credential: c, accept: "application/vnd.github+json")
+        try UpdateHTTPPolicy.requireOK(rr, stage: "验证私有仓库")
+        guard ur.url == PrivateUpdateURLPolicy.userAPI, rr.url == PrivateUpdateURLPolicy.repositoryAPI else { throw UpdateError("更新身份响应地址不匹配") }
+        try PrivateUpdateAuthorization.acceptValidation(userData: user, repositoryData: repo, for: c)
+    }
+    static func release(_ c: PrivateUpdateCredential) async throws -> Release {
+        try PrivateUpdateAuthorization.requireCurrent(c, verified: true)
+        let r = try await checkedJSON(PrivateUpdateURLPolicy.releaseAPI, credential: c, as: Release.self)
+        guard r.id > 0, r.tag_name == "beta-latest", !r.draft, r.assets.count <= 1000 else { throw UpdateError("私有更新通道无效") }
+        return r
+    }
+    static func unique(_ name: String, in r: Release) throws -> Asset {
+        let rows = r.assets.filter { $0.name == name }
+        guard rows.count == 1, let a = rows.first, a.id > 0, a.state == "uploaded", a.size > 0 else {
+            throw UpdateError("私有更新资源缺失或不唯一")
+        }
+        return a
+    }
+    static func location(_ response: HTTPURLResponse) throws -> URL {
+        guard [301,302,303,307,308].contains(response.statusCode),
+              let text = response.value(forHTTPHeaderField: "Location"), let url = URL(string: text),
+              PrivateUpdateURLPolicy.isCDN(url) else { throw UpdateError("未取得安全的私有安装包下载地址") }
+        return url
+    }
+    static func assetData(_ id: Int64, credential: PrivateUpdateCredential, limit: Int) async throws -> Data {
+        guard let url = PrivateUpdateURLPolicy.assetURL(id: id) else { throw UpdateError("私有资源编号无效") }
+        let (b,r) = try await request(url, credential: credential, accept: "application/octet-stream", limit: limit)
+        if r.statusCode == 200 { return b }
+        if [301,302,303,307,308].contains(r.statusCode) {
+            let url = try location(r)
+            let (data,response) = try await request(url, credential: nil, accept: "application/octet-stream", limit: limit)
+            try UpdateHTTPPolicy.requireOK(response, stage: "读取私有版本清单")
+            guard PrivateUpdateAuthorization.isCurrent(credential) else { throw UpdateError("更新授权已失效") }
+            return data
+        }
+        try UpdateHTTPPolicy.requireOK(r, stage: "读取私有资源"); throw UpdateError("私有资源状态无效")
+    }
+    static func manifest(_ c: PrivateUpdateCredential) async throws -> (UpdateManifest, Asset) {
+        try await verifyOwner(c)
+        let r = try await release(c)
+        let list = try unique("latest.json", in: r)
+        guard list.size <= 65536 else { throw UpdateError("私有版本清单过大") }
+        let b = try await assetData(list.id, credential: c, limit: 65536)
+        guard Int64(b.count) == list.size, let m = try? JSONDecoder().decode(UpdateManifest.self, from: b), m.isValid else { throw UpdateError("私有版本清单格式无效") }
+        let ipa = try unique(m.ipa, in: r)
+        guard ipa.size == m.size else { throw UpdateError("私有安装包大小与版本清单不符") }
+        return (m,ipa)
+    }
+    static func signedDownload(manifest: UpdateManifest, credential: PrivateUpdateCredential) async throws -> URL {
+        let (fresh,asset) = try await self.manifest(credential)
+        guard fresh == manifest else { throw UpdateError("私有更新版本已变化，请重新检查后下载") }
+        guard let url = PrivateUpdateURLPolicy.assetURL(id: asset.id) else { throw UpdateError("私有资源编号无效") }
+        let (_,r) = try await request(url, credential: credential, accept: "application/octet-stream", head: true, limit: 65536)
+        if r.statusCode == 401 || r.statusCode == 403 || r.statusCode == 404 {
+            try UpdateHTTPPolicy.requireOK(r, stage: "授权私有安装包")
+        }
+        let signedURL = try location(r)
+        // Apple background sessions follow redirects without consulting their
+        // delegate. Before handing over a token-free capability, require the
+        // official CDN HEAD to be 200 with exact size; recheck final response too.
+        let (_,cdn) = try await request(signedURL, credential: nil, accept: "application/octet-stream", head: true, limit: 0)
+        try UpdateHTTPPolicy.requireOK(cdn, stage: "验证私有安装包下载")
+        guard cdn.expectedContentLength == manifest.size else { throw UpdateError("私有下载长度与版本清单不符") }
+        try PrivateUpdateAuthorization.requireCurrent(credential, verified: true)
+        return signedURL
+    }
+}
+// END PRIVATE UPDATE NETWORK

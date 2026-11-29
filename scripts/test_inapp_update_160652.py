@@ -91,10 +91,11 @@ def main():
     # The old byte-by-byte reader is gone.
     need("URLSession.shared.bytes(from:" not in about, "no byte-by-byte reader remains")
 
-    # [T-inapp-update-no-api] The anonymous REST API is capped at 60 requests
-    # per hour per IP; exhausting it broke every check on device 2026-11-05.
-    # The fixed releases/download path serves the same bytes without that quota.
-    need("https://api.github.com" not in about, "no api.github.com dependency")
+    # Private repository: only exact authenticated REST endpoints; no anonymous fallback.
+    need('static let releaseAPI = URL(string: "https://api.github.com/repos/Niubiprass/OpenMinis/releases/tags/beta-latest")' in about,
+         "exact private release API")
+    need("PrivateUpdateAuthorization.snapshot()" in about and "acceptValidation(userData:" in about,
+         "explicit local consent and verified account/repository")
     need("releases/download/" in about, "reads the release through the download path")
     need("func releaseAssetURL" in about, "asset URLs are built from fixed names")
     need("case 404, 410:" in about, "the publish gap is reported as such")
@@ -104,15 +105,16 @@ def main():
     need("安装更新" in about, "a ready download can be installed on demand")
     need("需要 TrollStore 已启用 URL Scheme" in about, "footer names the prerequisite")
 
-    # No token shipped.
-    need("Authorization" not in about, "anonymous API only (no token)")
+    # No hardcoded or persisted bearer: only one exact local Keychain value is used.
+    need(about.count("value(forKey: Self.tokenKey)") == 1, "one explicit local credential read")
+    need('sourceURL: signedURL' not in about and 'set(signedURL' not in about, "signed capability is not persisted by updater")
 
     # Plist.
     need("apple-magnifier" in plist, "query scheme declared")
     need("MinisBuildNumber" in plist, "build key has a default")
 
     # CI side.
-    need("contents: write" in wf, "workflow may create releases")
+    need("contents: read" in wf and "env.APP_PUBLISH_ALLOWED == '1'" in wf, "build-only workflow cannot publish")
     need("Publish beta release for the in-app updater" in wf, "publish step exists")
     need('python3 scripts/app_release.py publish' in wf, "verified publication entry exists")
     publisher = (ROOT / 'scripts/app_release.py').read_text()

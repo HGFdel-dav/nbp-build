@@ -74,8 +74,9 @@ need("后台下载未完成，请重新下载" in ABOUT, "missing background tas
 need("清除旧下载失败" in ABOUT, "cleanup failure is reported")
 need("func discardDownload()" in ABOUT, "stale download can be discarded")
 
-# No API quota dependency; manifest and IPA use the fixed release path.
-need("https://api.github.com" not in ABOUT, "no api.github.com")
+# Private update still uses the fixed tag/manifest, but all reads are authorized.
+need("PrivateUpdateAPI.manifest(credential)" in ABOUT, "private manifest path")
+need("PrivateUpdateAuthorization.acceptValidation(userData:" in ABOUT, "verified owner and private repo permission")
 need("releases/download/" in ABOUT, "fixed download path")
 PUBLISHER = (ROOT / 'scripts/app_release.py').read_text()
 need('python3 scripts/app_release.py publish' in WF, "CI publishes through one verified entry")

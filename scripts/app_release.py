@@ -10,6 +10,8 @@ import os
 import re
 import subprocess
 import urllib.request
+import urllib.error
+import urllib.parse
 import uuid
 
 REPOSITORY = 'Niubiprass/OpenMinis'
@@ -107,6 +109,13 @@ def verify_ipa(ipa, evidence, sums, c, commit):
 
 class GitHub:
     """Use existing official gh CLI; tokens are environment-only, never printed."""
+    access_scope = 'private_authenticated'
+
+    def require_private(self):
+        repo = self.api('')
+        need(repo.get('id') == 1392495730 and repo.get('full_name') == REPOSITORY and repo.get('private') is True,
+             'App source/update repository must remain private')
+
     def command(self, args, data=None):
         result = subprocess.run(['gh', *args], input=data, capture_output=True)
         if result.returncode:
@@ -145,20 +154,47 @@ class GitHub:
     def tag(self):
         return self.api(f'git/ref/tags/{CHANNEL}')['object']
 
+    # Compatibility names used by the existing atomic publication transaction.
+    # "public" no longer means anonymous; authenticated access is mandatory.
     def public_manifest(self):
-        url = f'https://github.com/{REPOSITORY}/releases/download/{CHANNEL}/latest.json?v={uuid.uuid4()}'
-        req = urllib.request.Request(url, headers={'User-Agent': 'OpenMinis-Updater/1.0 (iOS)', 'Accept': 'application/json', 'Cache-Control': 'no-cache'})
-        with urllib.request.urlopen(req, timeout=25) as response:
-            need(response.status == 200, 'public feed HTTP failure')
-            data = response.read(65537)
-        need(len(data) <= 65536, 'public manifest too large')
-        return data
+        self.require_private()
+        return self.content(named(self.release(), 'latest.json'))
 
     def public_ipa(self, m):
-        url = f'https://github.com/{REPOSITORY}/releases/download/{CHANNEL}/{m["ipa"]}?v={uuid.uuid4()}'
-        req = urllib.request.Request(url, method='HEAD', headers={'User-Agent': 'OpenMinis-Updater/1.0 (iOS)'})
-        with urllib.request.urlopen(req, timeout=25) as response:
-            need(response.status == 200 and int(response.headers['Content-Length']) == m['size'], 'public IPA unavailable/wrong size')
+        self.require_private()
+        asset = named(self.release(), m['ipa'])
+        check_asset(asset, m['size'], m['sha256'])
+        token = os.environ.get('GH_TOKEN')
+        need(bool(token), 'CI release verification needs its scoped GitHub token')
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        opener = urllib.request.build_opener(NoRedirect())
+        url = f'https://api.github.com/repos/{REPOSITORY}/releases/assets/{asset["id"]}'
+        req = urllib.request.Request(url, method='HEAD', headers={
+            'Authorization': 'Bearer ' + token, 'Accept': 'application/octet-stream',
+            'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'OpenMinis-Private-Release-Verify'})
+        try:
+            with opener.open(req, timeout=25) as response:
+                # Some GitHub deployments return authenticated bytes directly.
+                need(response.status == 200 and int(response.headers['Content-Length']) == m['size'],
+                     'authenticated IPA metadata length mismatch')
+                return
+        except urllib.error.HTTPError as response:
+            need(response.code in (301, 302, 303, 307, 308), 'private IPA access refused')
+            location = response.headers.get('Location', '')
+        parsed = urllib.parse.urlsplit(location)
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        need(parsed.scheme == 'https' and parsed.hostname == 'release-assets.githubusercontent.com'
+             and parsed.port is None and parsed.username is None and parsed.password is None
+             and parsed.path.startswith('/github-production-release-asset/') and not parsed.fragment
+             and bool(query.get('sig', [''])[0]) and bool(query.get('se', [''])[0])
+             and query.get('spr') == ['https'], 'unexpected private IPA redirect')
+        # Fresh request with NO Authorization/Cookie; never persist/log Location.
+        req = urllib.request.Request(location, method='HEAD', headers={'User-Agent': 'OpenMinis-Private-Release-Verify'})
+        with opener.open(req, timeout=25) as response:
+            need(response.status == 200 and int(response.headers['Content-Length']) == m['size'],
+                 'private IPA unavailable/wrong size')
 
 
 def named(release, name, required=True):

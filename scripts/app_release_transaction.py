@@ -125,12 +125,12 @@ def verify_online(host, t, output):
         p.need(active['id'] == t['ready_asset_id'] and live_raw == raw and actual == m,
                'already-online feed changed before revalidation')
         p.need(host.tag() == t['tag_object'], 'release tag changed')
-        p.need(host.public_manifest() == raw, 'public App feed mismatch')
+        p.need(host.public_manifest() == raw, 'authorized App feed mismatch')
         host.public_ipa(m)
         _, final, final_raw, final_manifest = p.live(host)
         p.need(final['id'] == t['ready_asset_id'] and final_raw == raw and final_manifest == m,
                'already-online feed changed during revalidation')
-        return save_state(output, phase='PUBLISHED_PUBLIC_FEED_VERIFIED', build=m['build'], commit=t['commit'],
+        return save_state(output, phase=('PUBLISHED_PRIVATE_FEED_VERIFIED' if getattr(host, 'access_scope', '') == 'private_authenticated' else 'PUBLISHED_PUBLIC_FEED_VERIFIED'), build=m['build'], commit=t['commit'],
                           mode='verify_only_already_online',
                           manifest_url=f'https://github.com/{p.REPOSITORY}/releases/download/{p.CHANNEL}/latest.json',
                           ipa_sha256=m['sha256'], ipa_bytes=m['size'], old_assets_retained=True)
@@ -180,11 +180,11 @@ def activate(host, t, output):
                           + ' · CI ' + os.environ.get('GITHUB_RUN_ID', '')
                           + '\n保留旧版回退包；固定标签锚点不是当前源码。未代安装或真机验收。', 'prerelease': True})
         p.need(host.tag() == t['tag_object'], 'release tag changed')
-        p.need(host.public_manifest() == raw, 'public App feed mismatch')
+        p.need(host.public_manifest() == raw, 'authorized App feed mismatch')
         host.public_ipa(m)
         _, final, final_raw, final_manifest = p.live(host)
         p.need(final['id'] == ready['id'] and final_raw == raw and final_manifest == m, 'final feed mismatch')
-        return save_state(output, phase='PUBLISHED_PUBLIC_FEED_VERIFIED', build=m['build'], commit=t['commit'],
+        return save_state(output, phase=('PUBLISHED_PRIVATE_FEED_VERIFIED' if getattr(host, 'access_scope', '') == 'private_authenticated' else 'PUBLISHED_PUBLIC_FEED_VERIFIED'), build=m['build'], commit=t['commit'],
                           manifest_url=f'https://github.com/{p.REPOSITORY}/releases/download/{p.CHANNEL}/latest.json',
                           ipa_sha256=m['sha256'], ipa_bytes=m['size'], old_assets_retained=True)
     except BaseException:

@@ -47,6 +47,16 @@ final class EnvVarStore: ObservableObject {
     private let fileURL: URL
     nonisolated private static let keychainService = "com.openminis.app.envvar"
 
+    // Non-secret local revision only for the private updater's explicitly
+    // consented credential; detects A->B->A, delete/re-add and OFF->ON changes.
+    nonisolated static let privateUpdateRevisionKey = "envvar.private-update.revision.v1"
+    nonisolated static let privateUpdateCredentialChanged = Notification.Name("com.openminis.private-update-credential.changed")
+    nonisolated private static func notePrivateUpdateCredentialMutation(_ key: String) {
+        guard key == "GITHUB_TOKEN" else { return }
+        UserDefaults.standard.set(UUID().uuidString, forKey: privateUpdateRevisionKey)
+        NotificationCenter.default.post(name: privateUpdateCredentialChanged, object: nil)
+    }
+
     init() {
         let libraryURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
         let baseURL = libraryURL.appendingPathComponent("MinisChat", isDirectory: true)
@@ -217,6 +227,7 @@ final class EnvVarStore: ObservableObject {
         }
 
         if status == errSecSuccess {
+            notePrivateUpdateCredentialMutation(key)
             dropLegacyNonSyncItem()
             // [T-envvar-redactor-main-thread-keychain] A VALUE can change
             // without `saveEntries()` running (the sync path writes values
@@ -274,6 +285,7 @@ final class EnvVarStore: ObservableObject {
     }
 
     nonisolated private static func deleteValue(forKey key: String) {
+        notePrivateUpdateCredentialMutation(key)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
@@ -333,6 +345,7 @@ final class EnvVarStore: ObservableObject {
 
     func setEnabled(id: String, enabled: Bool) {
         guard let key = entries.first(where: { $0.id == id })?.key, isEnabled(id: id) != enabled else { return }
+        Self.notePrivateUpdateCredentialMutation(key)
         var disabled = disabledEntryIDs
         for entry in entries where entry.key == key {
             if enabled { disabled.remove(entry.id) }
@@ -466,6 +479,10 @@ final class EnvVarStore: ObservableObject {
             // them and the receiver applies the latest one it sees.
             let existing = entries[idx]
             let keyChanged = existing.key != key
+            if keyChanged {
+                Self.notePrivateUpdateCredentialMutation(existing.key)
+                Self.notePrivateUpdateCredentialMutation(key)
+            }
             entries[idx].key = key
             entries[idx].note = note
             // Don't overwrite createdAt — keep the earliest timestamp
