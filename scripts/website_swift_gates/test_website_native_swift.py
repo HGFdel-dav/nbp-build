@@ -121,8 +121,10 @@ def main():
                         # Whole unmodified UIKit model is compiled; no UIKit compatibility renderer.
                         developer=Path(subprocess.check_output(['xcode-select','-p'],text=True).strip())
                         frameworks=developer/'Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks'
+                        swift_test_support=developer/'Platforms/iPhoneSimulator.platform/Developer/usr/lib'
+                        if not swift_test_support.is_dir(): raise RuntimeError('XCTest Swift support path unavailable')
                         for v in ['5','6']:
-                            cmd=['xcrun','swiftc','-sdk',sdk,'-target',target,'-swift-version',v,'-F',frameworks,'-import-objc-header',chat/'MSPetZip.h']
+                            cmd=['xcrun','swiftc','-sdk',sdk,'-target',target,'-swift-version',v,'-F',frameworks,'-I',swift_test_support,'-L',swift_test_support,'-import-objc-header',chat/'MSPetZip.h']
                             if run(cmd+['-emit-module','-enable-testing','-module-name','Minis',full,*bank_sources,'-emit-module-path',module],log): raise RuntimeError('UIKit SDK model compile failed')
                             testsrc=[tests/n for n in ['MSWebsiteImportTests.swift','MSWebsiteOutfitTests.swift','MSWebsiteNonhumanFixture.swift','MSWebsiteNonhumanTests.swift','MSWebsiteCooTests.swift']]
                             if run(cmd+['-typecheck','-I',t]+testsrc,log): raise RuntimeError('XCTest compile failed')
