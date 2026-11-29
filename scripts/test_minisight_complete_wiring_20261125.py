@@ -43,24 +43,28 @@ class CompleteWiring(unittest.TestCase):
   self.assertIn('self.rhythmToken = 0',s)
  def test_measured_music_evidence_complete_host_chain_static_only(self):
   s=(IOS/'MiniSightInAppRuntime.swift').read_text()
-  self.assertIn('@Published private(set) var hasPositionEvidence = false',s)
-  self.assertIn('musicPositionEvidence: music.hasPositionEvidence',s)
-  self.assertIn('let musicPositionEvidence: Bool',s)
+  self.assertIn('@Published private(set) var progressEvidence: MiniSightProgressEvidence?',s)
+  self.assertIn('musicProgress: music.progressEvidence',s)
+  self.assertIn('let musicProgress: MiniSightProgressEvidence?',s)
   self.assertIn('value?["rhythmGeneration"] ?? value?["generation"]',s)
-  self.assertIn('let positionEvidence = nextPlaying && snapshot.motionTime != nil &&',s)
-  self.assertIn('MiniSightMusicSnapshot.flag(value?["progressAvailable"]) == true',s)
-  self.assertIn('MiniSightMusicSnapshot.number(value?["motionRate"]) == 1',s)
-  self.assertEqual(s.count('MiniSightRhythmConfigurePetWithPosition(pet, parent.musicPlaying, parent.musicToken,'),3)
-  self.assertEqual(s.count('parent.musicPositionEvidence ? (parent.musicAnchor?.current ?? .nan) : .nan'),3)
+  self.assertIn('let progress = nextPlaying ? MiniSightProgressEvidence.decode(value, now: now) : nil',s)
+  self.assertIn('MiniSightMusicSnapshot.flag(raw["progressAvailable"]) == true',s)
+  for token in ['number(raw["progressPosition"])','number(raw["motionRate"])','number(raw["progressSampleTime"])',
+                'rate > 0, rate <= 4','now >= stamp, now - stamp <= 6']:
+   self.assertIn(token,s)
+  self.assertEqual(s.count('MiniSightRhythmConfigurePetWithEvidence(pet, parent.musicPlaying, parent.musicToken,'),3)
+  for token in ['parent.musicProgress?.position ?? .nan','parent.musicProgress?.rate ?? .nan','parent.musicProgress?.sampleWall ?? .nan']:
+   self.assertEqual(s.count(token),3)
+  self.assertNotIn('parent.musicAnchor?.current ?? .nan',s)
   self.assertIn('MiniSightRhythmConfigurePet(pet, false, parent.musicToken)',s)
-  self.assertIn('if !wanted { line = nil; playing = false; anchor = nil; rhythmToken = 0; hasPositionEvidence = false;',s)
-  self.assertIn('if now - lastValidAt > 5 || now < lastValidAt - 1 { line = nil; playing = false; anchor = nil; rhythmToken = 0; hasPositionEvidence = false;',s)
-  self.assertIn('self.rhythmToken = 0; self.hasPositionEvidence = false; self.evidence("music_stale"',s)
+  self.assertIn('if !wanted { line = nil; playing = false; anchor = nil; rhythmToken = 0; progressEvidence = nil;',s)
+  self.assertIn('if now - lastValidAt > 5 || now < lastValidAt - 1 { line = nil; playing = false; anchor = nil; rhythmToken = 0; progressEvidence = nil;',s)
+  self.assertIn('self.rhythmToken = 0; self.progressEvidence = nil; self.evidence("music_stale"',s)
   self.assertIn('guard !inFlight else { return }',s)
   self.assertIn('Timer(timeInterval: 0.25, repeats: true)',s)
-  evidence=s.split('let positionEvidence =',1)[1].split('if self.hasPositionEvidence',1)[0]
-  self.assertNotIn('nextLine',evidence)
-  self.assertNotIn('lyrics',evidence)
+  evidence=s.split('// BEGIN IMMUTABLE MUSIC PROGRESS',1)[1].split('// END IMMUTABLE MUSIC PROGRESS',1)[0]
+  for forbidden in ['nextLine','lyrics','Date()','currentTime','CACurrentMediaTime']:
+   self.assertNotIn(forbidden,evidence)
  def test_original_defaults_are_independent_of_user_assets(self):
   s=(IOS/'MiniSightDefaultAssets.swift').read_text();catalog=(IOS/'Agent/Chat/MiniSightCatalog.swift').read_text()
   self.assertIn('CC0',(IOS/'Resources/MiniSightDefaults/LICENSE.txt').read_text())
@@ -73,7 +77,7 @@ class CompleteWiring(unittest.TestCase):
   self.assertIn('options: .withoutOverwriting',catalog)
  def test_actual_background_notification_cannot_drop_current_candidate(self):
   m=(CORE/'MiniSightMusicMonitor.m').read_text();f=(ROOT/'scripts/fixtures/minisight_music_monitor_20261116/runtime.m').read_text()
-  self.assertIn('BOOL awaitPID = MSMusicUsePIDSource(MSMusicPID != NULL);',m)
+  self.assertIn('BOOL awaitPID = MSMusicUsePIDSource(_scopedReader != nil || MSMusicPID != NULL);',m)
   self.assertIn('_playerIdentified = !awaitPID && source.length > 0;',m)
   self.assertNotIn('BOOL awaitPID = !source && MSMusicPID && MSMusicMissingSource(reason);',m)
   self.assertIn('BOOL fallback = MSMusicUsePIDSource(MSMusicPID != NULL);',m)

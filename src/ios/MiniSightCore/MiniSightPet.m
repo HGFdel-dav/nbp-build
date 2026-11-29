@@ -795,7 +795,8 @@ double MiniSightGravityFilterRoll(double previous, double sample, double deltaTi
     double position = _state == MiniSightPetStateMusic && !_rhythmFollowing ? _effects.musicPosition : 0.;
     NSInteger row = MSPetPoseAtlasRowAt((int)_state, position);
     NSInteger column = _state == MiniSightPetStateMusic ? MSPetPoseColumnAt((int)_state, position) : _column;
-    if (_state == MiniSightPetStateMusic && _rhythmFollowing) {
+    if (_state == MiniSightPetStateMusic && _rhythmFollowing &&
+        MSPetRhythmFresh(&_rhythmPolicy, CACurrentMediaTime())) {
         row = 3; column = _rhythmPolicy.responseColumn; // current character's four response frames
     }
     CGRect rect;
