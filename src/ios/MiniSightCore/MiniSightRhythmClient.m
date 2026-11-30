@@ -3,6 +3,7 @@
 #import "MiniSightRhythmReceivePolicy.h"
 #import "MiniSightRhythmTransportHealth.h"
 #import "MiniSightRhythmCaptureHealth.h"
+#import "MSMusicFailurePolicy.h"
 #import "MiniSightPet.h"
 #import "MiniSightLog.h"
 #import <objc/runtime.h>
@@ -35,6 +36,8 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
     BOOL _hasUpdate;
     MSRhythmFrame _lastUpdate;
     MSRhythmHealthLimiter _healthLimiter;
+    MSMusicDiagnosticBudget _captureDiagnosticBudget;
+    MSRhythmCaptureHealth _lastCaptureHealth;
 }
 - (void)drain;
 - (void)reportHealth:(MSRhythmHealthCode)code now:(double)now;
@@ -52,11 +55,20 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
         @"count":@(_datagrams),@"samples":@(_updates),@"code":@(_ioErrors),
         @"duration_ms":@(fmax(0.,now-_startedAt)*1000.)});
 }
+- (void)reportCaptureEvent:(unsigned)slot reason:(NSString *)reason valid:(BOOL)valid {
+    if (!MSMusicDiagnosticAllow(&_captureDiagnosticBudget, slot, CACurrentMediaTime())) return;
+    MSDiagEvent(@"pet", @"state", valid ? @"ok" : @"skipped", @{
+        @"source":([NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"]?@"plugin":@"app"),
+        @"reason":reason, @"valid":@(valid), @"input_ready":@NO,
+        @"generation":@(_requestSequence), @"present":@(_server != 0)});
+}
 - (void)sendLease:(BOOL)subscribe {
     if(_socket<0)return;
     uint8_t packet[40];size_t length=MSRhythmRequest(packet,sizeof(packet),subscribe,_session,_server,++_requestSequence);
     struct sockaddr_in a={0};a.sin_len=sizeof(a);a.sin_family=AF_INET;a.sin_port=htons(MS_RHYTHM_PORT);a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-    if(length && sendto(_socket,packet,length,0,(const struct sockaddr*)&a,sizeof(a))!=(ssize_t)length){
+    BOOL sent = length && sendto(_socket,packet,length,0,(const struct sockaddr*)&a,sizeof(a))==(ssize_t)length;
+    [self reportCaptureEvent:subscribe ? 0u : 1u reason:subscribe ? @"rhythm_lease_sent" : @"rhythm_lease_cancelled" valid:sent];
+    if(!sent){
         MSRhythmHealthIncrement(&_ioErrors);
         if(subscribe)[self reportHealth:MSRhythmHealthSendError now:CACurrentMediaTime()];
     }
@@ -68,7 +80,9 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
     size_t n = MSCaptureHealthRequest(packet,sizeof(packet),_session,_server,++_requestSequence);
     struct sockaddr_in a={0};a.sin_len=sizeof(a);a.sin_family=AF_INET;
     a.sin_port=htons(MS_RHYTHM_PORT);a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-    if(n) (void)sendto(_socket,packet,n,0,(const struct sockaddr *)&a,sizeof(a));
+    BOOL sent = n && sendto(_socket,packet,n,0,(const struct sockaddr *)&a,sizeof(a))==(ssize_t)n;
+    if (!sent) _captureHealthUntil = 0;
+    [self reportCaptureEvent:sent ? 2u : 3u reason:sent ? @"rhythm_health_requested" : @"rhythm_health_send_error" valid:sent];
 }
 - (void)configureEnabled:(BOOL)enabled {
     NSAssert(NSThread.isMainThread,@"rhythm receiver must be main-thread");
@@ -93,6 +107,10 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
     if(_socket<0)return;
     if(_eligibilityHandler && !_eligibilityHandler()){[self stop];return;}
     double now=CACurrentMediaTime();
+    if (_captureHealthUntil > 0 && now > _captureHealthUntil) {
+        _captureHealthUntil = 0;
+        [self reportCaptureEvent:4u reason:@"rhythm_health_timeout" valid:NO];
+    }
     if(now>=_renewAt){[self sendLease:YES];_renewAt=now+5.;}
     MSRhythmFrame latest={0};BOOL have=NO;
     for(unsigned count=0;count<16;++count){
@@ -105,6 +123,7 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
         if (_captureHealthUntil > 0 && now <= _captureHealthUntil &&
             MSCaptureHealthDecode(data,(size_t)n,_session,_server,_captureHealthSequence,&health)) {
             _captureHealthUntil=0; _captureHealthSequence=health.sequence;
+            _lastCaptureHealth = health;
             // Process-lifetime counters are evidence only, NEVER fresh audio.
             const unsigned stages[]={0,2,3,5,9,10,12,16,17}; unsigned stage=0;
             while(stage<sizeof(stages)/sizeof(stages[0]) && health.counts[stages[stage]])++stage;
@@ -112,14 +131,26 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
                 @"source":([NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"]?@"plugin":@"app"),
                 @"reason":@"rhythm_capture_health",@"read_stage":@(stage),@"code":@(health.flags),
                 @"count":@(health.counts[3]),@"samples":@(health.counts[12]),
-                @"value":@(health.counts[16]),@"input_ready":@NO});
+                @"value":@(health.counts[16]),@"input_ready":@NO,
+                @"capture_clients":@(health.clients), @"candidate_rejected":@(health.counts[4]),
+                @"format_query_rejected":@(health.counts[6]), @"format_rejected":@(health.counts[7]),
+                @"quantum_rejected":@(health.counts[8]), @"render_errors":@(health.counts[11]),
+                @"invalid_buffers":@(health.counts[13]), @"ring_full":@(health.counts[14]),
+                @"publish_failed":@(health.counts[18])});
             continue;
+        }
+        if (_captureHealthUntil > 0 && n >= 8 && !memcmp(data,"MSH2",4) && MSRRead16(data+4)==5) {
+            [self reportCaptureEvent:5u reason:@"rhythm_health_rejected" valid:NO];
+            continue; // Rejected health can never enter the feature-frame path.
         }
         MSRhythmEnvelope envelope={0};MSRhythmFrame frame={0};
         if(!MSRhythmDecodePacket(data,(size_t)n,_session,&envelope,&frame))continue;
         int decision=MSRhythmReceive(&_received,&envelope,&frame,now);
         if(decision==MSRhythmReceiveReject)continue;
         if(_server!=envelope.server){
+            _server = envelope.server;
+            [self reportCaptureEvent:6u reason:@"rhythm_service_bound" valid:YES];
+            memset(&_lastCaptureHealth,0,sizeof(_lastCaptureHealth));
             _captureHealthSequence=0;_captureHealthAt=_captureHealthUntil=0;
             uint64_t owner=0;arc4random_buf(&owner,sizeof(owner));if(!owner)owner=1;
             if(_sessionHandler)_sessionHandler(owner);
@@ -132,7 +163,10 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
         latest=frame;have=YES;
     }
     [self requestCaptureHealthAt:now];
-    if(have){_cleared=NO;if(_updateHandler)_updateHandler(latest,now);}
+    if(have){
+        _cleared=NO;
+        if(_updateHandler){_updateHandler(latest,now);[self reportCaptureEvent:7u reason:@"rhythm_frame_forwarded" valid:YES];}
+    }
     else if(!MSRhythmReceiveFresh(&_received,now))[self clearOnce];
     MSRhythmHealthSample sample={now,_startedAt,_datagrams,_decoded,
         MSRhythmReceiveFresh(&_received,now),_hasUpdate,_lastUpdate};
@@ -141,7 +175,10 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
 - (void)stop {
     [_timer invalidate];_timer=nil;
     if(_socket>=0){[self sendLease:NO];close(_socket);_socket=-1;}
-    _session=_server=_requestSequence=0;MSRhythmReceiveResetState(&_received);[self clearOnce];
+    _session=_server=_requestSequence=0;
+    _captureHealthUntil=_captureHealthAt=0;_captureHealthSequence=0;
+    memset(&_lastCaptureHealth,0,sizeof(_lastCaptureHealth));
+    MSRhythmReceiveResetState(&_received);[self clearOnce];
 }
 - (void)dealloc { [_timer invalidate];if(_socket>=0)close(_socket); }
 @end
@@ -152,6 +189,8 @@ BOOL MiniSightRhythmLiveTransportCompiled(void) { return MINISIGHT_ENABLE_RHYTHM
 @property(nonatomic) BOOL enabled;
 @property(nonatomic) MSMusicProgressFence progress;
 @property(nonatomic) NSUInteger inputEvidenceMode;
+@property(nonatomic) BOOL inputEvidenceSeen;
+@property(nonatomic) MSMusicDiagnosticBudget applicationBudget;
 @end
 @implementation MSRhythmPetBinding
 - (void)dealloc { [_client stop]; }
@@ -188,7 +227,18 @@ void MiniSightRhythmConfigurePetWithEvidence(MiniSightPetView *pet,BOOL enabled,
         };
         binding.client.updateHandler=^(MSRhythmFrame frame,double receivedAt){
             MSRhythmPetBinding *current=weakBinding;
-            if(current.enabled&&current.pet)[current.pet applyRhythmFrame:frame receivedAt:receivedAt];
+            if (!current) return;
+            BOOL admitted = current.enabled && MSRhythmPetInputEligible(current.pet);
+            if (admitted) [current.pet applyRhythmFrame:frame receivedAt:receivedAt];
+            else [current.pet clearRhythm];
+            MSMusicDiagnosticBudget budget = current.applicationBudget;
+            if (MSMusicDiagnosticAllow(&budget, admitted ? 0u : 1u, receivedAt)) {
+                MSDiagEvent(@"pet", @"apply", admitted ? @"ok" : @"skipped", @{
+                    @"source":([NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"]?@"plugin":@"app"),
+                    @"reason": admitted ? @"rhythm_apply_invoked" : @"rhythm_apply_blocked",
+                    @"generation":@(current.token), @"valid":@(admitted), @"input_ready":@NO});
+                current.applicationBudget = budget;
+            }
         };
         binding.client.clearHandler=^{[weakBinding.pet clearRhythm];};
         binding.client.sessionHandler=^(uint64_t owner){[weakBinding.pet resetRhythmForSession:owner];};
@@ -197,10 +247,12 @@ void MiniSightRhythmConfigurePetWithEvidence(MiniSightPetView *pet,BOOL enabled,
     // Host eligibility is rechecked independently of metadata availability.
     enabled = enabled && token > 0 && MSRhythmPetInputEligible(pet);
     NSUInteger inputMode = enabled ? (MiniSightRhythmLiveTransportCompiled() ? 2u : 1u) : 0u;
-    if (binding.inputEvidenceMode != inputMode) {
+    if (!binding.inputEvidenceSeen || binding.inputEvidenceMode != inputMode) {
+        binding.inputEvidenceSeen = YES;
         binding.inputEvidenceMode = inputMode;
         MSDiagEvent(@"pet", @"state", @"ok", @{@"source": ([NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"] ? @"plugin" : @"app"), @"reason": @"rhythm_transport_mode",
-            @"input_mode": @(inputMode), @"input_ready": @NO, @"enabled": @(enabled)});
+            @"input_mode": @(inputMode), @"input_ready": @NO, @"enabled": @(enabled),
+            @"active": @(MiniSightRhythmLiveTransportCompiled())});
     }
     double now=CACurrentMediaTime();
     MSMusicProgressFence progress=binding.progress;
@@ -208,7 +260,8 @@ void MiniSightRhythmConfigurePetWithEvidence(MiniSightPetView *pet,BOOL enabled,
     MSMusicProgressDecision decision=MSMusicProgressObserve(&progress,enabled,token,
         position,rate,sampleWall,NSDate.date.timeIntervalSince1970,now);
     binding.progress=progress;
-    if(binding.token!=token||binding.enabled!=enabled||decision.reset){[binding.client stop];[pet clearRhythm];}
+    BOOL seekReset = decision.reset && decision.ready && wasReady;
+    if(binding.token!=token||binding.enabled!=enabled||seekReset){[binding.client stop];[pet clearRhythm];}
     if (wasReady != decision.ready || decision.reset) {
         MSDiagEvent(@"pet", @"state", @"ok", @{@"source": ([NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"] ? @"plugin" : @"app"),
             @"reason": @"rhythm_progress_evidence", @"valid": @(decision.ready), @"code": @(decision.reset)});

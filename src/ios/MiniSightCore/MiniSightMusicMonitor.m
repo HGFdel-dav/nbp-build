@@ -116,7 +116,8 @@ static NSString *MSMusicBundle(id app, NSString **reason) {
     NSString *value = bundle;
     static NSSet *players; static dispatch_once_t once;
     dispatch_once(&once, ^{ players = [NSSet setWithArray:@[@"com.netease.cloudmusic", @"com.tencent.QQMusic",
-        @"com.kugou.kugou1002", @"com.yeelion.kwplayer", @"com.apple.Music"]]; });
+        @"com.kugou.kugou1002", @"com.yeelion.kwplayer", @"com.apple.Music",
+        @"com.luna.music", @"com.spotify.client"]]; });
     if (![players containsObject:value]) { if (reason) *reason = @"unsupported_player"; return nil; }
     if (reason) *reason = [value isEqualToString:@"com.netease.cloudmusic"]
         ? @"netease_player_selected" : @"supported_player_selected";
@@ -408,6 +409,7 @@ static MSMusicDiagnosticStages MSMusicDiagnose(bool active, bool mediaAvailable,
 static NSDictionary *MSMusicCopyInfo(CFDictionaryRef raw);
 @interface MiniSightMusicMonitor () {
     MSMusicScopedReader *_scopedReader;
+    MSMusicDiagnosticBudget _scopedDiagnosticBudget;
     NSTimer *_timer;
     MiniSightLyricsClient *_client;
     MiniSightLyricsTimeline *_timeline;
@@ -788,12 +790,28 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
         dispatch_async(dispatch_get_main_queue(), ^{ completion(info); });
     });
 }
+- (void)reportScopedReason:(NSString *)reason request:(NSUInteger)request {
+    NSArray *reasons = @[@"ok", @"busy", @"unavailable", @"cancelled", @"timeout", @"clients_error",
+        @"permission_denied", @"no_origin", @"too_many_clients", @"path_error", @"no_clients",
+        @"no_admitted_client", @"no_playing", @"multiple_playing", @"state_error",
+        @"identity_changed", @"paused", @"stopped", @"interrupted", @"seeking", @"info_error"];
+    NSUInteger slot = [reasons indexOfObject:reason];
+    if (slot == NSNotFound || !MSMusicDiagnosticAllow(&_scopedDiagnosticBudget, (unsigned)slot, MSMusicNow())) return;
+    NSMutableDictionary *fields = [_scopedReader.diagnostics mutableCopy];
+    fields[@"source"] = @"plugin"; fields[@"player_origin"] = @"scoped";
+    fields[@"reason"] = @"music_scoped_result";
+    fields[@"reason_detail"] = reason; fields[@"generation"] = @(request);
+    fields[@"valid"] = @([reason isEqualToString:@"ok"]);
+    fields[@"active"] = @(_scopedReader.busy);
+    MSDiagEvent(@"music", @"sample", [reason isEqualToString:@"ok"] ? @"ok" : @"skipped", fields);
+}
 - (void)pollScopedAt:(NSTimeInterval)now {
     _pollAt = now + 2.; _readStage = 0; _pidRead = 0; ++_readGeneration;
     _playerOrigin = @"scoped"; _playerKind = @"unknown";
     // The persistent native reader owns orphan slots after timeout/cancel.
-    // Never make another reader or fall back to a different global source.
+    // Never replace an outstanding physical callback.
     if (_scopedReader.busy) {
+        [self reportScopedReason:@"busy" request:_readGeneration];
         [self rejectPlayer:@"scoped_awaiting_callback" at:now]; return;
     }
     _reading = YES; _readTimedOut = NO; _readAt = now;
@@ -808,12 +826,28 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
     [_scopedReader start:^(NSDictionary *first, NSDictionary *last, uint32_t state,
         NSString *player, int pid, NSString *reason) {
         typeof(self) self = weakSelf;
-        if (!self || !self->_reading || ticket != self->_readTicket) return;
+        if (!self) return;
+        [self reportScopedReason:reason request:request];
+        if (!self->_reading || ticket != self->_readTicket) return;
+        self->_readStage = [self->_scopedReader.diagnostics[@"read_stage"] unsignedIntegerValue];
         self->_reading = NO;
         if (!self->_timer || request != self->_readGeneration || ![self refreshPresentation]) return;
+        // Fall back to an independent PID sandwich when scoped enumeration yields
+        // no authoritative player state (never on permission_denied, paused,
+        // multiple_playing, identity_changed, cancelled, or timeout).
+        BOOL recoverableScoped = [@[@"no_clients", @"clients_error", @"no_origin",
+            @"path_error", @"state_error", @"no_admitted_client", @"no_playing"] containsObject:reason ?: @""];
+        if (recoverableScoped && !self->_scopedReader.busy && MSMusicPID && MSMusicInfo && MSMusicIsPlaying &&
+            MSMusicNow() - self->_readAt < 3.) {
+            [self pollGlobalAt:self->_readAt]; // share deadline, allocate new ticket/generation
+            return;
+        }
         if (![reason isEqualToString:@"ok"] || state != 1 || pid <= 0 ||
             !MSMusicBundle(player, NULL) || MSMusicNow() - self->_readAt > 3.) {
-            if ([reason isEqualToString:@"not_playing"] || [reason isEqualToString:@"no_playing"]) {
+            // Only a selected player's explicit state=Paused confirms pause.
+            // Empty/filtered enumeration and unknown states invalidate identity,
+            // rather than caching them as a bounded pause candidate.
+            if ([reason isEqualToString:@"paused"] && state == 2 && pid > 0 && MSMusicBundle(player, NULL)) {
                 self->_playerDetail = @"scoped_not_playing";
                 [self beginPause]; return;
             }
@@ -844,7 +878,10 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
 }
 - (void)pollAt:(NSTimeInterval)now {
     if (_scopedReader) { [self pollScopedAt:now]; return; }
-    _pollAt = now + 2.;
+    [self pollGlobalAt:now];
+}
+- (void)pollGlobalAt:(NSTimeInterval)now {
+    _pollAt = MSMusicNow() + 2.;
     // A rejected poll is still a new diagnostic attempt. Never retain stage 4
     // or a PID from the previous successful sample on an early return.
     _readStage = 0; _pidRead = 0; ++_readGeneration;
@@ -948,6 +985,13 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
                     typeof(self) self = weakSelf;
                     if (!self || ![self acceptRead:ticket generation:request stage:3 player:player]) return;
                     BOOL compatible = MSMusicTrackIdentityCompatible(first, last, player);
+                    // Enumeration recovery must not assemble a track identity out of
+                    // two partial global dictionaries. Both must name the same track.
+                    if (self->_scopedReader) {
+                        MiniSightLyricsTrack *lastTrack = MSMusicTrack(last);
+                        compatible = compatible && firstTrack && lastTrack &&
+                            MSMusicTrackConflictMask(firstTrack, lastTrack) == 0;
+                    }
                     if (!compatible) {
                         self->_reading = NO;
                         [self conflictEvidence:MSMusicIdentityConflictMask(first, last) stage:3];
@@ -995,7 +1039,8 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
             double elapsed = MSMusicNumber(MSMusicField(info, "kMRMediaRemoteNowPlayingInfoElapsedTime"), NAN);
             double rate = MSMusicNumber(MSMusicField(info, "kMRMediaRemoteNowPlayingInfoPlaybackRate"), playing ? 1. : 0.);
             id timestamp = MSMusicField(info, "kMRMediaRemoteNowPlayingInfoTimestamp");
-            double stamp = [timestamp isKindOfClass:NSDate.class] ? [timestamp timeIntervalSince1970] : wall;
+            // Receipt time does not date a cached MediaRemote elapsed value.
+            double stamp = [timestamp isKindOfClass:NSDate.class] ? [timestamp timeIntervalSince1970] : NAN;
             double age = wall - stamp;
             MiniSightLyricsTrack *track = [[MiniSightLyricsTrack alloc] initWithTitle:title artist:artist duration:duration];
             NSString *identifier = MSMusicIdentifier(info);
@@ -1081,9 +1126,9 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
                             [self handleMediaChange]; return;
                         }
                         // A result never publishes against the old sample: force a fresh
-                        // identity sandwich, also covering same-player changes without a note.
+                        // identity sandwich immediately, covering same-player changes too.
                         self->_lyricsAwaitingFreshInfo = YES;
-                        self->_pollAt = fmax(self->_readAt + 0.5, MSMusicNow());
+                        self->_pollAt = MSMusicNow();
                         [self tick];
                     });
                 }];
@@ -1113,6 +1158,7 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
         _track != nil, _progressAvailable, _lyrics, playing, _fetching,
         _lyricsAwaitingFreshInfo, _lyricsRequestFinished, _timeline != nil, safeLine.length > 0);
     NSDictionary *diagnostics = @{@"version": @1,
+        @"reader": _scopedReader.diagnostics ?: @{},
         @"playerDetail": _playerDetail ?: @"not_applicable",
         @"lyricsDetail": (_lyrics && _lyricsRequestFinished ? _lyricsDetail : nil) ?: @"not_applicable",
         @"player": [NSString stringWithUTF8String:stages.player] ?: @"",

@@ -35,19 +35,30 @@ static inline BOOL MSLaunchBlocked(id proxy, NSString *key, BOOL missing) {
     if (![proxy respondsToSelector:s]) return missing;
     return !MSLaunchABI(proxy,s,@encode(BOOL),NO) || ((BOOL(*)(id,SEL))objc_msgSend)(proxy,s);
 }
-static inline NSString *MSLaunchInstalledName(NSString *name) {
-    if (!name.length || name.length > 128 || [name rangeOfCharacterFromSet:
-        [NSCharacterSet characterSetWithCharactersInString:@"/:\\;|&$`\n\r"]].location != NSNotFound)
-        return @"请只发送“打开应用”加主屏幕上的应用名称。";
+static inline NSString *MSLaunchCanonicalName(NSString *name) {
+    // ICU transform, not a list of application aliases or command keywords.
+    return [[name precomposedStringWithCanonicalMapping]
+        stringByApplyingTransform:@"Traditional-Simplified" reverse:NO] ?: name;
+}
+static inline NSDictionary *MSLaunchResult(NSString *status, NSString *message, BOOL accepted) {
+    return @{@"status": status, @"message": message, @"accepted": @(accepted), @"foreground_verified": @NO};
+}
+static inline NSDictionary *MSLaunchInstalledResult(NSString *name) {
+    if (![name isKindOfClass:NSString.class] || !name.length || name.length > 128 ||
+        [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
+        [name rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/:\\;|&$`"]].location != NSNotFound)
+        return MSLaunchResult(@"invalid_name", @"应用名称无效，未打开。", NO);
     @try {
+        NSString *canonical = MSLaunchCanonicalName(name);
         id ws = MSLaunchGet(NSClassFromString(@"LSApplicationWorkspace"), @"defaultWorkspace");
         NSArray *apps = MSLaunchGet(ws,@"allInstalledApplications");
         if (![apps isKindOfClass:NSArray.class]) apps = MSLaunchGet(ws,@"allApplications");
-        if (![apps isKindOfClass:NSArray.class]) return @"无法读取本机应用清单，未打开。";
+        if (![apps isKindOfClass:NSArray.class])
+            return MSLaunchResult(@"unavailable", @"无法读取本机应用清单，未打开。", NO);
         NSMutableSet *ids = [NSMutableSet set];
         for (id p in apps) {
             NSString *label = MSLaunchGet(p,@"localizedName");
-            if (![label isKindOfClass:NSString.class] || [label caseInsensitiveCompare:name] != NSOrderedSame) continue;
+            if (![label isKindOfClass:NSString.class] || [MSLaunchCanonicalName(label) caseInsensitiveCompare:canonical] != NSOrderedSame) continue;
             NSString *bid = MSLaunchGet(p,@"applicationIdentifier");
             if (![bid isKindOfClass:NSString.class] || !bid.length || MSLaunchBlocked(p,@"isLaunchProhibited",YES) ||
                 MSLaunchBlocked(p,@"isRestricted",NO) || MSLaunchBlocked(p,@"isPlaceholder",NO)) continue;
@@ -59,9 +70,16 @@ static inline NSString *MSLaunchInstalledName(NSString *name) {
                 [MSLaunchGet(p,@"appTags") containsObject:@"hidden"]) continue;
             [ids addObject:bid];
         }
-        return MSLaunchChoose(name,ids,^BOOL(NSString *bid) {
-            SEL s = NSSelectorFromString(@"openApplicationWithBundleID:");
-            return MSLaunchABI(ws,s,@encode(BOOL),YES) && ((BOOL(*)(id,SEL,id))objc_msgSend)(ws,s,bid);
-        });
-    } @catch (__unused NSException *e) { return @"无法确认系统启动结果，不会重试。"; }
+        if (!ids.count) return MSLaunchResult(@"not_found", @"没有找到可启动的同名应用；请核对主屏幕上的名称。", NO);
+        if (ids.count != 1) return MSLaunchResult(@"ambiguous", @"有多个同名应用，未打开。请在主屏幕手动选择。", NO);
+        SEL s = NSSelectorFromString(@"openApplicationWithBundleID:");
+        BOOL accepted = MSLaunchABI(ws,s,@encode(BOOL),YES) && ((BOOL(*)(id,SEL,id))objc_msgSend)(ws,s,ids.anyObject);
+        return MSLaunchResult(accepted ? @"accepted" : @"rejected",
+            accepted ? [NSString stringWithFormat:@"系统已受理打开「%@」的请求，尚未验证前台显示。", MSLaunchCanonicalName(name)] : @"系统未受理打开请求。", accepted);
+    } @catch (__unused NSException *e) {
+        return MSLaunchResult(@"uncertain", @"无法确认系统启动结果，不会重试。", NO);
+    }
+}
+static inline NSString *MSLaunchInstalledName(NSString *name) {
+    return MSLaunchInstalledResult(name)[@"message"];
 }

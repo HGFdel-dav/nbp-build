@@ -6,6 +6,7 @@
 #import "MiniSightGeometry.h"
 #import "MiniSightChatPanel.h"
 #import "MiniSightMusicAnimationClock.h"
+#import "MiniSightAutonomousVariantPolicy.h"
 #import <QuartzCore/QuartzCore.h>
 
 @class MiniSightPetEffects;
@@ -21,6 +22,8 @@
     MiniSightActionLibrary *_library;
     MiniSightActionClip *_clip;
     NSString *_actionManifestPath, *_lyricsLine, *_role, *_wantedRole, *_lastClip, *_lastDailyClip;
+    NSString *_lastIdleClip;
+    NSMutableSet<NSString *> *_idleVariantsSeen, *_dailyVariantsSeen;
     UIView *_bubble;
     UILabel *_label;
     CAShapeLayer *_tail, *_dizzyStars;
@@ -83,6 +86,9 @@
     _ownsSprite = NO; _manifestRetries = 0; _failedClips = [NSSet set];
     _dailyActionOwned = NO;
     _lastDailyClip = nil; // A different manifest owns a fresh daily-action history.
+    _lastIdleClip = nil;
+    _idleVariantsSeen = [NSMutableSet set];
+    _dailyVariantsSeen = [NSMutableSet set];
     [_library purgeFrames]; _library = nil;
     [self restorePoster]; // Retire the previous clip even if the new manifest fails.
     if (path.length) [self loadManifestGeneration:_generation];
@@ -221,6 +227,24 @@
         return ![self->_failedClips containsObject:clip.identifier];
     }];
     pool = [pool filteredArrayUsingPredicate:usable];
+    if (!pool.count) { pool = [_library.roles[@"idle"] filteredArrayUsingPredicate:usable]; actual = @"idle"; }
+    // Ordinary-life histories survive tap/drag/music/sleep and are manifest-scoped.
+    // Filter before category weighting so every usable variant gets a turn.
+    BOOL ordinary = [actual isEqualToString:@"idle"] || [actual isEqualToString:@"idleAlt"];
+    NSMutableSet<NSString *> *seen = [actual isEqualToString:@"idleAlt"] ? _dailyVariantsSeen : _idleVariantsSeen;
+    NSString *previous = [actual isEqualToString:@"idleAlt"] ? _lastDailyClip : _lastIdleClip;
+    if (ordinary && pool.count) {
+        NSUInteger available = pool.count, fresh = 0;
+        for (MiniSightActionClip *item in pool)
+            if (MSPetVariantFresh([seen containsObject:item.identifier],
+                [item.identifier isEqualToString:previous], available)) ++fresh;
+        if (!fresh) [seen removeAllObjects];
+        pool = [pool filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MiniSightActionClip *item, NSDictionary *bindings) {
+            (void)bindings;
+            return MSPetVariantEligible([seen containsObject:item.identifier],
+                [item.identifier isEqualToString:previous], available, fresh);
+        }]];
+    }
     NSArray<MiniSightActionClip *> *allUsablePool = pool;
     if ([actual isEqualToString:@"idleAlt"] && pool.count > 1) {
         NSMutableDictionary<NSString *, NSMutableArray<MiniSightActionClip *> *> *groups = [NSMutableDictionary dictionary];
@@ -247,6 +271,7 @@
     if (!pool.count) { _clip = nil; _role = @"poster"; [self restorePoster]; return; }
     // Base idle and interaction clips must not erase the last daily choice.
     NSString *avoidClip = [actual isEqualToString:@"idleAlt"] ? _lastDailyClip : _lastClip;
+    if ([actual isEqualToString:@"idle"] && _lastIdleClip) avoidClip = _lastIdleClip;
     NSMutableArray<MiniSightActionClip *> *choices = [pool mutableCopy];
     if (choices.count > 1 && avoidClip) {
         NSIndexSet *indexes = [choices indexesOfObjectsPassingTest:^BOOL(MiniSightActionClip *item, NSUInteger idx, BOOL *stop) {
@@ -266,12 +291,14 @@
     MiniSightActionClip *next = choices[arc4random_uniform((uint32_t)choices.count)];
     _role = actual; _clip = next; _lastClip = next.identifier;
     if ([actual isEqualToString:@"idleAlt"]) _lastDailyClip = next.identifier;
+    if ([actual isEqualToString:@"idleAlt"]) [_dailyVariantsSeen addObject:next.identifier];
+    else if ([actual isEqualToString:@"idle"]) { _lastIdleClip = next.identifier; [_idleVariantsSeen addObject:next.identifier]; }
     _selectionBegan = CACurrentMediaTime();
     _clipStart = 0; _displayedFrame = NSNotFound; _frameRetryAt = 0; _frameFailures = 0;
     ++_frameRequest; _framePending = NO;
     if ([actual isEqualToString:@"idleAlt"]) {
         NSUInteger ordinal = [_library.roles[actual] indexOfObjectIdenticalTo:next];
-        MSDiagEvent(@"pet", @"daily_action", @"ok", @{@"source": @"app", @"reason": @"daily_selected", @"action_id": @(100 + ordinal), @"frame_count": @(next.frameCount)});
+        MSDiagEvent(@"pet", @"daily_action", @"ok", @{@"source": ([NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"] ? @"plugin" : @"app"), @"reason": @"daily_selected", @"action_id": @(100 + ordinal), @"frame_count": @(next.frameCount)});
     }
     [self requestFrame:0];
 }
@@ -290,7 +317,7 @@
             self->_frameFailures++;
             if (self->_frameFailures == 1 && [self->_role isEqualToString:@"idleAlt"]) {
                 NSUInteger ordinal = [self->_library.roles[@"idleAlt"] indexOfObjectIdenticalTo:clip];
-                MSDiagEvent(@"pet", @"daily_action", @"failed", @{@"source": @"app", @"reason": @"action_decode_failed", @"action_id": @(100 + ordinal), @"frame_index": @(index)});
+                MSDiagEvent(@"pet", @"daily_action", @"failed", @{@"source": ([NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"] ? @"plugin" : @"app"), @"reason": @"action_decode_failed", @"action_id": @(100 + ordinal), @"frame_index": @(index)});
             }
             self->_frameRetryAt = CACurrentMediaTime() + fmin(30., .5 * (double)self->_frameFailures);
             if (self->_frameFailures >= 3) {
@@ -690,22 +717,40 @@
     }
     CGFloat x = pet.center.x + _visualOffset.x - _bubbleSize.width * .5;
     x = MAX(root.safeAreaInsets.left + 8., MIN(x, root.bounds.size.width - root.safeAreaInsets.right - 8. - _bubbleSize.width));
-    CGFloat y = pet.center.y + _visualOffset.y - pet.bounds.size.height * .5 - 10. - _bubbleSize.height;
-    y = MAX(root.safeAreaInsets.top + 4., y);
-    if (y + _bubbleSize.height > pet.center.y - pet.bounds.size.height * .5 - 5.) {
-        [self recordLyricsVisible:NO reason:@"lyrics_no_space"];
-        _bubble.hidden = YES; return; // No room: never move the pet or cover its face just for lyrics.
+    CGFloat petTop = pet.center.y + _visualOffset.y - pet.bounds.size.height * .5;
+    CGFloat petBottom = pet.center.y + _visualOffset.y + pet.bounds.size.height * .5;
+    CGFloat yAbove = MAX(root.safeAreaInsets.top + 4., petTop - 10. - _bubbleSize.height);
+    BOOL placeBelow = NO;
+    CGFloat y = yAbove;
+    if (yAbove + _bubbleSize.height > petTop - 5.) {
+        CGFloat yBelow = petBottom + 10.;
+        CGFloat maxY = root.bounds.size.height - root.safeAreaInsets.bottom - 4.;
+        if (yBelow + _bubbleSize.height <= maxY) {
+            placeBelow = YES;
+            y = yBelow;
+        } else {
+            [self recordLyricsVisible:NO reason:@"lyrics_no_space"];
+            _bubble.hidden = YES; return; // No room above or below: never move the pet or cover its face.
+        }
     }
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     _bubble.frame = (CGRect){CGPointMake(x, y), _bubbleSize};
     _label.frame = CGRectInset(_bubble.bounds, 10., 7.);
     CGFloat tailX = MAX(12., MIN(_bubbleSize.width - 12., pet.center.x + _visualOffset.x - x));
-    if (!CGSizeEqualToSize(_lastTailSize, _bubbleSize) || fabs(tailX - _lastTailX) > .5 || !_tail.path) {
+    CGFloat tailKey = placeBelow ? -(tailX + 10000.) : tailX;
+    if (!CGSizeEqualToSize(_lastTailSize, _bubbleSize) || fabs(tailKey - _lastTailX) > .5 || !_tail.path) {
         UIBezierPath *path = [UIBezierPath bezierPath];
-        [path moveToPoint:CGPointMake(tailX - 4., _bubbleSize.height - 1.)];
-        [path addLineToPoint:CGPointMake(tailX, _bubbleSize.height + 5.)];
-        [path addLineToPoint:CGPointMake(tailX + 4., _bubbleSize.height - 1.)]; [path closePath];
-        _tail.path = path.CGPath; _lastTailSize = _bubbleSize; _lastTailX = tailX;
+        if (placeBelow) {
+            [path moveToPoint:CGPointMake(tailX - 4., 1.)];
+            [path addLineToPoint:CGPointMake(tailX, -5.)];
+            [path addLineToPoint:CGPointMake(tailX + 4., 1.)];
+        } else {
+            [path moveToPoint:CGPointMake(tailX - 4., _bubbleSize.height - 1.)];
+            [path addLineToPoint:CGPointMake(tailX, _bubbleSize.height + 5.)];
+            [path addLineToPoint:CGPointMake(tailX + 4., _bubbleSize.height - 1.)];
+        }
+        [path closePath];
+        _tail.path = path.CGPath; _lastTailSize = _bubbleSize; _lastTailX = tailKey;
     }
     _tail.fillColor = [UIColor.secondarySystemBackgroundColor resolvedColorWithTraitCollection:pet.traitCollection].CGColor;
     _bubble.hidden = NO;

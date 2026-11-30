@@ -43,5 +43,5 @@ class Tests(unittest.TestCase):
   self.assertEqual(len(requests),1)
  def test_build_validation_guard_still_precedes_any_publish_network(self):
   s=Path(p.__file__).read_text();main=s.split('def main():',1)[1]
-  self.assertLess(main.index('BUILD_VALIDATION_ONLY'),main.index('host = GitHub()'))
+  self.assertLess(main.index('policy.authorize(a.action)'),main.index('host = GitHub()'))
 if __name__=='__main__':unittest.main(verbosity=2)

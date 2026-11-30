@@ -28,5 +28,5 @@ class Tests(unittest.TestCase):
   for token in ['contents: read','app_release_validation.py',"env.APP_PUBLISH_ALLOWED == '1'",'app_release.py prepare','app_release.py resume','app_release.py publish','steps.source_gate.outcome','codesign --verify --deep --strict','scripts/ci_verify_lyrics_ipa.py']:
    self.assertIn(token,s)
   src=(R/'scripts/app_release.py').read_text();main=src.split('def main():',1)[1]
-  self.assertLess(main.index('BUILD_VALIDATION_ONLY'),main.index('host = GitHub()'))
+  self.assertLess(main.index('policy.authorize(a.action)'),main.index('host = GitHub()'))
 if __name__=='__main__':unittest.main(verbosity=2)

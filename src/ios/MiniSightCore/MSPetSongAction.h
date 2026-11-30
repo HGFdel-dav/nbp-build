@@ -68,6 +68,7 @@ static inline NSInteger MSPSInstalledTarget(NSString *name, NSString * __autorel
 @property(nonatomic,readonly) BOOL awaitingReceipt;
 @property(nonatomic) UIBackgroundTaskIdentifier backgroundReceiptTask;
 @property(nonatomic) BOOL finalized;
+@property(nonatomic) NSInteger lastResultCode;
 @property(nonatomic,copy) NSString *relayNonce;
 - (void)start:(NSDictionary *)intent;
 - (void)choose:(NSUInteger)index;
@@ -103,7 +104,7 @@ static inline NSInteger MSPSInstalledTarget(NSString *name, NSString * __autorel
  self.candidates=nil;self.selected=nil;self.appName=nil;self.reading=NO;
 }
 - (void)finish:(NSString *)notice code:(NSInteger)code {
- if(self.finalized)return;self.finalized=YES;
+ if(self.finalized)return;self.finalized=YES;self.lastResultCode=code;
  MSPSDiag(@"finish",_machine.state==MSPSObserved||_machine.state==MSPSVerified?@"ok":@"failed",code,_machine.generation,0);
  [self cleanup];if(self.update)self.update(notice,NO,YES);
 }

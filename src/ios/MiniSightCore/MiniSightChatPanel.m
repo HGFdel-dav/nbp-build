@@ -225,6 +225,7 @@ static CGRect MSChatScreenRect(UIWindowScene *scene) {
 @implementation MiniSightChatEditorWindow
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (!self.hidden && self.rootViewController.presentedViewController) return [super pointInside:point withEvent:event];
     UITextField *field = self.editorField;
     if (self.hidden || !field || field.hidden || field.alpha < 0.01) return NO;
     CGRect frame = [field convertRect:field.bounds toView:self];
@@ -255,6 +256,8 @@ static CGRect MSChatScreenRect(UIWindowScene *scene) {
 
 @interface MiniSightChatPanel () <UITextFieldDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, strong, nullable) MiniSightChatWindow *window;
+@property (nonatomic, strong, nullable) UIAlertController *launchApproval;
+@property (nonatomic, copy, nullable) NSString *displayedToolRequest;
 @property (nonatomic, strong, nullable) UIView *cardView;
 @property (nonatomic, strong, nullable) UIVisualEffectView *cardBlurView;
 @property (nonatomic, strong, nullable) UIView *cardTintView;
@@ -275,6 +278,7 @@ static CGRect MSChatScreenRect(UIWindowScene *scene) {
 @property (nonatomic, assign) CFTimeInterval lastAnchorTime;
 @property (nonatomic, strong, nullable) MSPetSongAction *songAction;
 @property (nonatomic, copy, nullable) NSString *pendingSongNotice;
+@property (nonatomic, weak, nullable) MSPetSongAction *detachedSongReceipt;
 @property (nonatomic, assign) NSUInteger voiceGeneration;
 @property (nonatomic, assign) BOOL voicePending;
 @property (nonatomic, assign) BOOL voiceListening;
@@ -911,6 +915,7 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
     [self hideWithoutKeyPreservingReceipt:preserve];
 }
 - (void)hideWithoutKeyPreservingReceipt:(BOOL)preserve {
+    self.detachedSongReceipt = preserve ? self.songAction : nil;
     if (!preserve) { [self.songAction cancel:NO]; self.songAction = nil; }
     NSCAssert([NSThread isMainThread], @"chat panel is main-thread only");
     if (!self.built) return;
@@ -1583,6 +1588,8 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
     return NO;
 }
 
+#include "MSPetNaturalMusic.h"
+
 - (void)sendTapped {
     NSCAssert([NSThread isMainThread], @"chat panel is main-thread only");
     MSDiag(@"chat send-entry visible=%d sending=%d hasClient=%d", self.visible, self.sending, self.ai != nil);
@@ -1598,7 +1605,8 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
         MSDiagEvent(@"chat", @"skip", @"skipped", @{ @"reason": self.sending ? @"busy" : @"not_visible" });
         return;
     }
-    NSInteger songSelection = MSPetSongSelection(submitted);
+    BOOL naturalTools = self.ai != nil;
+    NSInteger songSelection = naturalTools ? -1 : MSPetSongSelection(submitted);
     if (songSelection >= 0) {
         if (self.voicePending || self.voiceListening) return;
         [self invalidateNameWakeResponse]; [self deactivateEditor];
@@ -1608,8 +1616,8 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
         else [self appendNotice:@"没有有效的点歌候选；请重新发送完整点歌要求。"];
         return;
     }
-    if (submitted.length && self.songAction.active) [self.songAction cancel:NO];
-    NSDictionary *song = MSPetSongIntent(submitted);
+    if (!naturalTools && submitted.length && self.songAction.active) [self.songAction cancel:NO];
+    NSDictionary *song = naturalTools ? nil : MSPetSongIntent(submitted);
     if (song) {
         if (self.voicePending || self.voiceListening) return;
         [self invalidateNameWakeResponse];
@@ -1641,27 +1649,23 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
         [self.songAction start:song];
         return;
     }
-    if (MSPetSongCommandLike(submitted)) {
+    if (!naturalTools && MSPetSongCommandLike(submitted)) {
         if (self.voicePending || self.voiceListening) return;
         self.inputField.text = @""; self.editorField.text = @""; [self inputChanged];
         MSPSDiag(@"parse", @"skipped", 7209, self.requestGeneration, 0);
         [self appendNotice:@"点歌格式不完整；请发送“打开网易云音乐并播放《歌名》”。未打开、未播放。"];
         return; // Malformed explicit action must not reach a success-inventing LLM.
     }
-    NSString *name = MSLaunchName(submitted);
-    if (name != nil) {
+    NSString *launchName = naturalTools ? nil : MSLaunchName(submitted);
+    if (launchName.length) {
         if (self.voicePending || self.voiceListening) return;
-        [self invalidateNameWakeResponse];
-        [self deactivateEditor];
-        // Consume before calling out; repeated taps cannot resubmit this draft.
-        self.inputField.text = @"";
-        self.editorField.text = @"";
-        [self inputChanged];
+        self.inputField.text = @""; self.editorField.text = @""; [self inputChanged];
         [self appendMessage:submitted role:MiniSightChatRoleUser];
-        NSString *result = MSLaunchInstalledName(name);
-        [self appendMessage:result role:MiniSightChatRoleAssistant];
+        NSDictionary *res = [MiniSightAI launchAppNamed:launchName requestID:self.ai.nextRequestID ?: NSUUID.UUID.UUIDString];
+        [self appendNotice:res[@"message"] ?: @"已向系统请求打开应用。"];
         return;
     }
+    // With AI active, app launch and multi-step phone tasks go through provider tool selection.
     if (!self.ai) self.ai = [[MiniSightAI alloc] initWithContainer:self.containerPath];
     if (!self.ai) {
         [self appendError:@"AI 客户端暂不可用，请重新打开聊天"];
@@ -1706,7 +1710,44 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
     }
     self.ai.containerPath = self.containerPath;
     __weak typeof(self) weakSelf = self;
-    [self.ai sendUserText:text completion:^(MiniSightAIReply *reply) {
+    self.displayedToolRequest = nil;
+    self.ai.toolsEnabled = YES;
+    self.ai.toolOperation = ^(NSString *name, NSDictionary *args, void (^reply)(NSDictionary *)) {
+        MiniSightChatPanel *panel = weakSelf;
+        if (!panel || generation != panel.requestGeneration || !panel.visible || !panel.sending || panel.window.hidden) {
+            reply(@{@"status":@"cancelled",@"notice":@"本次请求已结束，没有执行音乐操作。"}); return;
+        }
+        [panel naturalMusicOperation:name arguments:args reply:reply];
+    };
+    self.ai.toolApproval = ^(NSString *name, void (^answer)(BOOL)) {
+        MiniSightChatPanel *panel = weakSelf;
+        if (!panel || generation != panel.requestGeneration || !panel.visible || !panel.sending ||
+            panel.window.hidden || panel.window.rootViewController.presentedViewController) { answer(NO); return; }
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"允许打开应用？"
+            message:[NSString stringWithFormat:@"桌宠请求打开「%@」。仅启动应用，不播放音乐或更改设置。", name]
+            preferredStyle:UIAlertControllerStyleAlert];
+        panel.launchApproval = alert;
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
+            MiniSightChatPanel *owner = weakSelf;
+            owner.launchApproval = nil;
+            answer(NO);
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"打开" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            MiniSightChatPanel *owner = weakSelf;
+            owner.launchApproval = nil;
+            answer(owner && generation == owner.requestGeneration && owner.visible && owner.sending && !owner.window.hidden);
+        }]];
+        [panel.window.rootViewController presentViewController:alert animated:YES completion:nil];
+    };
+    self.ai.toolReceiptHandler = ^(NSString *receipt, NSString *receiptID) {
+        MiniSightChatPanel *panel = weakSelf;
+        if (!panel || generation != panel.requestGeneration || !panel.visible || !panel.sending) return;
+        panel.displayedToolRequest = receiptID;
+        [panel appendMessage:receipt role:MiniSightChatRoleAssistant];
+        if (panel.replyHandler) panel.replyHandler(receipt);
+        MSDiagEvent(@"chat", @"display", @"ok", @{@"request":receiptID, @"code":@8106});
+    };
+    void (^completed)(MiniSightAIReply *)=^(MiniSightAIReply *reply) {
         MiniSightChatPanel *strongSelf = weakSelf;
         MSDiag(@"chat receive request=%@ ui_generation=%lu hasPanel=%d current=%d",
                reply.requestID, (unsigned long)generation, strongSelf != nil,
@@ -1715,7 +1756,68 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
             MSDiagEvent(@"chat", @"receive", @"skipped", @{ @"request": reply.requestID, @"reason": @"stale_generation" });
             return;
         }
-        [strongSelf handleReply:reply];
+        if (reply.isSuccess) {
+            // Treat provider text as inert, not pet settings, TTS or a wake command.
+            [strongSelf endSendingUI]; [strongSelf appendMessage:reply.text role:MiniSightChatRoleAssistant];
+        } else [strongSelf handleReply:reply];
+    };
+    dispatch_block_t pairForTurn=^{
+    MiniSightChatPanel *self=weakSelf;
+    if (!self || generation!=self.requestGeneration) return;
+    BOOL (^visible)(void)=^BOOL{
+        MiniSightChatPanel *p=weakSelf;
+        return p && p.visible && p.sending && !p.window.hidden && generation==p.requestGeneration;
+    };
+    if (!visible() || !self.editorWindow.rootViewController || self.editorWindow.rootViewController.presentedViewController) { [self cancelSend]; return; }
+    UIAlertController *pair=[UIAlertController alertControllerWithTitle:@"允许本轮手机操作"
+        message:@"本轮将连接本机回环 WDA（127.0.0.1），允许 AI 观察当前屏幕并自主执行打开、点击、滑动和普通输入。密码框内容不会读取；发送、付款、删除等高风险动作仍会弹窗向你确认。" preferredStyle:UIAlertControllerStyleAlert];
+    [pair addTextFieldWithConfigurationHandler:^(UITextField *f){ f.placeholder=@"本机 WDA 端口（默认 8100）"; f.text=@"8100"; f.keyboardType=UIKeyboardTypeNumberPad; }];
+    [pair addTextFieldWithConfigurationHandler:^(UITextField *f){ f.placeholder=@"会话 UUID（留空自动复用现有会话）"; f.autocapitalizationType=UITextAutocapitalizationTypeNone; f.autocorrectionType=UITextAutocorrectionTypeNo; }];
+    self.launchApproval=pair;
+    __weak UIAlertController *weakPair=pair;
+    [pair addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a){
+        (void)a;
+        MiniSightChatPanel *p=weakSelf;
+        p.editorWindow.hidden=YES; p.launchApproval=nil;
+        if (visible()) [p cancelSend];
+    }]];
+    [pair addAction:[UIAlertAction actionWithTitle:@"开始本轮任务" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        (void)a;
+        MiniSightChatPanel *p=weakSelf; if (!visible()) return;
+        NSArray<UITextField *> *fields=weakPair.textFields;
+        NSString *portText = fields.firstObject.text.length ? fields.firstObject.text : @"8100";
+        BOOL valid=[p.ai pairLocalPort:portText sessionID:fields.lastObject.text];
+        fields.lastObject.text=@""; p.editorWindow.hidden=YES; p.launchApproval=nil;
+        if (!valid) { [p endSendingUI]; [p appendNotice:@"端口或会话 UUID 无效；未连接、未执行任务。"]; return; }
+        p.ai.phoneVisible=visible;
+        p.ai.phoneConsent=^(NSString *prompt, void (^answer)(BOOL)){
+            MiniSightChatPanel *owner=weakSelf;
+            if (!visible() || owner.editorWindow.rootViewController.presentedViewController) { answer(NO); return; }
+            UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"高风险操作确认" message:prompt preferredStyle:UIAlertControllerStyleAlert];
+            owner.launchApproval=alert;
+            [alert addAction:[UIAlertAction actionWithTitle:@"拒绝" style:UIAlertActionStyleCancel handler:^(UIAlertAction *b){
+                (void)b;
+                owner.editorWindow.hidden=YES; owner.launchApproval=nil;
+                answer(NO);
+            }]];
+            [alert addAction:[UIAlertAction actionWithTitle:@"确认执行" style:UIAlertActionStyleDefault handler:^(UIAlertAction *b){
+                (void)b;
+                owner.editorWindow.hidden=YES; owner.launchApproval=nil;
+                answer(visible());
+            }]];
+            [owner.editorWindow makeKeyAndVisible];
+            [owner.editorWindow.rootViewController presentViewController:alert animated:NO completion:nil];
+        };
+        [p.ai sendUserText:text completion:completed];
+    }]];
+    [self.editorWindow makeKeyAndVisible];
+    [self.editorWindow.rootViewController presentViewController:pair animated:NO completion:nil];
+    };
+    [self.ai sendUserText:text completion:^(MiniSightAIReply *reply){
+        MiniSightChatPanel *owner=weakSelf;
+        if (!owner || generation!=owner.requestGeneration) return;
+        if (reply.issue==MiniSightAIIssuePairRequested) pairForTurn();
+        else [owner handleReply:reply];
     }];
 }
 
@@ -1739,6 +1841,11 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
 }
 
 - (void)endSendingUI {
+    self.ai.toolApproval = nil;
+    self.ai.toolReceiptHandler = nil;
+    if (self.launchApproval && !self.editorActive) self.editorWindow.hidden=YES;
+    [self.launchApproval dismissViewControllerAnimated:NO completion:nil];
+    self.launchApproval = nil;
     self.sending = NO;
     self.cancelButton.hidden = YES;
     if (self.pendingBubble) {
@@ -1819,6 +1926,10 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
     }
     MSDiagEvent(@"chat", @"reply", reply.isSuccess ? @"ok" : @"failed", @{ @"request": reply.requestID ?: @"none", @"issue": @(reply.issue), @"chars": @(reply.text.length) });
     [self endSendingUI];
+    if ([self.displayedToolRequest isEqualToString:reply.requestID]) {
+        self.displayedToolRequest = nil;
+        return; // Authoritative receipt already appended before App deactivation.
+    }
     if (reply.isSuccess) {
         NSString *visible = [self applyAdjustmentsFrom:reply.text];
         [self appendMessage:visible role:MiniSightChatRoleAssistant];

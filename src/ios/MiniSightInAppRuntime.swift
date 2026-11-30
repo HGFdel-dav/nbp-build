@@ -542,6 +542,36 @@ private final class MiniSightMusicBridge: ObservableObject {
     private var lastReadAt: TimeInterval = 0
     private var lastEvidence: String?
     private var lastMusicDiagnostics: String?
+    private static weak var activeBridge: MiniSightMusicBridge?
+    private final class DarwinToken {
+        let pointer = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+        let name: CFString
+        init(name: CFString) {
+            self.name = name
+            CFNotificationCenterAddObserver(
+                CFNotificationCenterGetDarwinNotifyCenter(), pointer,
+                { _, _, _, _, _ in
+                    Task { @MainActor in MiniSightMusicBridge.activeBridge?.refresh() }
+                }, name, nil, .coalesce)
+        }
+        deinit {
+            CFNotificationCenterRemoveObserver(
+                CFNotificationCenterGetDarwinNotifyCenter(), pointer, CFNotificationName(name), nil)
+            pointer.deallocate()
+        }
+    }
+    private var darwinToken: DarwinToken?
+    private func setDarwinObserver(_ on: Bool) {
+        if on {
+            Self.activeBridge = self
+            if darwinToken == nil {
+                darwinToken = DarwinToken(name: "com.openminis.minisight.music" as CFString)
+            }
+        } else {
+            if Self.activeBridge === self { Self.activeBridge = nil }
+            darwinToken = nil
+        }
+    }
     private func evidence(_ reason: String, valid: Bool, present: Bool) {
         let key = "\(reason):\(valid):\(present):\(generation)"
         guard lastEvidence != key else { return }
@@ -556,7 +586,8 @@ private final class MiniSightMusicBridge: ObservableObject {
         visible = wanted; generation &+= 1
         if wanted { visibleSince = Date().timeIntervalSince1970 }
         timer?.invalidate(); timer = nil
-        if !wanted { line = nil; playing = false; anchor = nil; rhythmToken = 0; progressEvidence = nil; evidence("gate_closed", valid: false, present: false); return }
+        if !wanted { line = nil; playing = false; anchor = nil; rhythmToken = 0; progressEvidence = nil; setDarwinObserver(false); evidence("gate_closed", valid: false, present: false); return }
+        setDarwinObserver(true)
         // The visible-only 250ms read is also the lost-notification fallback.
         // Common modes keep expiration/OFF reads running during UI tracking.
         let polling = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -600,7 +631,7 @@ private final class MiniSightMusicBridge: ObservableObject {
                     self.rhythmToken = UInt(musicGeneration)
                 } else { self.rhythmToken = 0 }
                 let defaults = UserDefaults.standard
-                let nextLine = snapshot.time >= self.visibleSince && snapshot.playing && snapshot.lyricsEnabled && defaults.bool(forKey: "minisight.music.lyrics") ? snapshot.line : nil
+                let nextLine = snapshot.playing && snapshot.lyricsEnabled && defaults.bool(forKey: "minisight.music.lyrics") ? snapshot.line : nil
                 let nextPlaying = snapshot.playing && snapshot.motionEnabled && defaults.bool(forKey: "minisight.music.motion")
                 let progress = nextPlaying ? MiniSightProgressEvidence.decode(value, now: now) : nil
                 if self.progressEvidence != progress { self.progressEvidence = progress }

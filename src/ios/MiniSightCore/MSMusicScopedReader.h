@@ -1,6 +1,7 @@
 #ifndef MSMusicScopedReader_h
 #define MSMusicScopedReader_h
 #include <stdint.h>
+#include "MSMusicFailurePolicy.h"
 enum { MSMusicScopedMaxClients = 8 };
 // Shared executable host policy: 0 stale, 1 drain-only, 2 expired, 3 deliver.
 static inline int MSMusicScopedGate(int physical, int logical, uint64_t gen, uint64_t ticket,
@@ -39,6 +40,8 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
 - (instancetype)initWithFunctions:(MSMusicScopedFunctions)functions;
 @property(nonatomic, readonly) BOOL busy;
 @property(nonatomic, readonly) NSString *health;
+// Numeric/fixed-enum evidence only; retained across finish until next start.
+@property(nonatomic, readonly) NSDictionary *diagnostics;
 // Optional current cancellation/lease predicate; copied, main-thread only.
 // NO ends this logical read as cancelled; never frees a pending physical slot.
 // Set before each start; cleared on every logical terminal completion.
@@ -62,6 +65,10 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
     id _origin;
     uint32_t _state;
     NSTimeInterval _deadline;
+    NSUInteger _seenClients, _filteredClients, _admittedClients;
+    NSUInteger _states[6]; // unknown, playing, paused, stopped, interrupted, seeking
+    NSInteger _errorDomain, _errorCode; // 0 none, 1 POSIX, 2 Cocoa, 3 other
+    NSString *_terminalReason;
 }
 @end
 @implementation MSMusicScopedReader
@@ -83,8 +90,19 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
     NSAssert([NSThread isMainThread], @"main only");
     return _logical ? @"in_flight" : (_physical ? @"awaiting_late_callback" : @"idle");
 }
+- (NSDictionary *)diagnostics {
+    NSAssert([NSThread isMainThread], @"main only");
+    return @{@"reader_health":self.health, @"read_stage":@(_stage), @"count":@(_seenClients),
+        @"samples":@(_admittedClients), @"value":@(_filteredClients),
+        @"state":@(_state), @"state_unknown":@(_states[0]),
+        @"state_playing":@(_states[1]), @"state_paused":@(_states[2]),
+        @"state_stopped":@(_states[3]), @"state_interrupted":@(_states[4]),
+        @"state_seeking":@(_states[5]), @"error_domain":@(_errorDomain),
+        @"code":@(_errorCode), @"reason_detail":_terminalReason ?: @"in_flight"};
+}
 - (void)finish:(NSString *)reason last:(NSDictionary *)last {
     if (!_logical) return;
+    _terminalReason = [reason copy];
     MSMusicScopedCompletion done = _done;
     NSDictionary *first = _first; NSDictionary *selected = _selected;
     _done = nil; _eligibilityHandler = nil; _logical = NO; _clients = nil; _candidates = nil;
@@ -129,6 +147,9 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
     if (self.busy) { if (completion) completion(nil,nil,0,nil,0,@"busy"); return; }
     _logical = YES; _done = [completion copy]; ++_gen; _stage = 0; _state = 0;
     _index = 0; _playing = 0;
+    _seenClients = _filteredClients = _admittedClients = 0;
+    for (unsigned i = 0; i < 6; ++i) _states[i] = 0;
+    _errorDomain = _errorCode = 0; _terminalReason = nil;
     _deadline = NSProcessInfo.processInfo.systemUptime + 3.0;
     if (![self ready]) return;
     if (!_f.clients || !_f.origin || !_f.bundle || !_f.pid || !_f.pathCreate ||
@@ -146,7 +167,19 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
         NSArray *snapshot = [heldArray isKindOfClass:[NSArray class]] ? [heldArray copy] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (![self accept:g ticket:t stage:0]) return;
-            if (heldError || !snapshot) { [self finish:@"clients_error" last:nil]; return; }
+            if (heldError) {
+                NSError *error = heldError;
+                self->_errorDomain = [error.domain isEqualToString:NSPOSIXErrorDomain] ? 1 :
+                    ([error.domain isEqualToString:NSCocoaErrorDomain] ? 2 : 3);
+                self->_errorCode = MAX(-1000000, MIN(1000000, error.code));
+                // Only explicit standard-domain denial is named permission.
+                // Unknown MR errors remain callback errors, never guessed permissions.
+                BOOL denied = (self->_errorDomain == 1 && (error.code == 1 || error.code == 13)) ||
+                    (self->_errorDomain == 2 && error.code == NSFileReadNoPermissionError);
+                [self finish:denied ? @"permission_denied" : @"clients_error" last:nil]; return;
+            }
+            if (!snapshot) { [self finish:@"clients_error" last:nil]; return; }
+            self->_seenClients = MIN((NSUInteger)1000000, snapshot.count);
             self->_clients = snapshot; [self prepare];
         });
     });
@@ -163,7 +196,10 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
         NSString *bundle = [b isKindOfClass:[NSString class]] ? [b copy] : nil;
         if (![self ready]) return;
         int pid = _f.pid((__bridge CFTypeRef)client);
-        if (!bundle.length || pid <= 0 || !_f.admitBundle(bundle)) continue;
+        if (!bundle.length || pid <= 0 || !_f.admitBundle(bundle)) {
+            _filteredClients = MIN((NSUInteger)1000000, _filteredClients + 1); continue;
+        }
+        ++_admittedClients;
         if (_candidates.count == MSMusicScopedMaxClients) { [self finish:@"too_many_clients" last:nil]; return; }
         if (![self ready]) return;
         CFTypeRef p = _f.pathCreate((__bridge CFTypeRef)_origin, (__bridge CFTypeRef)client, NULL);
@@ -175,7 +211,10 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
 }
 - (void)scan {
     if (_index == _candidates.count) {
-        if (_playing != 1) { [self finish:@"no_playing" last:nil]; return; }
+        if (_playing != 1) {
+            [self finish:[NSString stringWithUTF8String:MSMusicScopedEmptyReason(
+                (unsigned)_seenClients, (unsigned)_candidates.count)] last:nil]; return;
+        }
         _current = _selected; [self requestState:2]; return;
     }
     _current = _candidates[_index++]; [self requestState:1];
@@ -198,6 +237,8 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
                 if (self->_gen == g) [self finish:@"identity_changed" last:nil];
                 return;
             }
+            self->_state = state;
+            ++self->_states[state <= 5 ? state : 0];
             if (stage == 1) {
                 int count = MSMusicScopedCount((unsigned)self->_playing, state);
                 if (count < 0) { [self finish:count == -2 ? @"multiple_playing" : @"state_error" last:nil]; return; }
@@ -205,8 +246,9 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
                 self->_playing = (NSUInteger)count;
                 [self scan]; return;
             }
-            self->_state = state;
-            if (state != 1) { [self finish:@"not_playing" last:nil]; return; }
+            if (state != 1) {
+                [self finish:[NSString stringWithUTF8String:MSMusicScopedStateReason(state)] last:nil]; return;
+            }
             [self requestInfo:stage == 2 ? 3 : 5];
         });
     });

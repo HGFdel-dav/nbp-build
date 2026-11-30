@@ -24,7 +24,8 @@ typedef NS_ENUM(NSInteger, MiniSightAIIssue) {
     MiniSightAIIssueNetwork = MSChatIssueNetwork,
     MiniSightAIIssueHTTP = MSChatIssueHTTP,
     MiniSightAIIssueEmpty = MSChatIssueEmpty,
-    MiniSightAIIssueCancelled = MSChatIssueCancelled
+    MiniSightAIIssueCancelled = MSChatIssueCancelled,
+    MiniSightAIIssuePairRequested = 1000 // local control signal, never derived from reply text
 };
 
 /// One finished exchange result. `displayText` is always a Chinese sentence
@@ -49,6 +50,28 @@ typedef NS_ENUM(NSInteger, MiniSightAIIssue) {
 /// `container` is the Minis App container, i.e. the parent of Documents/.
 - (instancetype)initWithContainer:(nullable NSString *)container
     NS_SWIFT_NAME(init(container:)) NS_DESIGNATED_INITIALIZER;
+
+/// Narrow native receipt shared by the pet and the App's canonical Agent tool.
+/// `accepted` only means the OS accepted the request, NOT foreground visibility.
++ (NSDictionary<NSString *, id> *)launchAppNamed:(NSString *)name requestID:(NSString *)requestID
+    NS_SWIFT_NAME(launchApp(named:requestID:));
++ (NSDictionary<NSString *, id> *)launchToolSchema NS_SWIFT_NAME(launchToolSchema());
+
+/// Opt-in ONLY for interactive pet chat. Settings/proactive requests remain text-only.
+@property (nonatomic) BOOL toolsEnabled;
+/// One turn only. Literal loopback; empty sessionID reuses an existing WDA session via /status.
+- (BOOL)pairLocalPort:(NSString *)port sessionID:(nullable NSString *)sid;
+@property(nonatomic,copy,nullable) BOOL (^phoneVisible)(void);
+@property(nonatomic,copy,nullable) void (^phoneConsent)(NSString *preview, void (^answer)(BOOL));
+/// Interactive request owner authorizes an app-open tool; destructive operations
+/// must use separate, operation-specific confirmation and are not exposed here.
+@property (nonatomic, copy, nullable) void (^toolApproval)(NSString *name, void (^answer)(BOOL approved));
+/// Typed music operations reuse the existing resolver / URL / playback receipt.
+/// A callback is a receipt, never evidence inferred from the model's own words.
+@property (nonatomic, copy, nullable) void (^toolOperation)(NSString *name, NSDictionary *arguments, void (^receipt)(NSDictionary *result));
+@property (nonatomic, copy, nullable) void (^toolOperationCancel)(void);
+/// Delivers the authoritative receipt immediately, before a launch hides the App.
+@property (nonatomic, copy, nullable) void (^toolReceiptHandler)(NSString *text, NSString *requestID);
 
 @property (nonatomic, copy, nullable) NSString *containerPath;
 /// Explicit persona override. Nil reads ai.json's optional system_prompt;
