@@ -1,0 +1,61 @@
+name: App395 — Manually publish ONE existing verified artifact
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Type PUBLISH_EXISTING_APP395_15346668152; no rebuild'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: openminis-app-beta-latest
+  cancel-in-progress: false
+
+jobs:
+  publish-existing:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Niubiprass/OpenMinis' &&
+      github.repository_id == '1392495730' &&
+      github.ref == 'refs/heads/ios15-160652-four-features' &&
+      inputs.confirmation == 'PUBLISH_EXISTING_APP395_15346668152'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Require preinstalled tools (never rebuild or install dependencies)
+        run: |
+          set -euo pipefail
+          command -v python3
+          command -v gh
+      - name: Offline regression and fail-closed entry tests
+        run: |
+          set -euo pipefail
+          python3 scripts/test_app_release.py
+          python3 scripts/test_app_release_validation.py
+          python3 scripts/test_private_release.py
+          python3 scripts/test_app_release_recovery.py
+      - name: Validate pinned App395 artifact and publish existing bytes only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP395_MANUAL_PUBLICATION: PUBLISH_EXISTING_APP395_15346668152
+        run: python3 scripts/publish_existing_395.py
+      - name: Retain durable transaction outcome (no download ZIPs or tokens)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: app395-existing-publication-evidence-${{ github.run_id }}
+          path: release-evidence-existing395/
+          if-no-files-found: ignore
+          retention-days: 14

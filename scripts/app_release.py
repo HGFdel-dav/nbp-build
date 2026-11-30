@@ -231,8 +231,10 @@ def ensure_asset(host, file, digest):
 def publish(host, ipa, manifest, output, commit=None, *, existing_request=None):
     import app_publication_policy as policy
     # No public unguarded wrapper: the policy itself obtains and verifies bytes.
-    ipa, manifest, commit = policy.authorize(
-        'publish-existing-394' if existing_request is not None else 'publish', existing_request)
+    action = 'publish'
+    if existing_request is not None:
+        action = existing_request.get('action', 'publish-existing-394') if isinstance(existing_request, dict) else 'publish-existing-394'
+    ipa, manifest, commit = policy.authorize(action, existing_request)
     host.require_private()
     import app_release_transaction as tx
     with tx.trap_signals():
