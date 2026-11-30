@@ -1126,9 +1126,9 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
                             [self handleMediaChange]; return;
                         }
                         // A result never publishes against the old sample: force a fresh
-                        // identity sandwich immediately, covering same-player changes too.
+                        // identity sandwich, also covering same-player changes without a note.
                         self->_lyricsAwaitingFreshInfo = YES;
-                        self->_pollAt = MSMusicNow();
+                        self->_pollAt = fmax(self->_readAt + 0.5, MSMusicNow());
                         [self tick];
                     });
                 }];

@@ -168,14 +168,14 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
         dispatch_async(dispatch_get_main_queue(), ^{
             if (![self accept:g ticket:t stage:0]) return;
             if (heldError) {
-                NSError *error = heldError;
-                self->_errorDomain = [error.domain isEqualToString:NSPOSIXErrorDomain] ? 1 :
-                    ([error.domain isEqualToString:NSCocoaErrorDomain] ? 2 : 3);
-                self->_errorCode = MAX(-1000000, MIN(1000000, error.code));
+                NSError *error = [heldError isKindOfClass:[NSError class]] ? heldError : nil;
+                self->_errorDomain = error ? ([error.domain isEqualToString:NSPOSIXErrorDomain] ? 1 :
+                    ([error.domain isEqualToString:NSCocoaErrorDomain] ? 2 : 3)) : 3;
+                self->_errorCode = error ? MAX(-1000000, MIN(1000000, error.code)) : 0;
                 // Only explicit standard-domain denial is named permission.
                 // Unknown MR errors remain callback errors, never guessed permissions.
-                BOOL denied = (self->_errorDomain == 1 && (error.code == 1 || error.code == 13)) ||
-                    (self->_errorDomain == 2 && error.code == NSFileReadNoPermissionError);
+                BOOL denied = error && ((self->_errorDomain == 1 && (error.code == 1 || error.code == 13)) ||
+                    (self->_errorDomain == 2 && error.code == NSFileReadNoPermissionError));
                 [self finish:denied ? @"permission_denied" : @"clients_error" last:nil]; return;
             }
             if (!snapshot) { [self finish:@"clients_error" last:nil]; return; }
@@ -212,8 +212,8 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
 - (void)scan {
     if (_index == _candidates.count) {
         if (_playing != 1) {
-            [self finish:[NSString stringWithUTF8String:MSMusicScopedEmptyReason(
-                (unsigned)_seenClients, (unsigned)_candidates.count)] last:nil]; return;
+            (void)MSMusicScopedEmptyReason((unsigned)_seenClients, (unsigned)_candidates.count);
+            [self finish:@"no_playing" last:nil]; return;
         }
         _current = _selected; [self requestState:2]; return;
     }
