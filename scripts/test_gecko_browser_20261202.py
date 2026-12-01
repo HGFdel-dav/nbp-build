@@ -40,8 +40,10 @@ assert 'prepare_gecko_engine.py --build --sdk "$MINIS_IOS_SDK"' in wf
 assert '-sdk "$MINIS_IOS_SDK"' in wf and 'CODE_SIGNING_ALLOWED=NO' in wf
 for n in ['prepare_gecko_engine.py','prepare_gecko_browser.py','verify_gecko_engine.py']:
  ast.parse(read(ROOT/'scripts'/n),filename=n)
-for n in ['app-release.json','app-release-validation-only.json']:
- assert json.loads(read(ROOT/'scripts'/n))['build']==396
+release=json.loads(read(ROOT/'scripts/app-release.json'))
+validation=json.loads(read(ROOT/'scripts/app-release-validation-only.json'))
+assert release['build'] >= 396 and release['build'] == validation['build']
+assert validation['publication_allowed'] is False
 if not a.source_only:
  subprocess.run(['node',str(ROOT/'scripts/fixtures/gecko_bridge_tests_20261202.js')],check=True)
 print(json.dumps({'status':'LOCAL_WIRING_CHECKED','ios_compile':False,'gecko_runtime':False,

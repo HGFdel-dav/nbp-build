@@ -97,7 +97,7 @@ static void Expect(MSMusicScopedReader *r, NSString *reason) {
     __block BOOL done = NO;
     [r start:^(NSDictionary *a, NSDictionary *b, uint32_t s, NSString *bundle, int pid, NSString *why) {
         NSCAssert([NSThread isMainThread] && !done, @"main completion exactly once");
-        NSCAssert([why isEqual:reason], @"fixed reason mismatch");
+        NSCAssert([why isEqual:reason], @"fixed reason mismatch: expected=%@ actual=%@", reason, why);
         if ([why isEqual:@"ok"]) {
             NSCAssert([a[@"fixture"] isEqual:@"stable"] && [b[@"fixture"] isEqual:@"stable"], @"independent snapshots");
             NSCAssert(s == 1 && pid > 0 && [bundle isEqual:@"fixture.allowed"], @"identity result");
@@ -174,8 +174,12 @@ int main(void) {
         r = Make(1); ((FakeClient *)F.clients[0]).state = 2; Expect(r, @"no_playing");
         r = Make(9); Expect(r, @"too_many_clients"); NSCAssert(F.trace.count == 1, @"no truncated scan");
         r = Make(8); Expect(r, @"ok");
-        r = Make(1); ((FakeClient *)F.clients[0]).pid = 0; Expect(r, @"no_playing");
-        r = Make(1); ((FakeClient *)F.clients[0]).bundle = @"not.admitted"; Expect(r, @"no_playing");
+        r = Make(0); Expect(r, @"no_clients");
+        NSCAssert([r.diagnostics[@"count"] unsignedIntegerValue] == 0 && F.trace.count == 1, @"empty enumeration never reads playback state");
+        r = Make(1); ((FakeClient *)F.clients[0]).pid = 0; Expect(r, @"no_admitted_client");
+        NSCAssert([r.diagnostics[@"filter_pid_nonpositive"] unsignedIntegerValue] == 1 && F.trace.count == 1, @"filtered nonpositive PID is not sampled no-playing evidence");
+        r = Make(1); ((FakeClient *)F.clients[0]).bundle = @"not.admitted"; Expect(r, @"no_admitted_client");
+        NSCAssert([r.diagnostics[@"filter_bundle_unsupported"] unsignedIntegerValue] == 1 && F.trace.count == 1, @"unsupported client is not sampled no-playing evidence");
         r = Make(1); F.mutatePID = YES; Expect(r, @"identity_changed");
         r = Make(1); F.mutateBundle = YES; Expect(r, @"identity_changed");
         r = Make(1); F.returnError = YES; Expect(r, @"clients_error");

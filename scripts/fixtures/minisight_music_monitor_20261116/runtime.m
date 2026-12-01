@@ -352,13 +352,19 @@ static void TestMusicHostLease(void) {
         Check([m.snapshot[@"rhythmGeneration"] unsignedIntegerValue] == token && ![m.snapshot[@"line"] length], "line:nil and one hundred lyric generations never restart motion token");
     }
     [m setValue:@(fixtureTime-6.01) forKey:@"validAt"]; [m publishLine:nil playing:YES force:YES];
-    Check(![m.snapshot[@"progressAvailable"] boolValue] && [m.snapshot[@"rhythmGeneration"] unsignedIntegerValue] == token, "expired position evidence is false without restarting music lease");
+    Check(![m.snapshot[@"progressAvailable"] boolValue] && ![m.snapshot[@"playing"] boolValue] &&
+        [m.snapshot[@"rhythmGeneration"] unsignedIntegerValue] == 0 &&
+        [[m valueForKey:@"rhythmGeneration"] unsignedIntegerValue] == token,
+        "expired metadata closes published playback/position lease without recycling internal generation");
     [m setValue:@(fixtureTime) forKey:@"validAt"]; [m setValue:@YES forKey:@"awaitingFreshInfo"];
     [m publishLine:nil playing:YES force:YES];
     Check(![m.snapshot[@"progressAvailable"] boolValue], "awaiting fresh identity cannot manufacture measured position");
     [m setValue:@NO forKey:@"awaitingFreshInfo"];
     [m setValue:@NO forKey:@"progressAvailable"]; [m publishLine:nil playing:YES force:YES];
-    Check(![m.snapshot[@"progressAvailable"] boolValue] && [m.snapshot[@"rhythmGeneration"] unsignedIntegerValue] == token, "missing position evidence does not close enabled music lease");
+    Check(![m.snapshot[@"progressAvailable"] boolValue] && [m.snapshot[@"playing"] boolValue] &&
+        [m.snapshot[@"rhythmGeneration"] unsignedIntegerValue] == token + 1,
+        "fresh metadata resumes a new music lease even without measured position");
+    token = [m.snapshot[@"rhythmGeneration"] unsignedIntegerValue];
     [m beginPause];
     Check([m.snapshot[@"rhythmGeneration"] unsignedIntegerValue] == 0 && [[m valueForKey:@"rhythmGeneration"] unsignedIntegerValue] == token &&
         ![m.snapshot[@"progressAvailable"] boolValue], "pause closes snapshot token and evidence but retains internal counter");

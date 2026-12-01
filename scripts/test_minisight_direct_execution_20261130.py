@@ -25,6 +25,8 @@ case=r'''
 #include <assert.h>
 #include <stdio.h>
 int main(void){unsigned cases=0;
+ assert(MSExecSupportedTool("launch_app"));assert(MSExecSupportedTool("play_music"));assert(MSExecSupportedTool("choose_music"));
+ assert(!MSExecSupportedTool(NULL));assert(!MSExecSupportedTool(""));assert(!MSExecSupportedTool("send_message"));assert(!MSExecSupportedTool("delete"));
  for(unsigned b=0;b<32;b++){
   int cur=!!(b&1),fresh=!!(b&2),secret=!!(b&4),risk=!!(b&8),allow=!!(b&16);
   MSPhoneActionDecision expected=(!cur||!fresh||secret)?MSPhoneActionStop:((risk&&!allow)?MSPhoneActionConfirm:MSPhoneActionExecute);
