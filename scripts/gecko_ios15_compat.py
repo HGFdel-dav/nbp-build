@@ -76,5 +76,22 @@ def adapt_cpp_library(tree: Path):
         clear.write_text(text)
     else:
         assert LOCATION_HEADER in text
+    # SDK15.5 lacks the same header in quota's diagnostic pointer tracker.
+    # Keep its three constructor call sites and dangling/stack checks intact;
+    # use a distinct internal name so unified C++ units can include both ports.
+    quota = tree/'dom/quota/CheckedUnsafePtr.h'
+    text = quota.read_text()
+    quota_header = LOCATION_HEADER.replace('ShutdownSourceLocation', 'CheckedUnsafePtrSourceLocation').replace(
+        "when current() is used as ClearOnShutdown's default argument.",
+        "when current() is used as a checked-pointer constructor default.")
+    if 'class CheckedUnsafePtrSourceLocation {' not in text:
+        assert text.count('#include <source_location>') == 1
+        assert text.count('std::source_location') == 6, 'pinned quota call sites changed'
+        text = text.replace('std::source_location', 'CheckedUnsafePtrSourceLocation')
+        text = text.replace('#include <source_location>', quota_header, 1)
+        quota.write_text(text)
+    else:
+        assert quota_header in text
     return {name: hashlib.sha256((tree/name).read_bytes()).hexdigest() for name in
-            ['mozglue/misc/PerfStats.h', 'xpcom/base/ClearOnShutdown.h']}
+            ['mozglue/misc/PerfStats.h', 'xpcom/base/ClearOnShutdown.h',
+             'dom/quota/CheckedUnsafePtr.h']}
