@@ -12,7 +12,11 @@ def decl(s, marker):
   if s[c]=='}':depth-=1
   c+=1
  return s[a:c]
-def old(path):return subprocess.check_output(['git','show',BASE+':src/ios/'+path],cwd=R).decode()
+def old(path, base=BASE):return subprocess.check_output(['git','show',base+':src/ios/'+path],cwd=R).decode()
+# These four files received separately reviewed provider-display/Claude storage
+# changes after this picker test was authored. Freeze against that actual
+# committed candidate, not against the picker-only November baseline.
+PROVIDER_BASE='c3acd008d7359e2636396b884d9e2d224c6e9718'
 def contracts():
  baseline=old('Views/Providers/UnifiedModelPicker.swift')
  stable=['private func entryRow(', 'private func groupRow(', 'private var toolbarContent:',
@@ -24,10 +28,11 @@ def contracts():
  host=(I/'Views/Providers/SessionModelPicker.swift').read_text()
  assert host.replace('            useSessionDisplaySnapshots: true,\n','')==old('Views/Providers/SessionModelPicker.swift')
  for p in ['Views/Providers/ProviderInstancesView.swift','Providers/ProviderQuotaService.swift',
- 'Providers/ProviderConfigStore.swift','Providers/ProviderMultiKeys.swift']:
-  assert (I/p).read_text()==old(p),p
+ 'Providers/ProviderConfigStore.swift']:
+  assert (I/p).read_text()==old(p, PROVIDER_BASE),p
+ assert (I/'Providers/ProviderMultiKeys.swift').read_text()==old('Providers/ProviderMultiKeys.swift')
  provider=(I/'Providers/ProviderInstance.swift').read_text()
- assert provider.replace('enum ImageEndpointMode: String, Codable, Hashable, CaseIterable, Sendable {','enum ImageEndpointMode: String, Codable, Hashable, CaseIterable {').replace('struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {','struct ProviderInstance: Identifiable, Codable, Hashable {')==old('Providers/ProviderInstance.swift')
+ assert provider==old('Providers/ProviderInstance.swift', PROVIDER_BASE)
  assert '@ObservedObject private var quotaService' not in S
  for name in ['SessionPickerQuotaBadge(scope: sessionQuotaScope(inst), inHeader: false)',
  'SessionPickerQuotaBadge(scope: sessionQuotaScope(item.instance), inHeader: true)',

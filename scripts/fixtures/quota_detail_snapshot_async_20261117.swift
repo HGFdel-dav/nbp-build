@@ -53,6 +53,8 @@
         FixtureThreshold.shared.set(0.5)
         loader.refresh(for: a, multi: false)
         await until("manual R2 failed") { !loader.refreshing && loader.snapshot.rows.first?.info?.highlighted == false && loader.message != nil }
+        checkAsync(loader.row(for: "main")?.info?.highlighted == false,
+            "manual latest receipt and displayed rows must agree before old R1 is released")
         r1.release()
         await until("R1 worker did not finish") { loader.projectionTask == nil }
         checkAsync(loader.snapshot.rows.first?.info?.highlighted == false, "delayed R1 must never replace R2")
