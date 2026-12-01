@@ -350,7 +350,13 @@ jobs:
           test -n "$MINIS_IOS_SDK"
           echo "MINIS_IOS_SDK=$MINIS_IOS_SDK" >> "$GITHUB_ENV"
           if [ "${{ steps.gecko_engine.outputs.cache-hit }}" != true ]; then
-            python3 scripts/prepare_gecko_engine.py --build --sdk "$MINIS_IOS_SDK" --work "$RUNNER_TEMP/minis-gecko-engine"
+            # Match the pinned Reynard build host dependencies. Keep this PATH
+            # scoped to Gecko; do not replace the interpreter for App regressions.
+            brew install python@3.12 lld cbindgen llvm
+            GECKO_HOST_PATH="$(brew --prefix python@3.12)/libexec/bin:$(brew --prefix lld)/bin:$(brew --prefix llvm)/bin:$PATH"
+            env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET PATH="$GECKO_HOST_PATH" \
+              CC=clang CXX=clang++ LD=ld64.lld \
+              "$(brew --prefix python@3.12)/bin/python3.12" scripts/prepare_gecko_engine.py --build --sdk "$MINIS_IOS_SDK" --work "$RUNNER_TEMP/minis-gecko-engine"
           fi
           python3 scripts/verify_gecko_engine.py
       - name: Build fixed v64 repair source

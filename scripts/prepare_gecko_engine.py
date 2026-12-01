@@ -88,9 +88,25 @@ def main():
   'ac_add_options --enable-optimize','ac_add_options --enable-release','ac_add_options --disable-debug',
   'ac_add_options --disable-tests','ac_add_options --disable-jemalloc','ac_add_options --enable-bootstrap'])+'\n'
  mozconfig=work/'minis.mozconfig';mozconfig.write_text(config)
- env=dict(os.environ,MOZCONFIG=str(mozconfig),SDKROOT=str(a.sdk.resolve()),IPHONEOS_DEPLOYMENT_TARGET='15.5')
+ env=dict(os.environ,MOZCONFIG=str(mozconfig),MOZ_NOSPAM='1')
+ # mach creates Python extension modules and host tools before cross-compiling
+ # the engine. A global iOS SDKROOT makes pip/clang produce iOS .so files that
+ # macOS Python cannot load and also confuses its host SDK discovery. The
+ # target SDK/deployment stay explicit in .mozconfig, never the host environment.
+ for key in ['SDKROOT','IPHONEOS_DEPLOYMENT_TARGET','CFLAGS','CXXFLAGS','LDFLAGS']:
+  env.pop(key,None)
  run(['rustup','target','add','aarch64-apple-ios'],env=env)
- run([sys.executable,'mach','build'],cwd=tree,env=env)
+ try:
+  run([sys.executable,'mach','build'],cwd=tree,env=env)
+ except subprocess.CalledProcessError:
+  # Preserve the compiler/configure evidence even though this private source
+  # workspace is under RUNNER_TEMP and the App product has not been built.
+  evidence=ROOT/'ci-evidence/gecko-engine';evidence.mkdir(parents=True,exist_ok=True)
+  for relative in ['config.log','obj-minis-gecko/config.log','obj-minis-gecko/.mozbuild/last_log.json']:
+   source=tree/relative
+   if source.is_file():shutil.copy2(source,evidence/relative.replace('/','_'))
+  (evidence/'build-inputs.json').write_text(json.dumps(dict(plan,python=sys.version,host_sdk_environment='SDKROOT removed; target only in mozconfig'),indent=2)+'\n')
+  raise
  dist=tree/'obj-minis-gecko/dist';theme=tree/'toolkit/mozapps/extensions/default-theme'
  assert (dist/'bin/XUL').is_file() and (dist/'include').is_dir() and theme.is_dir(),'engine build outputs incomplete'
  engine=DEPS/'Engine';engine.mkdir(exist_ok=True)
