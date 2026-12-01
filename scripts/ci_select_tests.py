@@ -266,9 +266,17 @@ def main():
             f.write(f"CI_TEST_GROUPS={','.join(plan['groups'])}\n")
 
     if args.run and not plan['run_full']:
+        failed = []
         for cmd in plan['commands']:
             print(f'>>> {cmd}', flush=True)
-            subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', cmd], cwd=str(ROOT), check=True)
+            result = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', cmd], cwd=str(ROOT))
+            if result.returncode != 0:
+                failed.append({'command': cmd, 'exit': result.returncode})
+        if failed:
+            # Collect independent failures in one runner, but still fail the
+            # exact same source gate before any product build or publication.
+            print('SMART MACOS GATE FAILED ' + json.dumps(failed), flush=True)
+            return 1
         print(f"SMART MACOS GATE PASS ({len(plan['commands'])} commands)", flush=True)
     return 0
 

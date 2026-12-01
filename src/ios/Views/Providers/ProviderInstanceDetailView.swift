@@ -119,15 +119,28 @@ import SwiftUI
             guard acceptsManual(instance, scope: wantedScope, version: version) else { return }
             await Self.query(for: instance, multi: useMulti)
             guard acceptsManual(instance, scope: wantedScope, version: version) else { return }
-            // The result capture uses the SAME UI generation as every projection,
-            // while a separate scope rejects config changes/cancel/instance swaps.
-            generation &+= 1; pending = nil
-            let request = Request(instance: instance, generation: generation, scope: scope)
-            let value = await Self.buildSnapshot(for: instance)
-            guard acceptsManual(instance, scope: wantedScope, version: version) else { return }
-            if accepts(request) {
-                publish(value)
-                message = Self.resultMessage(value.rows, multi: useMulti)
+            // Our own post-commit display notification may arrive while the
+            // detached projection is reading. Keep the identity fence, but
+            // recapture a bounded latest display instead of losing a successful
+            // manual query's result. This never repeats the network query.
+            var published = false
+            for _ in 0..<3 {
+                generation &+= 1; pending = nil
+                let request = Request(instance: instance, generation: generation, scope: scope)
+                let value = await Self.buildSnapshot(for: instance)
+                guard acceptsManual(instance, scope: wantedScope, version: version) else { return }
+                if accepts(request) {
+                    publish(value)
+                    message = Self.resultMessage(value.rows, multi: useMulti)
+                    published = true
+                    break
+                }
+            }
+            if !published {
+                // A continuing update storm gets one replaceable projection,
+                // not an unbounded recapture loop or a stale manual snapshot.
+                project(for: instance)
+                message = AppLocalized("查询完成，正在更新显示")
             }
             refreshing = false
         }
