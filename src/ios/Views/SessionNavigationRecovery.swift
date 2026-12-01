@@ -231,6 +231,9 @@ struct SessionNavigationIntent {
         guard intent.accepts(ticket, target: boundTarget, now: Date().timeIntervalSince1970) else { return }
         guard UIApplication.shared.applicationState != .background else { return }
         if let nav = navigation, let transition = nav.transitionCoordinator { watch(transition); return }
+        // UIKit may clear transitionCoordinator before our deferred completion
+        // has applied cancellation. The callback owns that interval too.
+        guard watchingTransition == nil else { return }
         if mountedTarget == ticket.target, navigation?.topViewController === destinationController {
             intent.finish(ticket); return
         }
@@ -251,6 +254,10 @@ struct SessionNavigationIntent {
         guard let nav = navigation, let root = rootController,
               nav.viewControllers.contains(where: { $0 === root }) else { return }
         if let transition = nav.transitionCoordinator { watch(transition); return }
+        // A queued completion is still part of the watched transition even if
+        // UIKit has already set its coordinator property to nil. Never pop or
+        // push before the cancellation/owner/serial receipt is consumed.
+        guard watchingTransition == nil else { return }
         guard !presentationBlocksOpening else { return }
         if intent.pending == nil {
             if requestedRoot {

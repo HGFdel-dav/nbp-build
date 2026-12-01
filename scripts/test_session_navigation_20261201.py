@@ -28,6 +28,7 @@ def check(s=source,c=content):
  'actual root readiness':'return rootAppearanceReady && navigation.topViewController === root && navigation.transitionCoordinator == nil' in driver,
  'observe root real appearance':'if appeared, nav.topViewController === controller' in driver and 'rootAppearanceReady = true' in driver,
  'wait for transition before any pop':pump.index('if let transition = nav.transitionCoordinator')<pump.index('nav.popToViewController'),
+ 'pending transition receipt still owns pump':'guard watchingTransition == nil else { return }' in pump and 'guard watchingTransition == nil else { return }' in finish,
  'use official completion': 'coordinator.animate(alongsideTransition: nil)' in watch and 'context.isCancelled' in watch,
  'stale transition rejected':all(x in watch for x in ['self.ownerID == watchedOwner','self.watchingTransition == key','ObjectIdentifier(watchedNavigation) == watchedNavigationID']),
  'cancellation scoped to original request':'self.intent.pending?.serial == watchedSerial' in watch,
@@ -107,6 +108,8 @@ def main():
  cmd=[cc,'-swift-version','5','-typecheck','-target','arm64-apple-ios15.5','-sdk',sdk,str(E/'ui.swift')]
  code=run(cmd,E/'ui-typecheck.log',240)
  r['UIKit_typecheck']={'exit':code,'sdk':sdk,'deployment':'iOS15.5','device_runtime':False};r['native_status']='PASS' if code==0 else 'FAIL';r['exit']=code
- (E/'RESULT.json').write_text(json.dumps(r,indent=2));assert code==0
+ (E/'RESULT.json').write_text(json.dumps(r,indent=2))
+ if code != 0: print('--- UIKit typecheck ---\n'+(E/'ui-typecheck.log').read_text()[-16000:],flush=True)
+ assert code==0
  print(json.dumps(r));return 0
 if __name__=='__main__':raise SystemExit(main())

@@ -82,6 +82,8 @@
             let h=NavigationHarness();h.choose("A");h.mount("A");let t=FixtureTransition();h.nav.transitionCoordinator=t
             h.choose("B");let before=h.driver.link.epoch
             h.nav.transitionCoordinator=nil;t.complete(cancelled:true)
+            h.driver.pump() // coordinator nil, but deferred cancellation is still owned by watch()
+            check(h.nav.pops==0 && h.driver.link.epoch==before)
             await until("cancelled opening not consumed"){h.driver.intent.pending==nil}
             h.driver.resume();h.driver.mirror(h.value);h.driver.pump()
             check(h.nav.pops==0 && h.driver.link.epoch==before)
