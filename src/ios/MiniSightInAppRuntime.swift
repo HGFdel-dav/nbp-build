@@ -177,7 +177,19 @@ struct MiniSightInAppRuntime: View {
         assetRefreshInFlight = true
         let previous = petIdentity
         MiniSightAssetCatalog.io.async {
-            if force { _ = try? MiniSightAssetCatalog.snapshot() }
+            if force {
+                _ = try? MiniSightAssetCatalog.snapshot()
+                // Same character/outfit; uses only retained authenticated parts.
+                // Work and atomic commit remain serialized with catalog edits.
+                MSDiagEvent("assets", "start", "pending", ["source": "app", "code": 8600])
+                do {
+                    let upgraded = try MSWebsiteModel.upgradeCurrentActionsIfNeeded(operation: MiniSightAssetOperation())
+                    MSDiagEvent("assets", "finish", upgraded ? "ok" : "skipped",
+                                ["source": "app", "code": upgraded ? 8601 : 8602, "count": upgraded ? 9 : 0])
+                } catch {
+                    MSDiagEvent("assets", "finish", "failed", ["source": "app", "code": 8603])
+                }
+            }
             let identity = MiniSightAppFiles.petIdentity
             let selection = force || identity != previous ? MiniSightAppFiles.renderSelection() : nil
             DispatchQueue.main.async {
@@ -1072,7 +1084,7 @@ private struct MiniSightPetHost: UIViewRepresentable {
                 parent.musicProgress?.sampleWall ?? .nan)
             if parent.shakeGeneration != handledShakeGeneration {
                 handledShakeGeneration = parent.shakeGeneration
-                if parent.soundEnabled { MiniSightBlip.playIfEnabled(true) }
+                if parent.soundEnabled { MiniSightBlip.playIfEnabled(AudioSessionCoordinator.shared.canPlayPetBlip) }
                 pet.triggerGravityImpulse(withDirection: CGFloat(parent.shakeDirection),
                                           strength: CGFloat(parent.shakeStrength))
             }
@@ -1097,7 +1109,7 @@ private struct MiniSightPetHost: UIViewRepresentable {
 
         @objc private func singleTap() {
             guard let pet, parent.interactionEnabled else { return }
-            if parent.soundEnabled { MiniSightBlip.playIfEnabled(true) }
+            if parent.soundEnabled { MiniSightBlip.playIfEnabled(AudioSessionCoordinator.shared.canPlayPetBlip) }
             parent.onGesture(parent.singleAction, pet)
         }
         private func refreshChatAnchor() {
@@ -1107,13 +1119,13 @@ private struct MiniSightPetHost: UIViewRepresentable {
         }
         @objc private func doubleTap() {
             guard let pet, parent.interactionEnabled else { return }
-            if parent.soundEnabled { MiniSightBlip.playIfEnabled(true) }
+            if parent.soundEnabled { MiniSightBlip.playIfEnabled(AudioSessionCoordinator.shared.canPlayPetBlip) }
             parent.onGesture(parent.doubleAction, pet)
         }
         @objc private func longPress(_ gesture: UILongPressGestureRecognizer) {
             guard gesture.state == .began, parent.longPressEnabled, parent.interactionEnabled else { return }
             guard let pet else { return }
-            if parent.soundEnabled { MiniSightBlip.playIfEnabled(true) }
+            if parent.soundEnabled { MiniSightBlip.playIfEnabled(AudioSessionCoordinator.shared.canPlayPetBlip) }
             pet.requestAttentionResponse()
             pet.interactionActive = true
             parent.onGesture(parent.longAction, pet)
@@ -1125,7 +1137,7 @@ private struct MiniSightPetHost: UIViewRepresentable {
             case .began:
                 panStart = pet.center
                 panKeyboardEpoch = host.keyboardEpoch
-                if parent.soundEnabled { MiniSightBlip.playIfEnabled(true) }
+                if parent.soundEnabled { MiniSightBlip.playIfEnabled(AudioSessionCoordinator.shared.canPlayPetBlip) }
                 pet.beginDragging(at: gesture.location(in: pet))
                 if parent.dragGain > 0.5 {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()

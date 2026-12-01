@@ -196,8 +196,11 @@ def assert_quota_row_contract(view):
     assert '@StateObject private var quotaLoader = ProviderQuotaRowProjectionLoader()' in row
     assert 'let quota = quotaLoader.value(for: quotaScope)' in body
     assert 'quotaService.refreshAllIfNeeded(instances: [instance])' in body
-    assert '.onReceive(quotaService.$revision.receive(on: DispatchQueue.main))' in body, 'read after willSet'
+    assert 'ProviderQuotaService.displayDidChange' in body, 'scoped post-commit notification required'
+    assert 'note.object == nil || note.object as? String == instance.id' in body, 'must filter unrelated providers'
+    assert 'quotaService.$revision' not in body, 'global quota fanout must not return'
     assert 'UserDefaults.didChangeNotification' in row
+    assert '.map { _ in ProviderQuotaService.lowThresholdUSD }' in row and '.removeDuplicates()' in row
     assert '.onReceive(thresholdChanges.receive(on: DispatchQueue.main))' in body
     assert '.onChange(of: quotaScope)' in body
     assert 'quotaLoader.cancel()' in declaration(body, '.onDisappear {')
@@ -222,7 +225,7 @@ def assert_quota_row_contract(view):
         assert token in cancel
     assert 'projectionTask = nil' not in cancel, 'cancellation cannot free a blocked read slot'
     current = declaration(loader, 'private static func currentScopeMatches(')
-    for token in ('ProviderQuotaService.shared.revision == revision', 'scope == makeScope(instance: current',
+    for token in ('ProviderQuotaService.shared.displayRevision(for: scope.instanceId) == revision', 'scope == makeScope(instance: current',
                   'store.authRevision', 'store.configRevision', 'store.modelSnapshotRevision',
                   'ProviderRowCredentialCache.shared.generation'):
         assert token in current, 'missing live fence: ' + token

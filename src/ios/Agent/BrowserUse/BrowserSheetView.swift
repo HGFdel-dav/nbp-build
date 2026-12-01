@@ -41,7 +41,7 @@ struct BrowserSheetView: View {
                             }
 
                         if manager?.isLoading ?? false {
-                            Button { manager?.webView.stopLoading() } label: {
+                            Button { manager?.stopLoading() } label: {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(.secondary)

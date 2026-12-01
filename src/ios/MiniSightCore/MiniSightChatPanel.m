@@ -257,6 +257,9 @@ static CGRect MSChatScreenRect(UIWindowScene *scene) {
 @interface MiniSightChatPanel () <UITextFieldDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, strong, nullable) MiniSightChatWindow *window;
 @property (nonatomic, strong, nullable) UIAlertController *launchApproval;
+@property (nonatomic, strong, nullable) UIWindow *operationApprovalWindow;
+- (void)presentOperationApproval:(UIAlertController *)alert;
+- (void)dismissOperationApproval;
 @property (nonatomic, copy, nullable) NSString *displayedToolRequest;
 @property (nonatomic, strong, nullable) UIView *cardView;
 @property (nonatomic, strong, nullable) UIVisualEffectView *cardBlurView;
@@ -1719,26 +1722,12 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
         }
         [panel naturalMusicOperation:name arguments:args reply:reply];
     };
-    self.ai.toolApproval = ^(NSString *name, void (^answer)(BOOL)) {
-        MiniSightChatPanel *panel = weakSelf;
-        if (!panel || generation != panel.requestGeneration || !panel.visible || !panel.sending ||
-            panel.window.hidden || panel.window.rootViewController.presentedViewController) { answer(NO); return; }
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"允许打开应用？"
-            message:[NSString stringWithFormat:@"桌宠请求打开「%@」。仅启动应用，不播放音乐或更改设置。", name]
-            preferredStyle:UIAlertControllerStyleAlert];
-        panel.launchApproval = alert;
-        [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
-            MiniSightChatPanel *owner = weakSelf;
-            owner.launchApproval = nil;
-            answer(NO);
-        }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"打开" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            MiniSightChatPanel *owner = weakSelf;
-            owner.launchApproval = nil;
-            answer(owner && generation == owner.requestGeneration && owner.visible && owner.sending && !owner.window.hidden);
-        }]];
-        [panel.window.rootViewController presentViewController:alert animated:YES completion:nil];
+    BOOL (^visible)(void)=^BOOL{
+        MiniSightChatPanel *p=weakSelf;
+        return p && p.visible && p.sending && !p.window.hidden && generation==p.requestGeneration;
     };
+    self.ai.phoneVisible=visible; // launch_app checks the same current interactive owner.
+    self.ai.toolApproval=nil;
     self.ai.toolReceiptHandler = ^(NSString *receipt, NSString *receiptID) {
         MiniSightChatPanel *panel = weakSelf;
         if (!panel || generation != panel.requestGeneration || !panel.visible || !panel.sending) return;
@@ -1762,62 +1751,39 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
         } else [strongSelf handleReply:reply];
     };
     dispatch_block_t pairForTurn=^{
-    MiniSightChatPanel *self=weakSelf;
-    if (!self || generation!=self.requestGeneration) return;
-    BOOL (^visible)(void)=^BOOL{
         MiniSightChatPanel *p=weakSelf;
-        return p && p.visible && p.sending && !p.window.hidden && generation==p.requestGeneration;
-    };
-    if (!visible() || !self.editorWindow.rootViewController || self.editorWindow.rootViewController.presentedViewController) { [self cancelSend]; return; }
-    UIAlertController *pair=[UIAlertController alertControllerWithTitle:@"允许本轮手机操作"
-        message:@"本轮将连接本机回环 WDA（127.0.0.1），允许 AI 观察当前屏幕并自主执行打开、点击、滑动和普通输入。密码框内容不会读取；发送、付款、删除等高风险动作仍会弹窗向你确认。" preferredStyle:UIAlertControllerStyleAlert];
-    [pair addTextFieldWithConfigurationHandler:^(UITextField *f){ f.placeholder=@"本机 WDA 端口（默认 8100）"; f.text=@"8100"; f.keyboardType=UIKeyboardTypeNumberPad; }];
-    [pair addTextFieldWithConfigurationHandler:^(UITextField *f){ f.placeholder=@"会话 UUID（留空自动复用现有会话）"; f.autocapitalizationType=UITextAutocapitalizationTypeNone; f.autocorrectionType=UITextAutocorrectionTypeNo; }];
-    self.launchApproval=pair;
-    __weak UIAlertController *weakPair=pair;
-    [pair addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a){
-        (void)a;
-        MiniSightChatPanel *p=weakSelf;
-        p.editorWindow.hidden=YES; p.launchApproval=nil;
-        if (visible()) [p cancelSend];
-    }]];
-    [pair addAction:[UIAlertAction actionWithTitle:@"开始本轮任务" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        (void)a;
-        MiniSightChatPanel *p=weakSelf; if (!visible()) return;
-        NSArray<UITextField *> *fields=weakPair.textFields;
-        NSString *portText = fields.firstObject.text.length ? fields.firstObject.text : @"8100";
-        BOOL valid=[p.ai pairLocalPort:portText sessionID:fields.lastObject.text];
-        fields.lastObject.text=@""; p.editorWindow.hidden=YES; p.launchApproval=nil;
-        if (!valid) { [p endSendingUI]; [p appendNotice:@"端口或会话 UUID 无效；未连接、未执行任务。"]; return; }
+        if (!visible()) return;
+        // The current natural-language goal already authorized this bounded turn.
+        // Reuse loopback /status; never create a session, scan ports or ask for UUIDs.
+        if (![p.ai pairLocalPort:@"8100" sessionID:nil]) {
+            [p endSendingUI]; [p appendNotice:@"无法准备本机 WDA 会话，未执行手机任务。"]; return;
+        }
         p.ai.phoneVisible=visible;
         p.ai.phoneConsent=^(NSString *prompt, void (^answer)(BOOL)){
             MiniSightChatPanel *owner=weakSelf;
-            if (!visible() || owner.editorWindow.rootViewController.presentedViewController) { answer(NO); return; }
+            if (!visible() || owner.launchApproval) { answer(NO); return; }
             UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"高风险操作确认" message:prompt preferredStyle:UIAlertControllerStyleAlert];
             owner.launchApproval=alert;
-            [alert addAction:[UIAlertAction actionWithTitle:@"拒绝" style:UIAlertActionStyleCancel handler:^(UIAlertAction *b){
-                (void)b;
-                owner.editorWindow.hidden=YES; owner.launchApproval=nil;
-                answer(NO);
-            }]];
-            [alert addAction:[UIAlertAction actionWithTitle:@"确认执行" style:UIAlertActionStyleDefault handler:^(UIAlertAction *b){
-                (void)b;
-                owner.editorWindow.hidden=YES; owner.launchApproval=nil;
-                answer(visible());
-            }]];
-            [owner.editorWindow makeKeyAndVisible];
-            [owner.editorWindow.rootViewController presentViewController:alert animated:NO completion:nil];
+            __block BOOL settled=NO;
+            void (^resolve)(BOOL)=^(BOOL allow){
+                if (settled) return;
+                settled=YES;
+                MiniSightChatPanel *current=weakSelf;
+                BOOL accepted=allow && visible();
+                [current dismissOperationApproval];
+                answer(accepted);
+            };
+            [alert addAction:[UIAlertAction actionWithTitle:@"拒绝" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *b){ resolve(NO); }]];
+            [alert addAction:[UIAlertAction actionWithTitle:@"确认执行" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *b){ resolve(YES); }]];
+            [owner presentOperationApproval:alert];
         };
         [p.ai sendUserText:text completion:completed];
-    }]];
-    [self.editorWindow makeKeyAndVisible];
-    [self.editorWindow.rootViewController presentViewController:pair animated:NO completion:nil];
     };
     [self.ai sendUserText:text completion:^(MiniSightAIReply *reply){
         MiniSightChatPanel *owner=weakSelf;
         if (!owner || generation!=owner.requestGeneration) return;
         if (reply.issue==MiniSightAIIssuePairRequested) pairForTurn();
-        else [owner handleReply:reply];
+        else completed(reply);
     }];
 }
 
@@ -1840,12 +1806,35 @@ static void MiniSightVoiceResult(CFNotificationCenterRef center, void *observer,
                      completion:nil];
 }
 
+- (void)presentOperationApproval:(UIAlertController *)alert {
+    NSCAssert(NSThread.isMainThread, @"operation confirmation is main-thread owned");
+    UIWindow *window = self.window.windowScene ? [[UIWindow alloc] initWithWindowScene:self.window.windowScene] : [[UIWindow alloc] initWithFrame:self.window.bounds];
+    window.frame = self.window.frame;
+    window.windowLevel = MAX(self.window.windowLevel, self.editorWindow.windowLevel) + 1;
+    window.backgroundColor = UIColor.clearColor;
+    window.rootViewController = [UIViewController new];
+    window.rootViewController.view.backgroundColor = UIColor.clearColor;
+    self.operationApprovalWindow=window;
+    [window makeKeyAndVisible];
+    [window.rootViewController presentViewController:alert animated:NO completion:nil];
+}
+
+- (void)dismissOperationApproval {
+    UIWindow *window=self.operationApprovalWindow;
+    [self.launchApproval dismissViewControllerAnimated:NO completion:nil];
+    self.launchApproval=nil;
+    window.hidden=YES;
+    [window resignKeyWindow];
+    window.rootViewController=nil;
+    self.operationApprovalWindow=nil;
+    // Only relinquish our own window. Never activate a previously observed
+    // app/editor window: the user may have switched focus while confirming.
+}
+
 - (void)endSendingUI {
     self.ai.toolApproval = nil;
     self.ai.toolReceiptHandler = nil;
-    if (self.launchApproval && !self.editorActive) self.editorWindow.hidden=YES;
-    [self.launchApproval dismissViewControllerAnimated:NO completion:nil];
-    self.launchApproval = nil;
+    [self dismissOperationApproval];
     self.sending = NO;
     self.cancelButton.hidden = YES;
     if (self.pendingBubble) {

@@ -35,7 +35,9 @@ class CompleteWiring(unittest.TestCase):
  def test_app_render_only_default_and_generation_lifetime(self):
   s=(IOS/'MiniSightInAppRuntime.swift').read_text()
   self.assertIn('MiniSightAssetCatalog.io.async',s)
-  self.assertLess(s.index('if force { _ = try? MiniSightAssetCatalog.snapshot() }'),s.index('let selection = force ||'))
+  snapshot=re.search(r'if force\s*\{\s*_ = try\? MiniSightAssetCatalog\.snapshot\(\)',s)
+  self.assertIsNotNone(snapshot, 'forced refresh must snapshot before rendering')
+  self.assertLess(snapshot.start(),s.index('let selection = force ||'))
   self.assertIn('image: MiniSightDefaultAssets.runtimeImage(), layout: 3',s)
   self.assertIn('variant: 0, manifest: nil',s)
   self.assertIn('MiniSightRhythmConfigurePet(pet, false, parent.musicToken)',s)
@@ -108,7 +110,10 @@ class CompleteWiring(unittest.TestCase):
   for n in ['MiniSightMusicMonitor.m','MiniSightMusicPlayerABI.h','MiniSightPetEffects.m','MiniSightPetDailyPolicy.h','MiniSightRhythmClient.m','MiniSightLog.m']:
    self.assertEqual((CORE/n).read_bytes(),(PLUGIN/n).read_bytes(),n)
   t=(PLUGIN/'Tweak.xm').read_text();r=(PLUGIN/'MiniSightResources.m').read_text()
-  self.assertIn('static NSString *const kMiniSightVersion   = @"0.8.61";',t)
+  control=(PLUGIN/'control').read_text()
+  version=re.search(r'^Version:\s*(\S+)\s*$',control,re.M)
+  self.assertIsNotNone(version, 'package version missing')
+  self.assertIn('static NSString *const kMiniSightVersion   = @"'+version.group(1)+'";',t)
   self.assertIn('gMiniSightPet.dailyActionsEnabled = MiniSightDailyActionsEnabled();',t)
   self.assertIn('if (gMiniSightUsingDefaultAtlas) return 3;',t)
   self.assertIn('MSAssetNeedsHostRebuild(resourcesFresh',t)

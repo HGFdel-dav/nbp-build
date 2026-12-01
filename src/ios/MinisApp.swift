@@ -72,7 +72,9 @@ extension Notification.Name {
     static let dismissAllImmersivePresentations = Notification.Name("dismissAllImmersivePresentations")
 }
 
+#if !MINIS_GECKO_BROWSER
 @main
+#endif
 struct MinisApp: App {
     /// [T-voice-input-mode-preference-ios] Process launch instant, pinned in
     /// the App initializer (Swift statics are lazy — referencing it from

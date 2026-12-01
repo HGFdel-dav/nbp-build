@@ -1,0 +1,22 @@
+{
+  "quota_service_original_sha256": "423bb11b3e16704fec7de49d6af32dcc778bccf708ca40cf5c6fd18d9fd377ae",
+  "protected": {
+    "src/ios/Views/Providers/ProviderInstanceDetailView.swift": {
+      "private func modelEntryRow(": "aebad9dc646fbdcf695b8575ae3f32585b4a4cd3533180b617203bc02730127e",
+      "private func quotaKeyRow(": "2b91b9afe6d80e2ffa412510e44613fc1dfa9717912010fb1254ebad01aa8f70",
+      "private func codexClientMaskSection(": "aa19166ed248d29540096afca62b150905adc5656b319b83cfea7775a6444878",
+      "private func claudeCodeClientMaskSection(": "f1955a07691ef0244fd61a1857b763c0ee2fd532b2e51bb0d7e6dfb4fcc4a323",
+      "private func setClaudeCodeClientMask(": "99510a379bbdd1cfe7038a26041b6eac8ae901c34830caba2ea12e163aaa8b2c",
+      "private func customUserAgentSection(": "64d798b2b27c84a07dca5606abd3605c77d5279f1bb4df5418f495646591591e",
+      "private func saveCustomUserAgent(": "77900a41d3b9c60b078f45ef090344d28741f0a55c87d2f820262a64659eae8f",
+      "private func chatFormatSection(": "35a53a38cb9d2e270bec616a64ea45d17274fb83a8c10802d664206950cd5b7a",
+      "private func selectChatFormat(": "04d2509e710e00f8a73497b0d7dca6b6ea52da7b20c55950271c166f2b50bcff",
+      "private struct RateOverrideSheet:": "e789f62a27541afa4f6bfc1e24da5d393ce2343c63ef7c3934ef0118bfc845d4"
+    },
+    "src/ios/Views/Providers/ProviderInstancesView.swift": {
+      "private func providerLink(": "8d6539f136aae9c735f01c0592bd8e186aae5d9d93deb04e074c561c10f848e8",
+      "private func rowBackground(": "9cfb1ea3e328b0b3736c5a65596df84944fa654faea98b8761636ff5b132ec12",
+      "private func moveRows(": "34c617b8758808200edc0916511152ec40adf7c1caca907613efc2183df3a7e7"
+    }
+  }
+}

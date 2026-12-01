@@ -2,6 +2,9 @@ import Foundation
 import WebKit
 import UIKit
 import os.log
+#if MINIS_GECKO_BROWSER
+import GeckoView
+#endif
 
 private let logger = AppLogger(category: "BrowserUse")
 
@@ -28,7 +31,48 @@ final class BrowserUseManager: NSObject, ObservableObject {
     // MARK: - Internal
 
     private(set) var webView: WKWebView
+    #if MINIS_GECKO_BROWSER
+    private var geckoPage: GeckoBrowserSession?
+    private var geckoLocalPreviewActive = false
+    private let geckoDownloads = GeckoDownloadSink()
+    var geckoPopupHandler: ((String, String, Bool) -> GeckoBrowserSession?)?
+    var geckoCloseHandler: (() -> Void)?
+    private var geckoOperationTasks: [UUID: Task<Void, Never>] = [:]
+    #endif
+    var browserSurface: UIView {
+        #if MINIS_GECKO_BROWSER
+        if let geckoPage { return geckoPage.view }
+        #endif
+        return webView
+    }
+    func snapshotForDisplay() async throws -> UIImage {
+        #if MINIS_GECKO_BROWSER
+        if let geckoPage { return try await geckoPage.snapshot(fullPage: false) }
+        #endif
+        return try await webView.takeSnapshot(configuration: WKSnapshotConfiguration())
+    }
+    var displayedPageURL: String {
+        #if MINIS_GECKO_BROWSER
+        if let geckoPage { return geckoPage.url }
+        #endif
+        return webView.url?.absoluteString ?? currentURL
+    }
+    var browserProcessTerminated: Bool {
+        #if MINIS_GECKO_BROWSER
+        return geckoPage?.terminated ?? false
+        #else
+        return false
+        #endif
+    }
+    func closeBrowser() {
+        #if MINIS_GECKO_BROWSER
+        for task in geckoOperationTasks.values { task.cancel() }; geckoOperationTasks.removeAll()
+        geckoDownloads.close(); geckoPage?.close(); geckoPage = nil
+        #endif
+        webView.stopLoading()
+    }
     private var navigationContinuation: CheckedContinuation<Void, Error>?
+    private var localRendererTerminated = false
     @Published private(set) var currentProfile: UserAgentProfile = .mobileSafari
 
     /// Called when a page requests a new window (target="_blank" / window.open).
@@ -50,7 +94,12 @@ final class BrowserUseManager: NSObject, ObservableObject {
     /// True while this tab has WKDownloads that have started but not yet
     /// finished/failed. Used by the tool-result path to detect a download
     /// that was triggered by the action it is currently reporting on.
-    var hasInflightDownloads: Bool { !inflightDownloads.isEmpty }
+    var hasInflightDownloads: Bool {
+        #if MINIS_GECKO_BROWSER
+        if geckoDownloads.active { return true }
+        #endif
+        return !inflightDownloads.isEmpty
+    }
 
     /// Returns the chat session id owning this browser — wired by BrowserTabPool.
     /// Downloads are saved into that session's /var/minis/workspace/ directory.
@@ -294,6 +343,22 @@ final class BrowserUseManager: NSObject, ObservableObject {
     ]
 
     func execute(action input: BrowserActionInput) async throws -> BrowserActionResult {
+        #if MINIS_GECKO_BROWSER
+        if input.action == .navigate { geckoLocalPreviewActive = input.url.flatMap(URL.init(string:))?.scheme?.lowercased() == "minis" }
+        if input.action == .navigate, geckoLocalPreviewActive {
+            // Local resource preview remains WK with its existing minis:// handler.
+            geckoPage?.close(); geckoPage = nil; objectWillChange.send()
+        } else if !geckoLocalPreviewActive && input.action != .setUserAgent && input.action != .setViewport {
+            if input.action == .navigate, geckoPage?.terminated == true { geckoPage?.close(); geckoPage = nil }
+            let page = useGecko()
+            let result = try await GeckoBrowserActions.execute(input, page: page, sessionID: sessionIdProvider?())
+            if let data = result.base64Image.flatMap({ Data(base64Encoded: $0) }), let image = UIImage(data: data) { lastScreenshot = image }
+            return result
+        }
+        #endif
+        if localRendererTerminated && input.action != .navigate {
+            return .error("Local preview renderer ended; navigate explicitly before another operation.")
+        }
         let mgrStart = CFAbsoluteTimeGetCurrent()
         logger.info("[MgrTiming] enter action=\(input.action.rawValue)")
         // Backup + re-inject cookies (throttled to once per 60s) so login
@@ -616,6 +681,9 @@ final class BrowserUseManager: NSObject, ObservableObject {
     /// suspended — but it IS throttled, which stretches Task timers). A GCD timer
     /// on a background queue is wall-clock and keeps firing on time regardless.
     private func evaluateJavaScriptBounded(_ js: String, timeout: TimeInterval = 10) async throws -> Any? {
+        #if MINIS_GECKO_BROWSER
+        if let geckoPage { return try await geckoPage.automation.evaluate("return (" + js + "\\n);", timeout: timeout) }
+        #endif
         // Bridge WKWebView's completion-handler API to a continuation, and race
         // it against a wall-clock GCD timer. The first to resume the continuation
         // wins; the loser's resume is dropped via the `done` flag (a continuation
@@ -652,6 +720,9 @@ final class BrowserUseManager: NSObject, ObservableObject {
     /// wedged WebContent is still caught by the pool's dead-tab ceiling, which
     /// replaces the whole WKWebView.
     private func callAsyncJavaScriptBounded(_ js: String, timeout: TimeInterval) async throws -> Any? {
+        #if MINIS_GECKO_BROWSER
+        if let geckoPage { return try await geckoPage.automation.evaluate(js, timeout: timeout) }
+        #endif
         let box = ContinuationBox()
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         timer.schedule(deadline: .now() + timeout)
@@ -846,6 +917,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
         if timedOut {
             return BrowserActionResult(text: "Navigation did not complete within \(Int(Self.navigationTimeout))s — the page may be partially loaded or the renderer may be stalled. Content below reflects the current (possibly stale) state.\n\n\(meta)")
         }
+        localRendererTerminated = false
         return BrowserActionResult(text: meta)
     }
 
@@ -1249,9 +1321,12 @@ final class BrowserUseManager: NSObject, ObservableObject {
         let timestamp = Int(Date().timeIntervalSince1970)
         let safeDomain = rootDomain.replacingOccurrences(of: ".", with: "_")
         let envFilename = "env_cookies_\(safeDomain)_\(timestamp).sh"
-        let offloadsDir = RootfsManager.shared.dataPath
-            .appendingPathComponent("var/minis/offloads", isDirectory: true)
-        try? FileManager.default.createDirectory(at: offloadsDir, withIntermediateDirectories: true)
+        guard let sid = sessionIdProvider?(), UUID(uuidString: sid) != nil else {
+            return .error("Cannot export preview cookies without a bound chat session.")
+        }
+        let offloadsDir = AIChatViewModel.minisOffloadsPersistentDir(for: sid)
+        do { try FileManager.default.createDirectory(at: offloadsDir, withIntermediateDirectories: true) }
+        catch { return .error("Could not create private cookie output directory.") }
         let envFileURL = offloadsDir.appendingPathComponent(envFilename)
         let envGuestPath = "/var/minis/offloads/\(envFilename)"
 
@@ -1271,7 +1346,13 @@ final class BrowserUseManager: NSObject, ObservableObject {
         envLines.append("export BROWSER_COOKIE_HEADER='\(combinedHeader)'")
 
         let envContent = envLines.joined(separator: "\n") + "\n"
-        try? envContent.write(to: envFileURL, atomically: true, encoding: .utf8)
+        do {
+            try envContent.write(to: envFileURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: envFileURL.path)
+            guard try String(contentsOf: envFileURL, encoding: .utf8) == envContent else {
+                return .error("Cookie env file read-back mismatch.")
+            }
+        } catch { return .error("Could not write the private cookie env file.") }
 
         // Build response (no raw values)
         var lines: [String] = []
@@ -1843,11 +1924,55 @@ final class BrowserUseManager: NSObject, ObservableObject {
         return String(format: "%.1f MB", Double(bytes) / (1024 * 1024))
     }
 
+    #if MINIS_GECKO_BROWSER
+    @discardableResult
+    func useGecko(windowID: String? = nil) -> GeckoBrowserSession {
+        if let geckoPage { return geckoPage }
+        let page = GeckoBrowserSession(windowID: windowID,
+            size: CGSize(width: CGFloat(currentViewport.width), height: CGFloat(currentViewport.height)))
+        page.changed = { [weak self, weak page] in
+            guard let self, let page, self.geckoPage === page else { return }
+            self.currentURL = page.url; self.pageTitle = page.title; self.isLoading = page.loading
+            self.canGoBack = page.back; self.canGoForward = page.forward
+            self.loadError = page.lastError.map { WebLoadError(error: $0, failedURL: URL(string: page.url)) }
+            self.objectWillChange.send()
+        }
+        page.popup = { [weak self] uri, windowID, background in self?.geckoPopupHandler?(uri, windowID, background) }
+        page.closeRequested = { [weak self] in self?.geckoCloseHandler?() }
+        page.externalDownload = { [weak self, weak page] response in
+            guard let self, let page, self.geckoPage === page else { response.cancel(); return }
+            self.geckoDownloads.begin(response, sessionID: self.sessionIdProvider?())
+        }
+        page.downloadProgress = { [weak self] path, bytes in self?.geckoDownloads.progressed(path, bytes: bytes) ?? false }
+        page.downloadComplete = { [weak self] path, succeeded in self?.geckoDownloads.complete(path, succeeded: succeeded) }
+        geckoPage = page
+        applyGeckoProfile()
+        objectWillChange.send()
+        return page
+    }
+    private func applyGeckoProfile(custom: String? = nil) {
+        guard let page = geckoPage else { return }
+        let desktop = currentProfile == .desktopSafari
+        let mode = WebsiteModeSetting(userAgentOverride: currentProfile == .custom ? custom : nil,
+            platformOverride: nil, appVersionOverride: nil, oscpuOverride: nil, buildIDOverride: nil,
+            userAgentMode: desktop ? 1 : 0, viewportMode: desktop ? 1 : 0)
+        page.native.updateSettings(GeckoSessionSettings(websiteMode: mode, pageZoom: .default,
+            language: LanguageSetting(codes: ["zh-CN", "en"])))
+        page.view.frame.size = CGSize(width: CGFloat(currentViewport.width), height: CGFloat(currentViewport.height))
+    }
+    #endif
+
     // MARK: - Set User Agent
 
     @discardableResult
     func setUserAgent(profile: UserAgentProfile?, customString: String? = nil) -> BrowserActionResult {
         let newProfile = profile ?? .mobileSafari
+        #if MINIS_GECKO_BROWSER
+        if geckoPage != nil {
+            currentProfile = newProfile; applyGeckoProfile(custom: customString)
+            return BrowserActionResult(text: "Updated Gecko website mode without changing its cookie/profile session.")
+        }
+        #endif
 
         currentProfile = newProfile
         // Preserve the current viewport across UA switches so a user-set
@@ -1876,6 +2001,11 @@ final class BrowserUseManager: NSObject, ObservableObject {
     /// global or session custom viewport changes.
     func setViewport(width: Int, height: Int,
                      profile: UserAgentProfile, customUA: String?) {
+        #if MINIS_GECKO_BROWSER
+        if geckoPage != nil {
+            currentProfile = profile; currentViewport = (width, height); applyGeckoProfile(custom: customUA); return
+        }
+        #endif
         currentProfile = profile
         currentViewport = (width, height)
 
@@ -1908,6 +2038,13 @@ final class BrowserUseManager: NSObject, ObservableObject {
     /// (T-ios-browser-sheet-viewport-pollution)
     @MainActor
     func restoreViewportFrame() {
+        #if MINIS_GECKO_BROWSER
+        if let geckoPage {
+            geckoPage.view.endEditing(true)
+            geckoPage.view.frame.size = CGSize(width: CGFloat(currentViewport.width), height: CGFloat(currentViewport.height))
+            geckoPage.view.setNeedsLayout(); return
+        }
+        #endif
         // [T-ios-webview-phantom-keyboard] This runs when the browser sheet
         // closes / before a screenshot — i.e. the webView is going back
         // offscreen. Release any focused input's remote keyboard here too, so a
@@ -1945,6 +2082,9 @@ final class BrowserUseManager: NSObject, ObservableObject {
     /// the source so it never leaks to the SwiftUI layer. Safe/idempotent.
     @MainActor
     func releaseWebViewKeyboard() {
+        #if MINIS_GECKO_BROWSER
+        if let geckoPage { geckoPage.view.endEditing(true); geckoPage.native.setFocused(false); return }
+        #endif
         webView.evaluateJavaScript(
             "if (document.activeElement && document.activeElement.blur) { document.activeElement.blur(); }",
             completionHandler: nil)
@@ -1954,25 +2094,48 @@ final class BrowserUseManager: NSObject, ObservableObject {
     // MARK: - User Navigation
 
     func goBack() {
+        #if MINIS_GECKO_BROWSER
+        if let geckoPage { geckoPage.goBack(); return }
+        #endif
         guard webView.canGoBack else { return }
         webView.goBack()
     }
 
     func goForward() {
+        #if MINIS_GECKO_BROWSER
+        if let geckoPage { geckoPage.goForward(); return }
+        #endif
         guard webView.canGoForward else { return }
         webView.goForward()
     }
 
     func reload() {
+        #if MINIS_GECKO_BROWSER
+        if let geckoPage { geckoPage.reload(); return }
+        #endif
         webView.reload()
     }
 
     func stopLoading() {
+        #if MINIS_GECKO_BROWSER
+        if let geckoPage { geckoPage.stop(); isLoading = false; return }
+        #endif
         webView.stopLoading()
         isLoading = false
     }
 
     func loadURL(_ urlString: String) {
+        #if MINIS_GECKO_BROWSER
+        let scheme = URL(string: urlString)?.scheme?.lowercased()
+        if scheme != "minis" {
+            geckoLocalPreviewActive = false
+            let raw = urlString.contains("://") ? urlString : "https://" + urlString
+            guard GeckoBrowserSession.allows(raw) else { return }
+            if geckoPage?.terminated == true { geckoPage?.close(); geckoPage = nil }
+            loadError = nil; useGecko().load(raw); return
+        }
+        geckoLocalPreviewActive = true; geckoPage?.close(); geckoPage = nil; objectWillChange.send()
+        #endif
         var normalized = urlString
         if !normalized.contains("://") {
             normalized = "https://\(normalized)"
@@ -1987,6 +2150,9 @@ final class BrowserUseManager: NSObject, ObservableObject {
 
     /// [T-ios-webview-error-ui] Retry the last requested URL after a failure.
     func retryFailedLoad() {
+        #if MINIS_GECKO_BROWSER
+        if let geckoPage { geckoPage.reload(); return }
+        #endif
         loadError = nil
         if let url = lastRequestedURL {
             let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.navigationTimeout)
@@ -2331,6 +2497,10 @@ final class BrowserUseManager: NSObject, ObservableObject {
 extension BrowserUseManager: WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
+            #if MINIS_GECKO_BROWSER
+            guard self.geckoPage == nil, self.webView === webView else { return }
+            #endif
+            self.localRendererTerminated = false
             self.isLoading = false
             self.loadError = nil  // [T-ios-webview-error-ui]
             self.currentURL = webView.url?.absoluteString ?? self.currentURL
@@ -2350,6 +2520,9 @@ extension BrowserUseManager: WKNavigationDelegate {
 
     nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         Task { @MainActor in
+            #if MINIS_GECKO_BROWSER
+            guard self.geckoPage == nil, self.webView === webView else { return }
+            #endif
             self.isLoading = false
             // [T-ios-webview-error-ui] Show a Safari-style overlay in the
             // browser sheet instead of a blank page. Still thrown to the agent.
@@ -2365,6 +2538,9 @@ extension BrowserUseManager: WKNavigationDelegate {
 
     nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         Task { @MainActor in
+            #if MINIS_GECKO_BROWSER
+            guard self.geckoPage == nil, self.webView === webView else { return }
+            #endif
             self.isLoading = false
             // [T-ios-webview-error-ui] see didFail above.
             self.loadError = WebLoadError(error: error, failedURL: self.lastRequestedURL)
@@ -2383,6 +2559,15 @@ extension BrowserUseManager: WKNavigationDelegate {
         preferences: WKWebpagePreferences,
         decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
+        #if MINIS_GECKO_BROWSER
+        if let url = navigationAction.request.url,
+           ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+           navigationAction.targetFrame?.isMainFrame != false {
+            decisionHandler(.cancel, preferences)
+            Task { @MainActor [weak self] in self?.loadURL(url.absoluteString) }
+            return
+        }
+        #endif
         let allowedSchemes: Set<String> = ["http", "https", "about", "blob", "minis"]
 
         // <a download> anchors (including blob: URLs) mark the action as a
@@ -2485,6 +2670,10 @@ extension BrowserUseManager: WKNavigationDelegate {
     /// of hanging until the agent's own timeout — or never. [BrowserToolDiag]
     nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         MainActor.assumeIsolated {
+            self.localRendererTerminated = true
+            #if MINIS_GECKO_BROWSER
+            if self.geckoPage != nil { return } // this is the retained local-preview WK, not the current Gecko tab
+            #endif
             let url = self.currentURL.isEmpty ? nil : self.currentURL
             let tabId = self.tabIdProvider?()
             BrowserResourceMonitor.shared.webContentProcessDidTerminate(tabId: tabId, url: url)

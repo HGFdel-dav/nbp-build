@@ -19,9 +19,12 @@
             ProviderMultiKeyManager.shared.put([.init(id: "ring", key: "synthetic-ring")], id: instance.id)
         }
         let loader = ProviderQuotaDetailSnapshotLoader()
-        // Real Combine signal from the production publishRevision method;
-        // sink invokes exactly the View's .onChange projection entry.
-        let subscription = ProviderQuotaService.shared.$revision.dropFirst().sink { _ in loader.project(for: a) }
+        // Real post-commit scoped signal, using the View's exact ownership filter.
+        let subscription = NotificationCenter.default.publisher(for: ProviderQuotaService.displayDidChange)
+            .receive(on: DispatchQueue.main).sink { note in
+                guard note.object == nil || note.object as? String == a.id else { return }
+                loader.project(for: a)
+            }
         loader.reload(for: a)
         await until("cold rows failed") { loader.snapshot.rows.count == 2 }
         checkAsync(loader.snapshot.rows.first?.info == nil, "cold info unknown")

@@ -1,0 +1,15 @@
+diff --git a/ipc/glue/PBackground.ipdl b/ipc/glue/PBackground.ipdl
+index 6a9d18bbe872..5e1cc6734051 100644
+--- a/ipc/glue/PBackground.ipdl
++++ b/ipc/glue/PBackground.ipdl
+@@ -299,7 +299,9 @@ parent:
+ 
+   async PFetch();
+ 
+-  async RequestCameraAccess(bool aAllowPermissionRequest) returns (CamerasAccessStatus rv);
++  async RequestCameraAccess(bool aAllowPermissionRequest, bool aRequestCamera,
++                            bool aRequestMicrophone)
++      returns (CamerasAccessStatus rv);
+ 
+ child:
+   async PCache();

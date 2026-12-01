@@ -47,6 +47,9 @@ struct ProviderConfig {
 final class ProviderQuotaService: ObservableObject {
     static let shared = ProviderQuotaService()
     @Published var revision = 0
+    static let displayDidChange = Notification.Name("fixture.quota.changed")
+    static let lowThresholdUSD = 3.0
+    @MainActor func displayRevision(for id: String) -> Int { revision }
     struct QuotaInfo {
         let displayText: String
         let highlighted: Bool

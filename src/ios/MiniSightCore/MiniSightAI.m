@@ -3,6 +3,7 @@
 #import "MiniSightBridgeIO.h"
 #import "MiniSightLocalLaunch.h"
 #import "MiniSightExecutionPolicy.h"
+#import "MSPhoneActionGuard.h"
 #import <math.h>
 
 #import <dispatch/dispatch.h>
@@ -311,6 +312,7 @@ static id MiniSightAIContentObject(id object) {
 @property(nonatomic,copy) NSString *phoneBundle;
 @property(nonatomic) CGSize phoneScreenSize;
 @property(nonatomic) BOOL phoneWritePending;
+@property(nonatomic) BOOL phoneNeedsObservation;
 
 @property (nonatomic, copy) NSString *diagnosticClientID;
 @property (nonatomic, strong) NSMutableURLRequest *toolRequest;
@@ -337,7 +339,7 @@ static id MiniSightAIContentObject(id object) {
 + (NSDictionary *)launchToolSchema {
     return @{ @"type": @"function", @"function": @{
         @"name": @"launch_app",
-        @"description": @"仅当用户明确要求现在打开本机应用时调用。结合上下文理解简繁体自然表达；讨论、否定、引用、假设与闲聊不要调用。只启动应用，不点歌、不播放、不改设置、不执行角色动作。主屏幕名称不确定就询问。必须经用户批准；结果只代表系统是否受理，不保证前台显示。",
+        @"description": @"仅当本轮用户明确要求现在打开一个本机应用时调用。理解简繁体自然表达；讨论、否定、引用、假设、未来计划与闲聊不要调用。只启动应用，不点歌、不播放、不改设置、不执行角色动作。本轮明确指令即授权，无需再次确认；名称或目标有歧义先询问。结果只代表系统是否受理，不保证前台显示。",
         @"parameters": @{ @"type": @"object", @"properties": @{
             @"app_name": @{ @"type": @"string", @"description": @"用户要求打开的主屏幕应用名称，不是命令、URL或bundle ID" }
         }, @"required": @[@"app_name"], @"additionalProperties": @NO }
@@ -412,7 +414,7 @@ static id MiniSightAIContentObject(id object) {
     self.transport = nil;
     [transport invalidate];
     self.toolRequest = nil;
-    self.phoneWritePending=NO; self.currentGoal=nil; self.phoneRoot=nil; self.phoneBase=nil; self.phoneIDs=nil; self.phoneTargets=nil; self.phoneSnapshot=nil; self.phoneBundle=nil; self.phoneScreenSize=CGSizeZero; self.phoneConsent=nil; self.phoneVisible=nil;
+    self.phoneWritePending=NO; self.phoneNeedsObservation=NO; self.currentGoal=nil; self.phoneRoot=nil; self.phoneBase=nil; self.phoneIDs=nil; self.phoneTargets=nil; self.phoneSnapshot=nil; self.phoneBundle=nil; self.phoneScreenSize=CGSizeZero; self.phoneConsent=nil; self.phoneVisible=nil;
     self.toolMessages = nil;
     self.toolReceipt = nil;
 }
@@ -698,6 +700,9 @@ static id MiniSightAIContentObject(id object) {
         [self finishIssue:MiniSightAIIssueNone status:status text:receipt retryAfterSeconds:0 generation:generation];
         return;
     }
+    if (self.phoneBase && (self.phoneIDs.count == 0 || self.phoneNeedsObservation)) {
+        [self phoneStop:@"尚未观察操作后的真实界面，不能确认任务完成；已停止，不重试。" generation:generation]; return;
+    }
     NSString *safeReason = MiniSightAISafeFinishReason(reason);
     BOOL hasReasoning = MiniSightAIHasReasoning(object, 0);
     NSUInteger nodesLeft = kMiniSightAIMaxJSONNodes;
@@ -758,8 +763,14 @@ static id MiniSightAIContentObject(id object) {
     }
     if (validID && [call[@"type"] isEqual:@"function"] && [name isEqual:@"request_phone_session"] && [args isKindOfClass:NSDictionary.class] && [args count]==1) {
         id goal=args[@"goal"];
-        if (MSPhoneGroundedGoal(self.currentGoal,goal)) {
-            [self finishIssue:MiniSightAIIssuePairRequested status:0 text:@"需要本轮配对确认。" retryAfterSeconds:0 generation:generation]; return YES;
+        BOOL current = MSChatAcceptsReply(&_requestState,generation) && self.toolsEnabled &&
+            [container isEqualToString:self.containerPath ?: @""] && self.phoneVisible && self.phoneVisible();
+        // The provider classifies the current user's intent; the executing turn
+        // always retains the original user text, never the model's paraphrase.
+        // Do not turn natural-language commands into another keyword whitelist.
+        BOOL grounded = MSPhoneGroundedGoal(self.currentGoal, goal);
+        if (MSExecMayDispatch(&_executionPolicy,generation,current,grounded,1)) {
+            [self finishIssue:MiniSightAIIssuePairRequested status:0 text:@"正在连接本机既有手机会话。" retryAfterSeconds:0 generation:generation]; return YES;
         }
     }
     NSString *appName = [args isKindOfClass:NSDictionary.class] ? args[@"app_name"] : nil;
@@ -767,43 +778,32 @@ static id MiniSightAIContentObject(id object) {
         [name isEqualToString:@"launch_app"] && [args isKindOfClass:NSDictionary.class] && [args count] == 1 &&
         [appName isKindOfClass:NSString.class] && appName.length > 0 && appName.length <= 128;
     MSDiagEvent(@"ai", @"parse", valid ? @"ok" : @"failed", @{@"request": requestID, @"code": @8100});
-    if (!valid || !self.toolApproval || !self.toolRequest || !self.toolMessages) {
-        [self finishIssue:MiniSightAIIssueEmpty status:200 text:@"工具请求无效或没有可见批准入口，未执行。" retryAfterSeconds:0 generation:generation];
+    if (!valid || !self.toolRequest || !self.toolMessages) {
+        [self finishIssue:MiniSightAIIssueEmpty status:200 text:@"工具请求无效，未执行。" retryAfterSeconds:0 generation:generation];
+        return YES;
+    }
+    NSString *turn = [MSLaunchCanonicalName(self.currentGoal ?: @"") lowercaseString];
+    NSString *target = [MSLaunchCanonicalName(appName) lowercaseString];
+    BOOL grounded = MSExecLaunchGrounded(turn.UTF8String, target.UTF8String);
+    BOOL current = MSChatAcceptsReply(&_requestState, generation) && self.toolsEnabled &&
+        [container isEqualToString:self.containerPath ?: @""] && self.phoneVisible && self.phoneVisible();
+    if (!MSExecMayDispatch(&_executionPolicy, generation, current, grounded, 1)) {
+        [self finishIssue:MiniSightAIIssueEmpty status:200 text:@"未取得本轮明确且唯一的启动目标，或请求已取消/执行过；未打开应用。" retryAfterSeconds:0 generation:generation];
         return YES;
     }
     NSDictionary *safeCall = @{@"id": callID, @"type": @"function", @"function": @{@"name": @"launch_app", @"arguments": arguments}};
     [self.toolMessages addObject:@{@"role": @"assistant", @"content": NSNull.null, @"tool_calls": @[safeCall]}];
-    // This isn't a shell command and never passes through command interpolation.
-    // The panel's approval owner is isolated from incoming host/shell approvals.
-    MSDiagEvent(@"approval", @"request", @"pending", @{@"request": requestID, @"code": @8101});
-    __weak typeof(self) weakSelf = self;
-    __block BOOL answered = NO;
-    self.toolApproval(appName, ^(BOOL approved) {
-        NSCAssert(NSThread.isMainThread, @"tool approval is main-thread only");
-        typeof(self) strongSelf = weakSelf;
-        if (!strongSelf || answered) return;
-        answered = YES;
-        BOOL current = MSChatAcceptsReply(&strongSelf->_requestState, generation) &&
-            [container isEqualToString:strongSelf.containerPath ?: @""] && strongSelf.toolsEnabled;
-        MSDiagEvent(@"approval", @"answer", current && approved ? @"allow" : @"deny",
-            @{@"request": requestID, @"generation": @(generation), @"code": @8101});
-        if (!current) return;
-        NSDictionary *result;
-        if (MSExecMayDispatch(&strongSelf->_executionPolicy, generation, current, approved, 1)) {
-            result = [MiniSightAI launchAppNamed:appName requestID:requestID];
-        } else {
-            result = MSLaunchResult(@"denied", @"未批准打开应用，没有执行。", NO);
-        }
-        strongSelf.toolReceipt = result[@"message"];
-        MSChatContextAdd(&strongSelf->_history, MSChatRoleAssistant, strongSelf.toolReceipt.UTF8String);
-        // Publish before app deactivation can hide/cancel the owning panel.
-        if (strongSelf.toolReceiptHandler) strongSelf.toolReceiptHandler(strongSelf.toolReceipt, requestID);
-        if (!MSChatAcceptsReply(&strongSelf->_requestState, generation)) return;
-        NSData *data = [NSJSONSerialization dataWithJSONObject:result options:0 error:NULL];
-        NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"{}";
-        [strongSelf.toolMessages addObject:@{@"role": @"tool", @"tool_call_id": callID, @"content": json}];
-        [strongSelf continueToolsInContainer:container generation:generation];
-    });
+    // Consume before native dispatch. No WDA, shell or global approval involved.
+    NSDictionary *result = [MiniSightAI launchAppNamed:appName requestID:requestID];
+    if (!MSChatAcceptsReply(&_requestState, generation)) return YES;
+    self.toolReceipt = result[@"message"];
+    MSChatContextAdd(&_history, MSChatRoleAssistant, self.toolReceipt.UTF8String);
+    if (self.toolReceiptHandler) self.toolReceiptHandler(self.toolReceipt, requestID);
+    if (!MSChatAcceptsReply(&_requestState, generation)) return YES;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:result options:0 error:NULL];
+    NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"{}";
+    [self.toolMessages addObject:@{@"role": @"tool", @"tool_call_id": callID, @"content": json}];
+    [self continueToolsInContainer:container generation:generation];
     return YES;
 }
 
@@ -852,6 +852,7 @@ static id MiniSightAIContentObject(id object) {
         typeof(self) owner = weakSelf;
         if (!owner || ![owner phoneCurrent:g]) return;
         id sid = obj[@"sessionId"];
+        if (![sid isKindOfClass:NSString.class] && [obj[@"value"] isKindOfClass:NSDictionary.class]) sid = obj[@"value"][@"sessionId"];
         if ([sid isKindOfClass:NSString.class] && [sid length] == 36 && [[NSUUID alloc] initWithUUIDString:sid]) {
             owner.phoneBase = [owner.phoneRoot URLByAppendingPathComponent:[NSString stringWithFormat:@"session/%@", sid]];
             next(); return;
@@ -869,6 +870,23 @@ static id MiniSightAIContentObject(id object) {
             id v = obj[@"value"];
             if (!v) { [owner phoneStop:@"WDA 未给出有效回执；不重试，动作结果未经确认。" generation:g]; return; }
             next(v);
+        }];
+    }];
+}
+// Re-read on the existing session immediately before a target write, including
+// after a potentially long confirmation dialog. Changed UI never reuses IDs.
+- (void)phoneValidateSnapshot:(NSData *)expected bundle:(NSString *)bundle generation:(unsigned long)g then:(void (^)(BOOL))done {
+    if (![self phoneCurrent:g] || !expected.length || !bundle.length) { done(NO); return; }
+    __weak typeof(self) weakSelf = self;
+    [self phonePath:@"wda/activeAppInfo" body:nil generation:g then:^(id info) {
+        typeof(self) owner = weakSelf;
+        if (!owner || ![owner phoneCurrent:g]) return;
+        NSString *active = [info isKindOfClass:NSDictionary.class] ? info[@"bundleId"] : nil;
+        if (![active isEqual:bundle]) { done(NO); return; }
+        [owner phonePath:@"source" body:nil generation:g then:^(id xml) {
+            BOOL safe = [xml isKindOfClass:NSString.class] && [xml length] <= 2 * 1024 * 1024 &&
+                ![xml containsString:@"<!DOCTYPE"] && ![xml containsString:@"<!ENTITY"];
+            done(safe && [MSPhoneDigest(xml) isEqual:expected]);
         }];
     }];
 }
@@ -912,7 +930,7 @@ static id MiniSightAIContentObject(id object) {
             owner.phoneBundle = bundle;
             owner.phoneScreenSize = p.screenSize;
             NSData *digest = MSPhoneDigest(xml);
-            BOOL needOCR = wantOCR || p.targets.count < 6;
+            BOOL needOCR = !p.secretDetected && (wantOCR || p.targets.count < 6);
             if (!needOCR) { done(p, digest); return; }
             // Fetch local screenshot ONLY for on-device Vision OCR; image bytes never leave the device.
             [owner phonePath:@"screenshot" body:nil generation:g then:^(id b64) {
@@ -931,6 +949,7 @@ static id MiniSightAIContentObject(id object) {
     }];
 }
 - (void)phoneTool:(NSString *)name args:(NSDictionary *)args callID:(NSString *)cid arguments:(NSString *)raw container:(NSString *)c generation:(unsigned long)g {
+    if (![self phoneCurrent:g] || self.phoneWritePending) return; // Fence before ANY native side effect.
     NSString *reqID = [NSString stringWithFormat:@"%@/%lu", self.diagnosticClientID, g];
     if (self.phoneIDs.count >= 16 || [self.phoneIDs containsObject:cid]) {
         [self phoneStop:@"本轮操作步数已达上限或重复调用，已停止。" generation:g]; return;
@@ -956,6 +975,7 @@ static id MiniSightAIContentObject(id object) {
         [self phonePage:g useOCR:useOCR then:^(MSPhonePreview *p, NSData *snapshot) {
             typeof(self) owner = weakSelf;
             if (!owner) return;
+            owner.phoneNeedsObservation = NO;
             owner.phoneTargets = [p.targets copy];
             owner.phoneSnapshot = snapshot;
             MSDiagEvent(@"ai", @"observe", @"ok", @{@"request": reqID, @"reason": @"phone_observe", @"count": @(p.targets.count)});
@@ -970,6 +990,7 @@ static id MiniSightAIContentObject(id object) {
     if ([name isEqualToString:@"phone_open_app"]) {
         NSString *appName = [args[@"app_name"] isKindOfClass:NSString.class] ? MSPhoneCleanText(args[@"app_name"], 96) : @"";
         if (!appName.length) { receipt(@"应用名称为空，未打开。"); return; }
+        self.phoneNeedsObservation = YES;
         self.phoneTargets = nil; self.phoneSnapshot = nil;
         NSDictionary *res = [MiniSightAI launchAppNamed:appName requestID:reqID];
         MSDiagEvent(@"ai", @"execute", [res[@"accepted"] boolValue] ? @"ok" : @"failed", @{@"request": reqID, @"reason": @"phone_action"});
@@ -980,6 +1001,7 @@ static id MiniSightAIContentObject(id object) {
     }
 
     if ([name isEqualToString:@"phone_home"]) {
+        self.phoneNeedsObservation = YES;
         self.phoneTargets = nil; self.phoneSnapshot = nil;
         self.phoneWritePending = YES;
         [self phonePath:@"wda/homescreen" body:@{} generation:g then:^(id value) {
@@ -997,6 +1019,7 @@ static id MiniSightAIContentObject(id object) {
         CGSize sz = self.phoneScreenSize.width >= 100. ? self.phoneScreenSize : CGSizeMake(390., 844.);
         NSDictionary *drag = @{@"fromX": @(8), @"fromY": @(round(sz.height * 0.5)),
             @"toX": @(round(sz.width * 0.72)), @"toY": @(round(sz.height * 0.5)), @"duration": @0.18};
+        self.phoneNeedsObservation = YES;
         self.phoneTargets = nil; self.phoneSnapshot = nil;
         self.phoneWritePending = YES;
         [self phonePath:@"wda/dragfromtoforduration" body:drag generation:g then:^(id value) {
@@ -1029,6 +1052,7 @@ static id MiniSightAIContentObject(id object) {
         else { fx = fmax(24., cx - spanX); tx = fmin(sz.width - 24., cx + spanX); }
         NSDictionary *drag = @{@"fromX": @(round(fx)), @"fromY": @(round(fy)),
             @"toX": @(round(tx)), @"toY": @(round(ty)), @"duration": @0.22};
+        self.phoneNeedsObservation = YES;
         self.phoneTargets = nil; self.phoneSnapshot = nil;
         self.phoneWritePending = YES;
         [self phonePath:@"wda/dragfromtoforduration" body:drag generation:g then:^(id value) {
@@ -1059,14 +1083,18 @@ static id MiniSightAIContentObject(id object) {
             }
         }
         NSString *label = target[@"label"] ?: tid;
-        BOOL needsConfirm = [target[@"confirm"] boolValue] || MSPhoneConfirmRequired(label) ||
-            (isInput && submit && (MSPhoneConfirmRequired(self.currentGoal) || MSPhoneConfirmRequired(label)));
+        BOOL needsConfirm = [target[@"confirm"] boolValue] || MSPhoneConfirmRequired(label) || (isInput && submit);
+        NSData *expectedSnapshot = self.phoneSnapshot;
+        NSString *expectedBundle = self.phoneBundle;
+        __block BOOL approved = !needsConfirm;
+        __block BOOL consumed = NO;
 
-        void (^perform)(void) = ^{
+        void (^execute)(void) = ^{
             typeof(self) owner = weakSelf;
             if (!owner || ![owner phoneCurrent:g]) return;
             NSString *xpath = [target[@"xpath"] isKindOfClass:NSString.class] ? target[@"xpath"] : @"";
             double tx = [target[@"x"] doubleValue], ty = [target[@"y"] doubleValue];
+            owner.phoneNeedsObservation = YES;
             owner.phoneTargets = nil; owner.phoneSnapshot = nil;
             void (^tapCoord)(dispatch_block_t) = ^(dispatch_block_t afterTap) {
                 owner.phoneWritePending = YES;
@@ -1096,7 +1124,7 @@ static id MiniSightAIContentObject(id object) {
                     }
                     if (isInput) {
                         if (eid) typeText(eid);
-                        else tapCoord(^{ typeText(nil); });
+                        else receipt(@"输入目标不再唯一，未输入；请重新观察。");
                     } else if (eid) {
                         owner.phoneWritePending = YES;
                         [owner phonePath:[NSString stringWithFormat:@"element/%@/click", eid] body:@{} generation:g then:^(id value) {
@@ -1106,14 +1134,11 @@ static id MiniSightAIContentObject(id object) {
                             receipt([NSString stringWithFormat:@"已点击「%@」。请调用 phone_observe 核实画面变化。", label]);
                         }];
                     } else {
-                        tapCoord(^{
-                            MSDiagEvent(@"ai", @"execute", @"ok", @{@"request": reqID, @"reason": @"phone_action"});
-                            receipt([NSString stringWithFormat:@"已按坐标点击「%@」。请调用 phone_observe 核实画面变化。", label]);
-                        });
+                        receipt(@"点击目标不再唯一，未执行；请重新观察。");
                     }
                 }];
             } else if (isInput) {
-                tapCoord(^{ typeText(nil); });
+                receipt(@"输入目标缺少唯一定位，拒绝使用全局按键或坐标输入。");
             } else {
                 tapCoord(^{
                     MSDiagEvent(@"ai", @"execute", @"ok", @{@"request": reqID, @"reason": @"phone_action"});
@@ -1122,6 +1147,19 @@ static id MiniSightAIContentObject(id object) {
             }
         };
 
+        void (^perform)(void) = ^{
+            typeof(self) owner = weakSelf;
+            if (consumed || !owner || ![owner phoneCurrent:g]) return;
+            consumed = YES; // Consume this call before crossing any asynchronous boundary.
+            [owner phoneValidateSnapshot:expectedSnapshot bundle:expectedBundle generation:g then:^(BOOL fresh) {
+                typeof(self) current = weakSelf;
+                BOOL secret = MSPhoneSecretField(target[@"tag"] ?: @"", @{@"label": target[@"label"] ?: @""});
+                if (MSPhoneActionGate(current && [current phoneCurrent:g], fresh, secret, needsConfirm, approved) != MSPhoneActionExecute) {
+                    receipt(@"页面或权限已变化，未执行；请重新观察后再决定。"); return;
+                }
+                execute();
+            }];
+        };
         if (needsConfirm) {
             NSString *effect = isInput
                 ? [NSString stringWithFormat:@"在「%@」输入「%@」%@", label, text, submit ? @"并直接发送/提交" : @""]
@@ -1129,6 +1167,7 @@ static id MiniSightAIContentObject(id object) {
             NSString *prompt = [NSString stringWithFormat:@"当前应用：%@\n即将执行：%@\n请确认是否继续？", self.phoneBundle ?: @"当前应用", effect];
             [self phoneAsk:prompt generation:g then:^(BOOL allowed) {
                 if (!allowed) { receipt(@"用户拒绝了该高风险操作，未执行。请停止或告知用户。"); return; }
+                approved = YES;
                 perform();
             }];
         } else {

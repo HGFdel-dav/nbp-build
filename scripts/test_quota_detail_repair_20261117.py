@@ -66,7 +66,7 @@ class QuotaDetailSourceContracts(unittest.TestCase):
             self.assertEqual(declaration(text, marker), unprivate(declaration(Q, marker)), marker)
         self.assertIn(detail_loader(), text)
         self.assertEqual(declaration(text, 'func publishRevision('), unprivate(declaration(Q, 'private func publishRevision(')))
-        self.assertIn('ProviderQuotaService.shared.$revision.dropFirst().sink', text)
+        self.assertIn('ProviderQuotaService.displayDidChange', text)
         self.assertNotIn('URLSession(', text)
         self.assertNotIn('SecItemCopyMatching(', text)
         self.assertIn('FixturePlan.shared.count', text)
@@ -80,7 +80,7 @@ class QuotaDetailSourceContracts(unittest.TestCase):
         for text in (storage_harness(), dirty_harness()):
             self.assertEqual([line.strip() for line in revision.findall(text)], ['var revision = 0'])
         self.assertEqual(declaration(detail, 'func publishRevision('), unprivate(declaration(Q, 'private func publishRevision(')))
-        self.assertIn('ProviderQuotaService.shared.$revision.dropFirst().sink', detail)
+        self.assertIn('ProviderQuotaService.displayDidChange', detail)
 
     def test_dirty_resume_epoch_origin_foreground_and_no_revision_restart(self):
         warm = declaration(Q, 'private func warmCurrent(')
@@ -102,7 +102,7 @@ class QuotaDetailSourceContracts(unittest.TestCase):
         assert_detail_fences(self, D)
         mutant = D.replace(' && generation == request.generation', '', 1)
         with self.assertRaises(AssertionError): assert_detail_fences(self, mutant)
-        for value in ('.onChange(of: quotaService.revision)', '.onChange(of: quotaLowThreshold)',
+        for value in ('ProviderQuotaService.displayDidChange', '.onChange(of: quotaLowThreshold)',
                       '.onChange(of: store.authRevision)', '.onChange(of: instance)', 'quotaDetail.cancel()'):
             self.assertIn(value, D)
         body = D[D.index('struct ProviderInstanceDetailView:'):]
@@ -118,10 +118,11 @@ class QuotaDetailSourceContracts(unittest.TestCase):
         for marker in ('func consumptionEpoch(', 'func consumed(_ success: ProviderQuotaSuccess)'):
             self.assertEqual(declaration(detail_harness(), marker), unprivate(declaration(Q, marker)))
 
-    def test_pricing_byte_identical_and_successat_writer_restore_preserved(self):
-        head = subprocess.check_output(['git', '-C', str(ROOT), 'show', 'HEAD:src/ios/Providers/ProviderQuotaService.swift'], text=True)
-        marker = 'final class ProviderPricingService:'
-        self.assertEqual(Q[Q.index(marker):], head[head.index(marker):])
+    def test_pricing_notifications_only_and_successat_writer_restore_preserved(self):
+        from test_provider_pages_perf_20261201 import verify_service_scope
+        # Invert only the approved event changes; the ENTIRE old service,
+        # including pricing transport/cache/storage, must still match its hash.
+        verify_service_scope(Q)
         self.assertIn('currentOrigin?.rowId != rowId || clocks[instanceId]?.lastSuccessAt == capturedSuccessAt', declaration(Q, 'private func invalidateRow('))
         self.assertIn('memoryVersions[instanceId, default: 0] == capturedVersion', declaration(Q, 'private func resolveCurrent('))
         self.assertNotIn('dictionaryRepresentation', declaration(Q, 'private static func persist('))

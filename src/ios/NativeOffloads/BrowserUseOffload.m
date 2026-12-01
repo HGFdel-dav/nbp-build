@@ -22,6 +22,9 @@
 #import "MinisApp-Swift.h"
 #endif
 
+// Capture the invoking guest task BEFORE crossing to Swift/MainActor.
+#include "kernel/task.h"
+
 static NSString *const TOOL_NAME = @"minis-browser-use";
 
 static NSString *const HELP_TEXT =
@@ -289,6 +292,21 @@ static int browser_use_handler(int argc, char **argv,
     BOOL compact = noff_has_flag(argc, argv, "--compact");
     BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
     BOOL withBase64 = noff_has_flag(argc, argv, "--with-base64");
+    uint64_t fsContext = (current && current->group) ? current->group->fs_context : 0;
+    NSString *callerSid = [SessionsOffloadBridge callerSessionIdWithFsContext:fsContext];
+    if (!callerSid.length) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"execute", NOFF_ERR_INTERNAL_ERROR,
+            @"Cannot bind browser command to its calling session."), compact, quiet);
+        return NOFF_EXIT_ERROR;
+    }
+    if (argc > 1 && strcmp(argv[1], "capabilities") == 0) {
+        NSDictionary *data = @{@"success": @YES, @"protocol": @"minis-browser-bound-v1",
+            @"session_id": callerSid, @"context_bound": @YES, @"strict_tab_id": @YES,
+            @"session_scoped_offloads": @YES, @"renderer_loss_fails_closed": @YES,
+            @"network_engine": @"gecko", @"local_preview_engine": @"wkwebview"};
+        noff_emit_json(stdout_fd, noff_json_success(TOOL_NAME, @"capabilities", data), compact, quiet);
+        return NOFF_EXIT_SUCCESS;
+    }
 
     NSString *buildErr = nil;
     NSDictionary *inputDict = buildInputJson(argc, argv, &buildErr);
@@ -319,6 +337,7 @@ static int browser_use_handler(int argc, char **argv,
     // the session id is process-wide and most commands name no tab.
     uint64_t invocation = [BrowserUseOffloadBridge executeWithJson:jsonStr
                                   withBase64:withBase64
+                                  callerSessionId:callerSid
                                   completion:^(NSDictionary *data) {
         resultDict = data;
         dispatch_semaphore_signal(sem);

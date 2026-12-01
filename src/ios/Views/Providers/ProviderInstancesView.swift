@@ -758,7 +758,7 @@ final class ProviderRowCredentialCache: @unchecked Sendable {
     private static func currentScopeMatches(_ scope: Scope, _ revision: Int) -> Bool {
         let store = ProviderConfigStore.shared
         guard let current = store.instance(for: scope.instanceId),
-              ProviderQuotaService.shared.revision == revision else { return false }
+              ProviderQuotaService.shared.displayRevision(for: scope.instanceId) == revision else { return false }
         return scope == makeScope(instance: current, authRevision: store.authRevision,
                                   configRevision: store.configRevision,
                                   snapshotRevision: store.modelSnapshotRevision,
@@ -772,6 +772,9 @@ private struct InstanceRow: View {
     @ObservedObject private var store = ProviderConfigStore.shared
     private let quotaService = ProviderQuotaService.shared
     private let thresholdChanges = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+        .receive(on: DispatchQueue.main)
+        .map { _ in ProviderQuotaService.lowThresholdUSD }
+        .removeDuplicates()
     @StateObject private var quotaLoader = ProviderQuotaRowProjectionLoader()
     @State private var isQuotaVisible = false
 
@@ -784,7 +787,7 @@ private struct InstanceRow: View {
 
     @MainActor private func projectQuota() {
         guard isQuotaVisible else { return }
-        quotaLoader.project(scope: quotaScope, quotaRevision: quotaService.revision)
+        quotaLoader.project(scope: quotaScope, quotaRevision: quotaService.displayRevision(for: instance.id))
     }
 
     @State private var credentialResult: (request: ProviderRowCredentialCache.Request,
@@ -886,9 +889,11 @@ private struct InstanceRow: View {
                 quotaLoader.cancel()
                 projectQuota()
         }
-        // @Published sends in willSet: enqueue before reading service/cache.
-        // There is no per-instance revision payload, so never filter these out.
-        .onReceive(quotaService.$revision.receive(on: DispatchQueue.main)) { _ in
+        // Scoped post-commit notifications: unrelated providers cannot restart
+        // this row's worker or invalidate a useful in-flight result.
+        .onReceive(NotificationCenter.default.publisher(for: ProviderQuotaService.displayDidChange)
+            .receive(on: DispatchQueue.main)) { note in
+            guard note.object == nil || note.object as? String == instance.id else { return }
             projectQuota()
         }
         .onReceive(thresholdChanges.receive(on: DispatchQueue.main)) { _ in

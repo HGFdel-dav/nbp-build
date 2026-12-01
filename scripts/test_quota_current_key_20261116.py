@@ -71,7 +71,9 @@ def async_harness():
                'private func refreshRow(', 'private func invalidateRow(', 'private func publishRevision(',
                'func cachedQuota(', 'func failureNote(', 'func noteFailure(', 'func clearFailure(',
                'private func warmCurrent(', 'private func invalidateAll(', 'func invalidate(instanceId:',
-               'private func suspendAutomaticRefresh(']
+               'private func suspendAutomaticRefresh(',
+               '@MainActor private lazy var displayRelay', '@MainActor func displayRevision(',
+               '@MainActor private func queueDisplayChange(']
     def extract(marker):
         if marker in ('private final class RetryCapture', 'private func failureKey('):
             return service[service.index(marker):].split('\n', 1)[0]
@@ -110,7 +112,10 @@ let lock = NSLock()
 '''
     support = (ROOT / 'scripts/fixtures/quota_current_key_async_support_20261116.swift').read_text()
     main = (ROOT / 'scripts/fixtures/quota_current_key_async_20261116.swift').read_text()
-    return 'import CryptoKit\n' + P + FIXTURE_DEFAULTS + pure + success + support + skeleton + writer_members() + body + '\n}\n' + main
+    events = Q.split('// BEGIN PROVIDER_DISPLAY_CHANGES', 1)[1].split('// END PROVIDER_DISPLAY_CHANGES', 1)[0]
+    event_name = next(line.strip() for line in service.splitlines() if line.strip().startswith('static let displayDidChange ='))
+    skeleton = skeleton.replace('final class CacheAsyncHarness {', 'final class CacheAsyncHarness {\n' + event_name)
+    return 'import CryptoKit\n' + P + FIXTURE_DEFAULTS + pure + events + success + support + skeleton + writer_members() + body + '\n}\n' + main
 
 def storage_harness():
     text = async_harness().split('@main struct QuotaAsyncFixture', 1)[0]

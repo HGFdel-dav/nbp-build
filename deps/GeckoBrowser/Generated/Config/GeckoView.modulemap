@@ -1,0 +1,8 @@
+framework module GeckoView {
+  header "ExtensionBridge.h"
+  header "GeckoRuntimeBridge.h"
+  header "WebRequestErrorBridge.h"
+  header "GeckoEngineImports.h"
+  export *
+  module * { export * }
+}

@@ -66,6 +66,8 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
     uint32_t _state;
     NSTimeInterval _deadline;
     NSUInteger _seenClients, _filteredClients, _admittedClients;
+    // Exclusive first-failing filter counts; no bundle/PID values are persisted.
+    NSUInteger _missingBundleClients, _nonpositivePIDClients, _unsupportedBundleClients;
     NSUInteger _states[6]; // unknown, playing, paused, stopped, interrupted, seeking
     NSInteger _errorDomain, _errorCode; // 0 none, 1 POSIX, 2 Cocoa, 3 other
     NSString *_terminalReason;
@@ -94,6 +96,9 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
     NSAssert([NSThread isMainThread], @"main only");
     return @{@"reader_health":self.health, @"read_stage":@(_stage), @"count":@(_seenClients),
         @"samples":@(_admittedClients), @"value":@(_filteredClients),
+        @"filter_bundle_missing":@(_missingBundleClients),
+        @"filter_pid_nonpositive":@(_nonpositivePIDClients),
+        @"filter_bundle_unsupported":@(_unsupportedBundleClients),
         @"state":@(_state), @"state_unknown":@(_states[0]),
         @"state_playing":@(_states[1]), @"state_paused":@(_states[2]),
         @"state_stopped":@(_states[3]), @"state_interrupted":@(_states[4]),
@@ -148,6 +153,7 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
     _logical = YES; _done = [completion copy]; ++_gen; _stage = 0; _state = 0;
     _index = 0; _playing = 0;
     _seenClients = _filteredClients = _admittedClients = 0;
+    _missingBundleClients = _nonpositivePIDClients = _unsupportedBundleClients = 0;
     for (unsigned i = 0; i < 6; ++i) _states[i] = 0;
     _errorDomain = _errorCode = 0; _terminalReason = nil;
     _deadline = NSProcessInfo.processInfo.systemUptime + 3.0;
@@ -196,7 +202,13 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
         NSString *bundle = [b isKindOfClass:[NSString class]] ? [b copy] : nil;
         if (![self ready]) return;
         int pid = _f.pid((__bridge CFTypeRef)client);
-        if (!bundle.length || pid <= 0 || !_f.admitBundle(bundle)) {
+        // Preserve the original short-circuit admission order and call count.
+        NSUInteger *rejected = NULL;
+        if (!bundle.length) rejected = &_missingBundleClients;
+        else if (pid <= 0) rejected = &_nonpositivePIDClients;
+        else if (!_f.admitBundle(bundle)) rejected = &_unsupportedBundleClients;
+        if (rejected) {
+            *rejected = MIN((NSUInteger)1000000, *rejected + 1);
             _filteredClients = MIN((NSUInteger)1000000, _filteredClients + 1); continue;
         }
         ++_admittedClients;
@@ -212,8 +224,9 @@ typedef void (^MSMusicScopedCompletion)(NSDictionary *first, NSDictionary *last,
 - (void)scan {
     if (_index == _candidates.count) {
         if (_playing != 1) {
-            (void)MSMusicScopedEmptyReason((unsigned)_seenClients, (unsigned)_candidates.count);
-            [self finish:@"no_playing" last:nil]; return;
+            // Empty/filtered enumeration has not sampled any playback state.
+            const char *reason = MSMusicScopedEmptyReason((unsigned)_seenClients, (unsigned)_candidates.count);
+            [self finish:[NSString stringWithUTF8String:reason] last:nil]; return;
         }
         _current = _selected; [self requestState:2]; return;
     }

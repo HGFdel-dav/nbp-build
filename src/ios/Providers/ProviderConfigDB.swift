@@ -672,7 +672,8 @@ actor ProviderConfigDB {
             let subscriptionExtras: String?
             do {
                 let subscription = try SubscriptionConfigurationStorage.merging(inst, into: oldExtras)
-                subscriptionExtras = try ProviderChatAPIConfiguration.merging(inst, into: subscription)
+                let chatAPI = try ProviderChatAPIConfiguration.merging(inst, into: subscription)
+                subscriptionExtras = try ProviderClaudeCodeMaskStorage.merging(inst, into: chatAPI)
             } catch {
                 logger.error("[v3] subscription settings not saved: malformed extras for \(inst.id.prefix(8))")
                 continue // preserve the existing record, including unknown fields
@@ -907,7 +908,8 @@ actor ProviderConfigDB {
             )
             do {
                 let subscription = try SubscriptionConfigurationStorage.applying(row["extras_json"] as? String, to: inst)
-                instances.append(try ProviderChatAPIConfiguration.applying(row["extras_json"] as? String, to: subscription))
+                let chatAPI = try ProviderChatAPIConfiguration.applying(row["extras_json"] as? String, to: subscription)
+                instances.append(try ProviderClaudeCodeMaskStorage.applying(row["extras_json"] as? String, to: chatAPI))
             } catch {
                 // Keep the parent visible, but never fall back to its legacy
                 // credential when a malformed explicit account list was stored.
@@ -1083,18 +1085,29 @@ actor ProviderConfigDB {
         // does not carry this field we must preserve what the user set here,
         // not silently reset it to false.
         var localCodexMask = false
-        if sqlite3_prepare_v2(db, "SELECT updated_at, codex_client_mask FROM provider_instances WHERE id = ?", -1, &stmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT)
-            if sqlite3_step(stmt) == SQLITE_ROW {
-                let localTs = sqlite3_column_double(stmt, 0)
-                localCodexMask = sqlite3_column_int(stmt, 1) != 0
-                sqlite3_finalize(stmt)
-                if localTs >= updatedAt {
-                    return false
-                }
-            } else {
-                sqlite3_finalize(stmt)
-            }
+        var localExtras: String?
+        guard sqlite3_prepare_v2(db, "SELECT updated_at, codex_client_mask, extras_json FROM provider_instances WHERE id = ?", -1, &stmt, nil) == SQLITE_OK else {
+            sqlite3_finalize(stmt)
+            return false // cannot preserve an unknown local setting after a failed read
+        }
+        sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT)
+        let localRead = sqlite3_step(stmt)
+        if localRead == SQLITE_ROW {
+            let localTs = sqlite3_column_double(stmt, 0)
+            localCodexMask = sqlite3_column_int(stmt, 1) != 0
+            if sqlite3_column_type(stmt, 2) != SQLITE_NULL { localExtras = Self.text(stmt, 2) }
+            sqlite3_finalize(stmt)
+            if localTs >= updatedAt { return false }
+        } else {
+            sqlite3_finalize(stmt)
+            guard localRead == SQLITE_DONE else { return false }
+        }
+        let mergedExtras: String?
+        do {
+            mergedExtras = try ProviderClaudeCodeMaskStorage.mergingInbound(extrasJson, preserving: localExtras)
+        } catch {
+            logger.error("[v3] provider setting merge rejected: malformed extras for \(id.prefix(8))")
+            return false // keep the old record; never silently enable or clear the mask
         }
         upsertInstanceRow(
             id: id, label: label, providerType: providerType,
@@ -1103,7 +1116,7 @@ actor ProviderConfigDB {
             imageEndpointMode: imageEndpointMode, imageEndpointResolved: imageEndpointResolved,
             isEnabled: isEnabled, sortOrder: sortOrder,
             secretBlob: secretBlob, secretKind: secretKind, secretUpdatedAt: secretUpdatedAt,
-            createdAt: createdAt, updatedAt: updatedAt, extrasJson: extrasJson,
+            createdAt: createdAt, updatedAt: updatedAt, extrasJson: mergedExtras,
             customUserAgent: customUserAgent,
             azureMode: azureMode,
             codexClientMask: codexClientMask ?? localCodexMask

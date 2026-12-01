@@ -79,6 +79,12 @@ final class AudioSessionCoordinator {
     /// True while the mic is capturing — reply TTS is suppressed in this state.
     var isCapturing: Bool { active.contains(.capture) }
 
+    var canPlayPetBlip: Bool {
+        active.isEmpty && !interrupted && !pausedByExternalAudio
+            && !isPreemptingWakeWord && !isPreemptingNameWakeDictation
+            && Self.pendingLock.withLock { Self.pendingApplies == 0 }
+    }
+
     // MARK: - Public API
 
     /// Posted when a media attachment preempts reply TTS — the active chat VM stops

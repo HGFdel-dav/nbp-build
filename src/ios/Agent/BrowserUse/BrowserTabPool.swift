@@ -177,10 +177,10 @@ final class BrowserTabPoolRegistry {
             for weak in self.pools.values {
                 guard let pool = weak.pool,
                       let tab = pool.tabs.first(where: { $0.id == tabId }) else { continue }
-                let webView = tab.manager.webView
+                let manager = tab.manager
                 return BrowserResourceMonitor.WebContentLiveness(
-                    hasURL: webView.url != nil,
-                    hasTitle: !(webView.title ?? "").isEmpty
+                    hasURL: !manager.displayedPageURL.isEmpty && !manager.browserProcessTerminated,
+                    hasTitle: !manager.pageTitle.isEmpty
                 )
             }
             return nil
@@ -597,6 +597,25 @@ final class BrowserTabPool: ObservableObject {
         return manager.webView
     }
 
+    #if MINIS_GECKO_BROWSER
+    private func openGeckoPopup(from opener: BrowserUseManager, uri: String,
+                                windowID: String, background: Bool) -> GeckoBrowserSession? {
+        guard GeckoBrowserSession.allows(uri), tabs.count < Self.maxTabs,
+              let source = tabs.first(where: { $0.manager === opener }),
+              BrowserTabPoolRegistry.shared.requestSlot(for: self) else { return nil }
+        let nextID = (tabs.map(\.id).max() ?? -1) + 1
+        let manager = makeManager()
+        let page = manager.useGecko(windowID: windowID)
+        tabs.append(Tab(id: nextID, manager: manager, inUse: false))
+        if let owner = tabOwner[source.id] { tabOwner[nextID] = owner }
+        if !background { selectedTabId = nextID }
+        persistURLs()
+        // Engine loads requested URI using its own matching window ID; do not
+        // issue a duplicate native.load or consume an OAuth callback twice.
+        return page
+    }
+    #endif
+
     /// Close the tab that owns the given WKWebView (called when window.close() fires).
     func closeWebView(_ webView: WKWebView) {
         if let tab = tabs.first(where: { $0.manager.webView === webView }) {
@@ -611,6 +630,7 @@ final class BrowserTabPool: ObservableObject {
         }
         // Don't save URL on explicit close — user intentionally closed it
         savedURLs.removeValue(forKey: id)
+        tabs[idx].manager.closeBrowser()
         tabs.remove(at: idx)
         tabOwner.removeValue(forKey: id)
         for (o, t) in lastTabByOwner where t == id { lastTabByOwner.removeValue(forKey: o) }
@@ -874,7 +894,13 @@ final class BrowserTabPool: ObservableObject {
         // page — surfaced in the result so the model isn't left thinking the tab
         // still shows its old site. [T-browser-tab-reuse-silent-switch]
         var reusedTabSwitch: (tabId: Int, oldURL: String)? = nil
-        if let requestedId = input.tabId, tabs.contains(where: { $0.id == requestedId }) {
+        if let requestedId = input.tabId {
+            guard tabs.contains(where: { $0.id == requestedId }) else {
+                if preemptedTabIds.remove(requestedId) != nil {
+                    return .error("Browser tab \(requestedId) was reclaimed under memory pressure. Open or re-navigate explicitly.")
+                }
+                return .error("No tab with id \(requestedId). Refusing silent fallback to another tab.")
+            }
             if let owner, !mayUse(tabId: requestedId, owner: owner) {
                 return notYourTabError(requestedId, owner: owner)
             }
@@ -1082,7 +1108,7 @@ final class BrowserTabPool: ObservableObject {
             if preemptedTabIds.remove(targetId) != nil {
                 return .error("Browser tab \(targetId) was reclaimed under memory pressure (another session needed the slot). Please retry — the page URL has been saved and will be restored.")
             }
-            let pageURL = manager.webView.url?.absoluteString ?? manager.currentURL
+            let pageURL = manager.displayedPageURL
             if !pageURL.isEmpty {
                 r.pageURL = pageURL
             }
@@ -1315,6 +1341,7 @@ final class BrowserTabPool: ObservableObject {
         // slot in the registry, which counts live tabs directly (no separate
         // release call). Stash the last-known URL for the model.
         let deadURL = tabs.first(where: { $0.id == oldId })?.manager.currentURL ?? ""
+        tabs.first(where: { $0.id == oldId })?.manager.closeBrowser()
         tabs.removeAll { $0.id == oldId }
         if selectedTabId == oldId { selectedTabId = tabs.first?.id ?? 0 }
 
@@ -1413,6 +1440,7 @@ final class BrowserTabPool: ObservableObject {
                 }
                 logger.info("Evicting idle tab \(tab.id) (idle \(String(format: "%.0f", idle))s, url=\(url.prefix(60)))")
                 evicted += 1
+                tab.manager.closeBrowser()
                 return true
             }
             return false
@@ -1440,6 +1468,7 @@ final class BrowserTabPool: ObservableObject {
         if !url.isEmpty {
             savedURLs[id] = url
         }
+        tabs[idx].manager.closeBrowser()
         tabs.remove(at: idx)
         if selectedTabId == id {
             selectedTabId = tabs.first?.id ?? 0
@@ -1463,6 +1492,7 @@ final class BrowserTabPool: ObservableObject {
             savedURLs[id] = url
         }
         tab.manager.stopLoading()
+        tabs[idx].manager.closeBrowser()
         tabs.remove(at: idx)
         preemptedTabIds.insert(id)
         if selectedTabId == id {
@@ -1483,6 +1513,7 @@ final class BrowserTabPool: ObservableObject {
                 savedURLs[tab.id] = url
             }
             evicted += 1
+            tab.manager.closeBrowser()
             return true
         }
         if evicted > 0 {
@@ -1508,6 +1539,16 @@ final class BrowserTabPool: ObservableObject {
 
     /// Wire a manager's handlers to this pool (window.open, window.close, downloads).
     private func wireManager(_ manager: BrowserUseManager) {
+        #if MINIS_GECKO_BROWSER
+        manager.geckoPopupHandler = { [weak self, weak manager] uri, windowID, background in
+            guard let self, let manager else { return nil }
+            return self.openGeckoPopup(from: manager, uri: uri, windowID: windowID, background: background)
+        }
+        manager.geckoCloseHandler = { [weak self, weak manager] in
+            guard let self, let manager, let tab = self.tabs.first(where: { $0.manager === manager }) else { return }
+            _ = self.closeTab(id: tab.id)
+        }
+        #endif
         manager.newWindowHandler = { [weak self] configuration, url in
             self?.openWithConfiguration(configuration, url: url)
         }

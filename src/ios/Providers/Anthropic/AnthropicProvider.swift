@@ -27,6 +27,14 @@ final class AnthropicProvider: LLMProvider {
     /// Whether this provider uses Claude Code OAuth credentials.
     let isClaudeCode: Bool
 
+    /// API-key-only compatibility option. Does not change authentication,
+    /// User-Agent, beta headers, tools, messages or the existing OAuth path.
+    let claudeCodeClientMask: Bool
+
+    /// Independent of the OAuth build setting: the opt-in API-key path must
+    /// never evaluate its empty-configuration fatalError initializer.
+    static let claudeCodeAPIKeySystemPrompt = "You are Claude Code, Anthropic's official CLI for Claude."
+
     /// Beta headers sent with each request (for debug logging).
     let betaHeaders: [String]?
 
@@ -176,9 +184,10 @@ final class AnthropicProvider: LLMProvider {
         return host == "api.anthropic.com" || host.hasSuffix(".anthropic.com")
     }
 
-    init(apiKey: String, model: LLMModel = .claudeHaiku45, basePath: String? = nil, appendV1Suffix: Bool = true, customUserAgent: String? = nil) {
+    init(apiKey: String, model: LLMModel = .claudeHaiku45, basePath: String? = nil, appendV1Suffix: Bool = true, customUserAgent: String? = nil, claudeCodeClientMask: Bool = false) {
         self.model = model
         self.isClaudeCode = false
+        self.claudeCodeClientMask = claudeCodeClientMask
         self.betaHeaders = nil
         let resolvedBase = appendV1Suffix
             ? stripV1Suffix(basePath ?? "https://api.anthropic.com")
@@ -197,6 +206,7 @@ final class AnthropicProvider: LLMProvider {
     init(manualToken: String, model: LLMModel = .claudeHaiku45, basePath: String? = nil, appendV1Suffix: Bool = true, customUserAgent: String? = nil) {
         self.model = model
         self.isClaudeCode = false
+        self.claudeCodeClientMask = false
         self.betaHeaders = nil
         let resolvedBase = appendV1Suffix
             ? stripV1Suffix(basePath ?? "https://api.anthropic.com")
@@ -219,6 +229,7 @@ final class AnthropicProvider: LLMProvider {
         let headers = ["oauth-2025-04-20"]
         self.model = model
         self.isClaudeCode = true
+        self.claudeCodeClientMask = false
         self.betaHeaders = headers
         let resolvedBase = appendV1Suffix
             ? stripV1Suffix(basePath ?? "https://api.anthropic.com")
@@ -233,12 +244,15 @@ final class AnthropicProvider: LLMProvider {
     }
 
     /// Build the effective system prompt.
-    /// For Claude Code OAuth, uses array format with the required prefix as a separate text block.
-    /// This ensures Anthropic's server-side check sees the exact Claude Code prompt as the first block.
+    /// For OAuth or explicit API-key compatibility, use a separate first block.
+    /// This option never replaces the user's system text or changes the SDK's
+    /// tools/messages/headers. Off retains the original single-block behavior.
     func resolveSystemPrompt(_ userPrompt: String?) -> MessageParameter.System? {
-        if isClaudeCode {
-            // OAuth (Claude Code): two blocks — base system prompt + user system prompt with cache
-            let base = MessageParameter.Cache(text: Self.claudeCodeSystemPrompt, cacheControl: nil)
+        if isClaudeCode || claudeCodeClientMask {
+            // Lazy selection is important: API-key requests must not evaluate
+            // claudeCodeSystemPrompt, whose OAuth build setting may be empty.
+            let identifier = isClaudeCode ? Self.claudeCodeSystemPrompt : Self.claudeCodeAPIKeySystemPrompt
+            let base = MessageParameter.Cache(text: identifier, cacheControl: nil)
             guard let extra = userPrompt, !extra.isEmpty else {
                 return .list([base])
             }

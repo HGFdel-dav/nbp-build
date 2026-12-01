@@ -45,8 +45,10 @@ def extract(app):
     # adding Sendable/actor annotations to production types just for a Swift 6 host.
     interaction = span(m, '    private struct InteractionAction', '    // Also used by the diagnostic/native test seam.')
     decl, table = interaction.split('    private static let interactionActions:', 1)
-    mock = mock.replace('        for outfit in model.outfits where', '        let interactionActions:' + table + '\n        for outfit in model.outfits where')
-    core += decl + mock + '}\n'
+    # The production immutable interaction table is shared with upgrade validation below.
+    # Upgrade validation also consumes the real immutable action table. Keep
+    # its Sendable production declaration at enum scope, not only inside render.
+    core += interaction + mock + '}\n'
     cat = span(c, '    enum ImportKind:', '    struct Snapshot')
     bounded = span(c, '    static func boundedData(_ handle:', '    private static func metadata(')
     constants = span(c, '    static let maxInputBytes', '    static let io =')

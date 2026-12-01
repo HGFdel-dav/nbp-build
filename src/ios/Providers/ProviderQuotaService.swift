@@ -67,11 +67,82 @@ enum ProviderQuotaCurrentKeyPolicy {
 }
 // END QUOTA_CURRENT_KEY_PURE
 
+// BEGIN PROVIDER_DISPLAY_CHANGES
+/// Scoped versions and a coalescing mailbox. nil means an intentional global
+/// invalidation (for example a credential reset), never an unknown row id.
+struct ProviderDisplayChangeSet {
+    private var sequence = 0
+    private var globalVersion = 0
+    private var versions: [String: Int] = [:]
+    private var pending = Set<String>()
+    private var allPending = false
+
+    func version(for id: String) -> Int { max(globalVersion, versions[id] ?? 0) }
+    mutating func insert(_ id: String?) {
+        sequence &+= 1
+        if let id {
+            versions[id] = sequence
+            if !allPending { pending.insert(id) }
+        } else {
+            globalVersion = sequence
+            versions.removeAll()
+            pending.removeAll()
+            allPending = true
+        }
+    }
+    mutating func take() -> [String?] {
+        if allPending {
+            allPending = false; pending.removeAll()
+            return [nil]
+        }
+        let ids = pending.sorted().map { Optional($0) }
+        pending.removeAll()
+        return ids
+    }
+}
+
+@MainActor final class ProviderDisplayChangeRelay {
+    private var changes = ProviderDisplayChangeSet()
+    private var scheduled = false
+    private let name: Notification.Name
+    private let didPublish: () -> Void
+    init(name: Notification.Name, didPublish: @escaping () -> Void) {
+        self.name = name; self.didPublish = didPublish
+    }
+    func version(for id: String) -> Int { changes.version(for: id) }
+    func enqueue(_ id: String?) {
+        changes.insert(id)
+        guard !scheduled else { return }
+        scheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.scheduled = false
+            let ids = self.changes.take()
+            guard !ids.isEmpty else { return }
+            // Keep legacy observers working; new pages consume scoped notices
+            // AFTER commit, not a global @Published willSet notification.
+            self.didPublish()
+            for id in ids { NotificationCenter.default.post(name: self.name, object: id) }
+        }
+    }
+}
+// END PROVIDER_DISPLAY_CHANGES
+
 /// Account ledgers and chat-key quotas remain independent readings. The old
 /// QuotaInfo projection is retained for existing titles, pickers and badges.
 final class ProviderQuotaService: ObservableObject {
     static let shared = ProviderQuotaService()
     @Published private(set) var revision = 0
+    static let displayDidChange = Notification.Name("ProviderQuotaDisplayDidChange")
+    @MainActor private lazy var displayRelay = ProviderDisplayChangeRelay(name: Self.displayDidChange) { [weak self] in
+        self?.revision += 1
+    }
+    @MainActor func displayRevision(for instanceId: String) -> Int {
+        displayRelay.version(for: instanceId)
+    }
+    @MainActor private func queueDisplayChange(_ instanceId: String?) {
+        displayRelay.enqueue(instanceId)
+    }
 
     struct QuotaInfo {
         let displayText: String
@@ -384,7 +455,7 @@ final class ProviderQuotaService: ObservableObject {
         // Credential resolution is bounded by validating/epoch, independent of
         // revision redraws. Only a still-valid current owner may resume dirty.
         for (id, epoch) in dirtyEpochs { warmCurrent(instanceId: id, expectedEpoch: epoch) }
-        Task { @MainActor in self.revision += 1 }
+        Task { @MainActor in self.queueDisplayChange(nil) }
     }
     func invalidate(instanceId: String) {
         lock.lock()
@@ -405,7 +476,7 @@ final class ProviderQuotaService: ObservableObject {
         schedulePersistence()
         Self.metadataLock.lock(); Self.relayHints.removeAll(); Self.metadataLock.unlock()
         if dirty { warmCurrent(instanceId: instanceId, expectedEpoch: epoch) }
-        Task { @MainActor in self.revision += 1 }
+        Task { @MainActor in self.queueDisplayChange(instanceId) }
     }
 
     private func invalidateRow(instanceId: String, rowId: String, epoch: UUID, ticket: UUID,
@@ -728,7 +799,7 @@ final class ProviderQuotaService: ObservableObject {
         let changed = lastPublished[instanceId] != value
         lastPublished[instanceId] = value
         lock.unlock()
-        if changed { Task { @MainActor in self.revision += 1 } }
+        if changed { Task { @MainActor in self.queueDisplayChange(instanceId) } }
     }
     func refreshQuota(for instance: ProviderInstance) async {
         let key = ProviderKeychainHelper.loadAPIKey(instanceId: instance.id) ?? ""
@@ -1251,6 +1322,16 @@ private final class ProviderQuotaCookieObserver: NSObject, WKHTTPCookieStoreObse
 /// never runs in the chat path, so an unreachable site cannot delay a message.
 final class ProviderPricingService: ObservableObject {
     static let shared = ProviderPricingService()
+    static let displayDidChange = Notification.Name("ProviderPricingDisplayDidChange")
+    @MainActor private lazy var displayRelay = ProviderDisplayChangeRelay(name: Self.displayDidChange) { [weak self] in
+        self?.revision += 1
+    }
+    @MainActor func displayRevision(for instanceId: String) -> Int {
+        displayRelay.version(for: instanceId)
+    }
+    @MainActor private func queueDisplayChange(_ instanceId: String) {
+        displayRelay.enqueue(instanceId)
+    }
 
     struct ModelPrice: Codable, Equatable {
         /// USD per 1M input tokens. nil for per-call models.
@@ -1314,7 +1395,7 @@ final class ProviderPricingService: ObservableObject {
         if let data = try? JSONEncoder().encode(map) {
             UserDefaults.standard.set(data, forKey: manualPrefix + instanceId)
         }
-        DispatchQueue.main.async { self.revision += 1 }
+        DispatchQueue.main.async { self.queueDisplayChange(instanceId) }
     }
 
     func price(instanceId: String, modelId: String) -> ModelPrice? {
@@ -1337,7 +1418,7 @@ final class ProviderPricingService: ObservableObject {
         } else {
             UserDefaults.standard.removeObject(forKey: key)
         }
-        DispatchQueue.main.async { self.revision += 1 }
+        DispatchQueue.main.async { self.queueDisplayChange(instanceId) }
     }
 
     func effectiveRate(instanceId: String) -> Double? {
@@ -1362,7 +1443,7 @@ final class ProviderPricingService: ObservableObject {
         // Choosing a built-in currency must clear a previous custom override,
         // otherwise the cost would keep using the hidden custom code.
         clearCustomCurrency(instanceId: instanceId)
-        DispatchQueue.main.async { self.revision += 1 }
+        DispatchQueue.main.async { self.queueDisplayChange(instanceId) }
     }
 
     /// A user-entered ISO-style code, e.g. EUR. Returns nil when not configured.
@@ -1391,7 +1472,7 @@ final class ProviderPricingService: ObservableObject {
         } else {
             clearCustomCurrency(instanceId: instanceId)
         }
-        DispatchQueue.main.async { self.revision += 1 }
+        DispatchQueue.main.async { self.queueDisplayChange(instanceId) }
     }
 
     private func clearCustomCurrency(instanceId: String) {
@@ -1504,7 +1585,7 @@ final class ProviderPricingService: ObservableObject {
         if let encoded = try? JSONEncoder().encode(value) {
             UserDefaults.standard.set(encoded, forKey: keyPrefix + instance.id)
         }
-        await MainActor.run { self.revision += 1 }
+        await MainActor.run { self.queueDisplayChange(instance.id) }
         return prices.count
     }
 }

@@ -75,6 +75,11 @@
 #import "MiniSightCore/MSWardrobePose.h"
 #import "MiniSightCore/MSWardrobeTrim.h"
 
+#ifdef MINIS_GECKO_BROWSER
+#import "Agent/BrowserUse/Gecko/MinisGeckoLifecycle.h"
+#import <GeckoView/GeckoEngineImports.h>
+#endif
+
 #endif /* MinisApp_Bridging_Header_h */
 
 // rclone static library (deps/frameworks/Rclone.xcframework) — see RcloneBridge.swift

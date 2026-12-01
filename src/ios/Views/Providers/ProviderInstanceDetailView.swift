@@ -8,6 +8,39 @@ import SwiftUI
         var rows: [ProviderQuotaService.KeyQuota] = []
         var enabled = false
         var usage: [String: String] = [:]
+
+        // Only values consumed by this page drive invalidation. Receipt dates
+        // still advance in latestSnapshot and are used when opening a key.
+        private struct DisplayRow: Equatable {
+            let id: String
+            let title: String
+            let badge: String
+            let masked: String
+            let isMain: Bool
+            let unavailable: Bool
+            let hasInfo: Bool
+            let isBalance: Bool
+            let text: String?
+            let amount: Double?
+            let highlighted: Bool
+            let secondary: String?
+            let failure: String?
+            let rowFailure: String?
+        }
+        private var displayRows: [DisplayRow] {
+            rows.map { row in
+                DisplayRow(id: row.id, title: row.title, badge: row.badge,
+                    masked: row.masked, isMain: row.isMain, unavailable: row.isUnavailable,
+                    hasInfo: row.info != nil, isBalance: row.info?.kind == .balance,
+                    text: row.info?.displayText, amount: row.info?.amountUSD,
+                    highlighted: row.info?.highlighted == true,
+                    secondary: row.info?.secondaryText, failure: row.info?.failureText,
+                    rowFailure: row.failureNote)
+            }
+        }
+        func hasSameDisplay(as other: Snapshot) -> Bool {
+            enabled == other.enabled && usage == other.usage && displayRows == other.displayRows
+        }
     }
     private struct Request {
         let instance: ProviderInstance
@@ -15,6 +48,14 @@ import SwiftUI
         let scope: UInt64
     }
     @Published private(set) var snapshot = Snapshot()
+    private var latestSnapshot = Snapshot()
+    private func publish(_ value: Snapshot) {
+        latestSnapshot = value
+        if !snapshot.hasSameDisplay(as: value) { snapshot = value }
+    }
+    func row(for id: String) -> ProviderQuotaService.KeyQuota? {
+        latestSnapshot.rows.first { $0.id == id }
+    }
     @Published private(set) var refreshing = false
     @Published private(set) var message: String?
     private var instanceId: String?
@@ -30,7 +71,7 @@ import SwiftUI
         generation &+= 1; scope &+= 1; manualVersion &+= 1
         instanceId = nil; pending = nil
         projectionTask?.cancel(); manualTask?.cancel()
-        refreshing = false; message = nil; snapshot = Snapshot()
+        refreshing = false; message = nil; publish(Snapshot())
         // Do not nil projectionTask before its detached read has returned.
         // A new appearance can replace pending, never spawn unlimited readers.
     }
@@ -54,7 +95,7 @@ import SwiftUI
             while !Task.isCancelled, let request = pending {
                 pending = nil
                 let value = await Self.buildSnapshot(for: request.instance)
-                if !Task.isCancelled, accepts(request) { snapshot = value }
+                if !Task.isCancelled, accepts(request) { publish(value) }
             }
             projectionTask = nil
             // Cancellation/reload may have installed the latest pending request.
@@ -85,7 +126,7 @@ import SwiftUI
             let value = await Self.buildSnapshot(for: instance)
             guard acceptsManual(instance, scope: wantedScope, version: version) else { return }
             if accepts(request) {
-                snapshot = value
+                publish(value)
                 message = Self.resultMessage(value.rows, multi: useMulti)
             }
             refreshing = false
@@ -145,18 +186,171 @@ import SwiftUI
 }
 // END QUOTA_DETAIL_SNAPSHOT_LOADER
 
+// BEGIN PROVIDER_DETAIL_DISPLAY_LOADER
+/// Rank scalar copies on a worker, reusing ModelReleaseIndex's existing order.
+/// ModelEntry stays on MainActor; only indices and display text cross back.
+@MainActor final class ProviderDetailDisplayLoader: ObservableObject {
+    struct Snapshot: Equatable {
+        var entries: [ModelEntry] = []
+        var rateText = ""
+        var siteRate: Double?
+        var ready = false
+    }
+    private struct SortItem: Sendable {
+        let offset: Int
+        let id: String
+        let name: String
+        let context: Int?
+    }
+    private struct Work: Sendable {
+        let instanceID: String
+        let items: [SortItem]
+    }
+    private struct Value: Sendable {
+        let order: [Int]
+        let rateText: String
+        let siteRate: Double?
+    }
+    private struct Request {
+        let instance: ProviderInstance
+        let entries: [ModelEntry]
+        let pricingRevision: Int
+        let generation: UInt64
+    }
+    @Published private(set) var snapshot = Snapshot()
+    private var configured: Request?
+    private var pending: Request?
+    private var task: Task<Void, Never>?
+    private var generation: UInt64 = 0
+
+    func cancel() {
+        generation &+= 1; configured = nil; pending = nil
+        task?.cancel()
+        if snapshot != Snapshot() { snapshot = Snapshot() }
+        // Keep the physical slot until its worker has returned.
+    }
+    func project(for instance: ProviderInstance, entries: [ModelEntry], pricingRevision: Int, force: Bool = false) {
+        if !force, let old = configured, old.instance == instance,
+           old.entries == entries, old.pricingRevision == pricingRevision { return }
+        if configured?.instance.id != instance.id { cancel() }
+        generation &+= 1
+        let request = Request(instance: instance, entries: entries,
+                              pricingRevision: pricingRevision, generation: generation)
+        configured = request; pending = request
+        start()
+    }
+    private func start() {
+        guard task == nil, let request = pending else { return }
+        pending = nil
+        let work = Work(instanceID: request.instance.id, items: request.entries.enumerated().map {
+            SortItem(offset: $0.offset, id: $0.element.baseModel.id,
+                     name: $0.element.baseModel.displayName, context: $0.element.baseModel.contextWindow)
+        })
+        task = Task { [weak self] in
+            let value = await Self.build(work)
+            guard let self else { return }
+            self.task = nil
+            if !Task.isCancelled, self.generation == request.generation,
+               self.configured?.instance == request.instance,
+               ProviderConfigStore.shared.instance(for: request.instance.id) == request.instance,
+               ProviderConfigStore.shared.config.modelEntries.filter({ $0.providerInstanceId == request.instance.id }) == request.entries,
+               ProviderPricingService.shared.displayRevision(for: request.instance.id) == request.pricingRevision {
+                let result = Snapshot(entries: value.order.map { request.entries[$0] },
+                                      rateText: value.rateText, siteRate: value.siteRate, ready: true)
+                if self.snapshot != result { self.snapshot = result }
+            }
+            self.start()
+        }
+    }
+    nonisolated private static func build(_ work: Work) async -> Value {
+        let worker = Task.detached(priority: .userInitiated) {
+            let pricing = ProviderPricingService.shared
+            let manual = pricing.rateOverride(instanceId: work.instanceID)
+            let site = pricing.pricing(for: work.instanceID)?.exchangeRate
+            let text = manual.map { String(format: "%.2f · 手动", $0) }
+                ?? site.map { String(format: "%.2f · 站点", $0) }
+                ?? String(format: "%.2f · 默认", TurnCost.usdToCny)
+            // Same decorate/sort/undecorate rule as sortedByReleaseRank,
+            // without touching ProviderConfigStore or UI from this worker.
+            let order: [Int]
+            if work.items.count < 2 { order = work.items.map(\.offset) }
+            else {
+                let index = ModelsDevAPI.releaseIndex()
+                order = work.items.map { item in
+                    (item: item, rank: ModelReleaseIndex.rank(modelId: item.id,
+                        displayName: item.name, contextWindow: item.context, index: index))
+                }.sorted { a, b in
+                    if a.rank < b.rank { return true }
+                    if b.rank < a.rank { return false }
+                    return a.item.id < b.item.id
+                }.map { $0.item.offset }
+            }
+            return Value(order: order, rateText: text, siteRate: site)
+        }
+        return await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+    }
+    nonisolated static func hasCachedPricing(for id: String) async -> Bool {
+        let worker = Task.detached(priority: .utility) {
+            ProviderPricingService.shared.summary(for: id) != nil
+        }
+        return await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+    }
+}
+// END PROVIDER_DETAIL_DISPLAY_LOADER
+
+// BEGIN INLINE_CHAT_FORMAT_SELECTION
+/// UI-only expansion and a single-use selection ticket. It never reads keys,
+/// performs I/O or changes the global store; only an explicit new choice returns
+/// an updated copy of the CURRENT instance supplied at commit time.
+struct ProviderChatFormatSelection {
+    private(set) var expandedInstanceID: String?
+
+    static func supports(_ instance: ProviderInstance) -> Bool {
+        (instance.providerType == .openAI || instance.providerType == .openAIResponses)
+            && instance.credentialType == .apiKey
+    }
+
+    static func mode(for instance: ProviderInstance) -> ProviderChatAPIMode {
+        instance.chatAPIFormatMode
+            ?? (instance.providerType == .openAIResponses ? .responses : .chatCompletions)
+    }
+
+    mutating func toggle(for instance: ProviderInstance) {
+        guard Self.supports(instance) else { cancel(); return }
+        expandedInstanceID = expandedInstanceID == instance.id ? nil : instance.id
+    }
+
+    mutating func cancel() {
+        expandedInstanceID = nil
+    }
+
+    mutating func takeSelection(_ mode: ProviderChatAPIMode, instanceID: String,
+                               current: ProviderInstance?) -> ProviderInstance? {
+        guard expandedInstanceID == instanceID else { return nil }
+        // Consume before any publication; a repeated tap cannot save twice.
+        expandedInstanceID = nil
+        guard var updated = current, updated.id == instanceID,
+              Self.supports(updated), Self.mode(for: updated) != mode else { return nil }
+        // Preserve all unrelated, possibly concurrently edited settings.
+        updated.chatAPIFormatMode = mode
+        updated.providerType = mode == .responses ? .openAIResponses : .openAI
+        return updated
+    }
+}
+// END INLINE_CHAT_FORMAT_SELECTION
+
 /// Detail view for a single ProviderInstance.
 /// Allows editing label, managing credential, viewing/hiding models, and deleting.
 struct ProviderInstanceDetailView: View {
     let instanceId: String
     @ObservedObject private var store = ProviderConfigStore.shared
-    /// [T-quota-multikey-perkey] The per-key rows fill in as each query lands,
-    /// so the view has to observe the service — without this the data arrived
-    /// and the screen kept showing 未查询 until something else redrew it.
-    @ObservedObject private var quotaService = ProviderQuotaService.shared
+    /// Display notifications are scoped to this instance. A balance update
+    /// elsewhere must not invalidate the whole detail view.
+    private let quotaService = ProviderQuotaService.shared
     @Environment(\.dismiss) private var dismiss
 
     @State private var detectedChatFormat = "自动"
+    @State private var chatFormatSelection = ProviderChatFormatSelection()
     private func chatFormatUpdates() -> AsyncStream<Void> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let observer = NotificationCenter.default.addObserver(forName: ProviderChatAPIHistory.didChange,
@@ -210,7 +404,9 @@ struct ProviderInstanceDetailView: View {
     /// Cached projection only: no Keychain/ring/storage reads during body.
     private var quotaRowsSnapshot: [ProviderQuotaService.KeyQuota] { quotaDetail.snapshot.rows }
     private var keyUsageById: [String: String] { quotaDetail.snapshot.usage }
-    @ObservedObject private var pricingService = ProviderPricingService.shared
+    private let pricingService = ProviderPricingService.shared
+    @StateObject private var detailDisplay = ProviderDetailDisplayLoader()
+    @AppStorage(TurnCost.rateKey) private var displayDefaultRate: Double = 7.3
     @State private var showRateOverride = false
     /// [T-quota-perkey-token] Which key's access token is being edited. Each
     /// key can belong to a DIFFERENT site account (the reported case: one
@@ -222,13 +418,15 @@ struct ProviderInstanceDetailView: View {
     @AppStorage(ProviderQuotaService.lowThresholdDefaultsKey) private var quotaLowThreshold: Double = 3
 
     private func pricingRateText(_ instance: ProviderInstance) -> String {
-        if let rate = pricingService.rateOverride(instanceId: instance.id) {
-            return String(format: "%.2f · 手动", rate)
-        }
-        if let rate = pricingService.pricing(for: instance.id)?.exchangeRate {
-            return String(format: "%.2f · 站点", rate)
-        }
-        return String(format: "%.2f · 默认", TurnCost.usdToCny)
+        detailDisplay.snapshot.rateText.isEmpty ? "读取中…" : detailDisplay.snapshot.rateText
+    }
+
+    private func projectDetailDisplay(_ instance: ProviderInstance, force: Bool = false) {
+        guard quotaVisible else { return }
+        // Capture value types once per data change. Never rank/sort in body.
+        let entries = store.config.modelEntries.filter { $0.providerInstanceId == instance.id }
+        detailDisplay.project(for: instance, entries: entries,
+            pricingRevision: pricingService.displayRevision(for: instance.id), force: force)
     }
 
     private var instance: ProviderInstance? {
@@ -247,19 +445,39 @@ struct ProviderInstanceDetailView: View {
                         // loaded by `reloadQuotaRows` off the main thread.
                         quotaVisible = true
                         reloadQuotaRows(instance)
+                        projectDetailDisplay(instance)
                     }
                     .onReceive(NotificationCenter.default.publisher(for: ProviderMultiKeyManager.didChange)) { note in
                         guard quotaVisible, note.object == nil || note.object as? String == instance.id else { return }
                         reloadQuotaRows(instance)
                     }
-                    .onChange(of: quotaService.revision) { _ in
-                        if quotaVisible { quotaDetail.project(for: instance) }
+                    .onReceive(NotificationCenter.default.publisher(for: ProviderQuotaService.displayDidChange)
+                        .receive(on: DispatchQueue.main)) { note in
+                        guard quotaVisible, note.object == nil || note.object as? String == instance.id else { return }
+                        quotaDetail.project(for: instance)
                     }
                     .onChange(of: quotaLowThreshold) { _ in
                         if quotaVisible { quotaDetail.project(for: instance) }
                     }
                     .onChange(of: instance) { current in
-                        if quotaVisible { reloadQuotaRows(current) }
+                        if !ProviderChatFormatSelection.supports(current) {
+                            closeChatFormatOptions(reason: "scope_changed")
+                        }
+                        if quotaVisible {
+                            reloadQuotaRows(current)
+                            projectDetailDisplay(current)
+                        }
+                    }
+                    .onChange(of: store.modelSnapshotRevision) { _ in
+                        projectDetailDisplay(instance)
+                    }
+                    .onChange(of: displayDefaultRate) { _ in
+                        projectDetailDisplay(instance, force: true)
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: ProviderPricingService.displayDidChange)
+                        .receive(on: DispatchQueue.main)) { note in
+                        guard note.object == nil || note.object as? String == instance.id else { return }
+                        projectDetailDisplay(instance)
                     }
                     .onChange(of: store.authRevision) { _ in
                         if quotaVisible { reloadQuotaRows(instance) }
@@ -273,7 +491,9 @@ struct ProviderInstanceDetailView: View {
                     // in the chat path, so a slow/unreachable site cannot
                     // delay sending a message.
                     .task(id: instance.id) {
-                        guard pricingService.summary(for: instance.id) == nil else { return }
+                        let cached = await ProviderDetailDisplayLoader.hasCachedPricing(for: instance.id)
+                        guard !Task.isCancelled, !cached,
+                              store.instance(for: instance.id) == instance else { return }
                         _ = try? await pricingService.refresh(for: instance)
                     }
             } else {
@@ -282,15 +502,26 @@ struct ProviderInstanceDetailView: View {
             }
         }
         .onDisappear {
+            closeChatFormatOptions(reason: "disappear")
             quotaVisible = false
             quotaDetail.cancel()
+            detailDisplay.cancel()
         }
         .onChange(of: instanceId) { _ in
+            closeChatFormatOptions(reason: "instance_changed")
             quotaDetail.cancel()
-            if quotaVisible, let current = instance { reloadQuotaRows(current) }
+            detailDisplay.cancel()
+            if quotaVisible, let current = instance {
+                reloadQuotaRows(current)
+                projectDetailDisplay(current)
+            }
         }
         .onChange(of: instance?.id) { id in
-            if id == nil { quotaDetail.cancel() }
+            if id == nil {
+                closeChatFormatOptions(reason: "instance_removed")
+                quotaDetail.cancel()
+                detailDisplay.cancel()
+            }
         }
         .navigationTitle(instance?.label ?? "Provider")
         .navigationBarTitleDisplayMode(.inline)
@@ -406,7 +637,7 @@ struct ProviderInstanceDetailView: View {
         .sheet(isPresented: $showRateOverride) {
             if let instance = instance {
                 RateOverrideSheet(instanceId: instance.id,
-                                  siteRate: pricingService.pricing(for: instance.id)?.exchangeRate)
+                                  siteRate: detailDisplay.snapshot.siteRate)
             }
         }
         .sheet(item: $quotaTokenTarget) { row in
@@ -632,28 +863,7 @@ struct ProviderInstanceDetailView: View {
             // MARK: API Format (OpenAI only)
             if (instance.providerType == .openAI || instance.providerType == .openAIResponses)
                 && instance.credentialType == .apiKey {
-                Section {
-                    Picker("API 格式", selection: Binding(
-                        get: { instance.chatAPIFormatMode ?? (instance.providerType == .openAIResponses ? .responses : .chatCompletions) },
-                        set: { mode in
-                            var updated = instance
-                            updated.chatAPIFormatMode = mode
-                            updated.providerType = mode == .responses ? .openAIResponses : .openAI
-                            store.updateInstance(updated)
-                        }
-                    )) {
-                        Text(instance.chatAPIFormatMode == .automatic ? detectedChatFormat : "自动").tag(ProviderChatAPIMode.automatic)
-                        Text("Chat Completions").tag(ProviderChatAPIMode.chatCompletions)
-                        Text("Responses API").tag(ProviderChatAPIMode.responses)
-                    }
-                    .task(id: instance) {
-                        for await _ in chatFormatUpdates() {
-                            let status = await ProviderChatAPI.status(for: instance)
-                            guard !Task.isCancelled else { return }
-                            detectedChatFormat = status
-                        }
-                    }
-                }
+                chatFormatSection(instance)
             }
 
             // MARK: Codex Client Mask [T-codex-client-mask]
@@ -662,6 +872,11 @@ struct ProviderInstanceDetailView: View {
             // /v1/responses. Chat Completions instances have no such path.
             if instance.providerType == .openAIResponses {
                 codexClientMaskSection(instance)
+            }
+
+            // MARK: Claude Code Client Mask (Anthropic API key only)
+            if instance.providerType == .anthropic && instance.credentialType == .apiKey {
+                claudeCodeClientMaskSection(instance)
             }
 
             // MARK: Azure OpenAI [T-ios-azure-openai]
@@ -714,7 +929,7 @@ struct ProviderInstanceDetailView: View {
             // what makes the pattern easy to get right.
             ThinkingRulesSection(
                 instanceId: instance.id,
-                sampleModelId: store.entries(for: instance.id).first?.baseModel.id,
+                sampleModelId: detailDisplay.snapshot.entries.first?.baseModel.id,
                 editorRequest: $thinkingEditorRequest
             )
 
@@ -1020,7 +1235,7 @@ struct ProviderInstanceDetailView: View {
         } else {
             ForEach(rows) { row in
                 Button {
-                    quotaTokenTarget = row
+                    quotaTokenTarget = quotaDetail.row(for: row.id)
                 } label: {
                     HStack(spacing: 6) {
                         quotaKeyRow(row)
@@ -1295,6 +1510,124 @@ struct ProviderInstanceDetailView: View {
         Task { await store.refreshModels(for: instance) }
     }
 
+    // BEGIN INLINE_CHAT_FORMAT_UI
+    // Keep this chooser inside the existing List. No Picker, NavigationLink,
+    // menu, sheet, pop/push bridge or delayed configuration write is involved.
+    @ViewBuilder
+    private func chatFormatSection(_ instance: ProviderInstance) -> some View {
+        Section {
+            Button {
+                toggleChatFormatOptions(instanceID: instance.id)
+            } label: {
+                HStack(spacing: 12) {
+                    Text("API 格式")
+                    Spacer(minLength: 8)
+                    Text(chatFormatTitle(ProviderChatFormatSelection.mode(for: instance), instance: instance))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                    Image(systemName: chatFormatSelection.expandedInstanceID == instance.id
+                          ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("provider.api-format.toggle")
+            .accessibilityLabel(Text("API 格式"))
+            .accessibilityValue(Text(chatFormatTitle(ProviderChatFormatSelection.mode(for: instance), instance: instance)))
+            .accessibilityHint(Text("在当前页面展开或收起选项，不会更改设置"))
+
+            if chatFormatSelection.expandedInstanceID == instance.id {
+                ForEach(ProviderChatAPIMode.allCases, id: \.self) { mode in
+                    Button {
+                        selectChatFormat(mode, instanceID: instance.id)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Text(chatFormatTitle(mode, instance: instance))
+                            Spacer(minLength: 8)
+                            if ProviderChatFormatSelection.mode(for: instance) == mode {
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(.accentColor)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("provider.api-format.option.\(mode.rawValue)")
+                    .accessibilityAddTraits(ProviderChatFormatSelection.mode(for: instance) == mode ? .isSelected : [])
+                    .onAppear {
+                        if mode == .automatic {
+                            AppLogger(category: "ProviderFormatUI").info("options_visible id=\(instance.id.prefix(8))")
+                        }
+                    }
+                }
+                Button("取消") { closeChatFormatOptions(reason: "cancel") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("provider.api-format.cancel")
+            }
+        }
+        .task(id: instance) {
+            for await _ in chatFormatUpdates() {
+                let status = await ProviderChatAPI.status(for: instance)
+                guard !Task.isCancelled,
+                      store.instance(for: instance.id) == instance else { return }
+                detectedChatFormat = status
+            }
+        }
+    }
+
+    private func chatFormatTitle(_ mode: ProviderChatAPIMode, instance: ProviderInstance) -> String {
+        switch mode {
+        case .automatic: return instance.chatAPIFormatMode == .automatic ? detectedChatFormat : "自动"
+        case .chatCompletions: return "Chat Completions"
+        case .responses: return "Responses API"
+        }
+    }
+
+    private func toggleChatFormatOptions(instanceID: String) {
+        guard self.instanceId == instanceID,
+              let current = store.instance(for: instanceID),
+              ProviderChatFormatSelection.supports(current) else {
+            closeChatFormatOptions(reason: "unavailable")
+            return
+        }
+        chatFormatSelection.toggle(for: current)
+        let expanded = chatFormatSelection.expandedInstanceID == instanceID
+        AppLogger(category: "ProviderFormatUI").info("toggle id=\(instanceID.prefix(8)) expanded=\(expanded)")
+    }
+
+    private func closeChatFormatOptions(reason: String) {
+        guard let id = chatFormatSelection.expandedInstanceID else { return }
+        chatFormatSelection.cancel()
+        AppLogger(category: "ProviderFormatUI").info("close id=\(id.prefix(8)) reason=\(reason)")
+    }
+
+    private func selectChatFormat(_ mode: ProviderChatAPIMode, instanceID: String) {
+        guard self.instanceId == instanceID else {
+            closeChatFormatOptions(reason: "stale_tap")
+            return
+        }
+        // Read and merge on this action's main actor, with no await/dispatch gap.
+        // Never overwrite a newer URL/label/mask/key setting using the row snapshot.
+        let current = store.instance(for: instanceID)
+        guard let updated = chatFormatSelection.takeSelection(mode, instanceID: instanceID,
+                                                              current: current) else {
+            AppLogger(category: "ProviderFormatUI").info("selection_no_write id=\(instanceID.prefix(8)) mode=\(mode.rawValue)")
+            return
+        }
+        AppLogger(category: "ProviderFormatUI").info("update_begin id=\(instanceID.prefix(8)) mode=\(mode.rawValue)")
+        store.updateInstance(updated)
+        // This is an in-memory readback, NOT a durable-write success receipt.
+        let readback = store.instance(for: instanceID)
+        let matched = readback?.chatAPIFormatMode == mode && readback?.providerType == updated.providerType
+        AppLogger(category: "ProviderFormatUI").info("update_end id=\(instanceID.prefix(8)) mode=\(mode.rawValue) memory_match=\(matched)")
+    }
+    // END INLINE_CHAT_FORMAT_UI
+
     // MARK: - Custom Base URL
 
     private func customBaseURLPlaceholder(_ instance: ProviderInstance) -> String {
@@ -1383,6 +1716,37 @@ struct ProviderInstanceDetailView: View {
             Text(AppLocalized("为 Responses 请求改用 Codex 客户端标识，适配仅允许 Codex 的中转。开启后会覆盖该供应商的自定义 User-Agent；官方 ChatGPT/Codex 登录不受影响。"))
         }
     }
+
+    // BEGIN CLAUDE_CODE_CLIENT_MASK_UI
+    private func claudeCodeClientMaskSection(_ instance: ProviderInstance) -> some View {
+        Section {
+            Toggle(AppLocalized("伪装 Claude Code 端"), isOn: Binding(
+                get: { instance.claudeCodeClientMask },
+                set: { on in
+                    setClaudeCodeClientMask(on, instanceID: instance.id)
+                }
+            ))
+            .accessibilityIdentifier("provider.claude-code-mask")
+        } footer: {
+            Text(AppLocalized("仅为此供应商的 Anthropic API Key 请求添加 Claude Code 系统首块，保留原系统指令和工具。默认关闭，不添加 beta 请求头，不更改自定义 User-Agent；Claude OAuth 登录和 Codex 伪装不受影响。"))
+        }
+    }
+
+    private func setClaudeCodeClientMask(_ enabled: Bool, instanceID: String) {
+        // Merge only this setting into the current instance. A stale row must
+        // not overwrite keys, URL, format, or another account's settings.
+        guard self.instanceId == instanceID,
+              var updated = store.instance(for: instanceID),
+              updated.providerType == .anthropic,
+              updated.credentialType == .apiKey,
+              updated.claudeCodeClientMask != enabled else { return }
+        updated.claudeCodeClientMask = enabled
+        store.updateInstance(updated)
+        let matched = store.instance(for: instanceID)?.claudeCodeClientMask == enabled
+        // In-memory readback only; persistence/restart has separate tests.
+        AppLogger(category: "Provider").info("claudeCodeClientMask id=\(instanceID.prefix(8)) enabled=\(enabled) memory_match=\(matched)")
+    }
+    // END CLAUDE_CODE_CLIENT_MASK_UI
 
     private func customUserAgentSection(_ instance: ProviderInstance) -> some View {
         Section {
@@ -1513,9 +1877,14 @@ struct ProviderInstanceDetailView: View {
 
     @ViewBuilder
     private func modelListSection(_ instance: ProviderInstance) -> some View {
-        let entries = store.entries(for: instance.id)
+        let entries = detailDisplay.snapshot.entries
 
-        if entries.isEmpty {
+        if !detailDisplay.snapshot.ready {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("正在整理模型…").font(.caption).foregroundStyle(.secondary)
+            }
+        } else if entries.isEmpty {
             VStack(spacing: 8) {
                 Text("No models")
                     .font(.caption)

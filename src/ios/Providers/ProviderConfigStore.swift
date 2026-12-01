@@ -1464,6 +1464,7 @@ final class ProviderConfigStore: ObservableObject {
         if !instance.providerType.isDomesticSubscription, let ua = instance.effectiveCustomUserAgent {
             dict["customUserAgent"] = ua
         }
+        if instance.claudeCodeClientMask { dict["claudeCodeClientMask"] = true }
         guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]),
               let json = String(data: data, encoding: .utf8) else { return nil }
         return json
@@ -1513,6 +1514,7 @@ final class ProviderConfigStore: ObservableObject {
         // [T-codex-client-mask] Optional; absent in old exports → off, so an
         // older backup restores exactly the behavior it was taken with.
         let codexClientMask = dict["codexClientMask"] as? Bool ?? false
+        guard let claudeCodeClientMask = try? ProviderClaudeCodeMaskStorage.importedFlag(dict) else { return nil }
         var instance = ProviderInstance(
             label: resolvedLabel,
             providerType: providerType,
@@ -1520,7 +1522,8 @@ final class ProviderConfigStore: ObservableObject {
             customBaseURL: customBaseURL,
             appendV1Suffix: appendV1,
             customUserAgent: customUserAgent,
-            codexClientMask: codexClientMask
+            codexClientMask: codexClientMask,
+            claudeCodeClientMask: claudeCodeClientMask
         )
         var importedSubscriptionSlots: [String] = []
         var subscriptionPublished = false

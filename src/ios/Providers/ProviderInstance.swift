@@ -77,6 +77,9 @@ struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {
     /// byte-identical prior behavior, and it never applies to the official
     /// ChatGPT/Codex OAuth backend (that one already speaks the real protocol).
     var codexClientMask: Bool
+    /// Opt-in Anthropic API-key request identity; dormant for other protocols
+    /// and OAuth. Missing in old configurations means off.
+    var claudeCodeClientMask: Bool
 
     init(
         id: String = UUID().uuidString,
@@ -97,7 +100,8 @@ struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {
         subscriptionAutoFailover: Bool = true,
         subscriptionAutoCheckin: Bool = true,
         codexClientMask: Bool = false,
-        chatAPIFormatMode: ProviderChatAPIMode? = nil
+        chatAPIFormatMode: ProviderChatAPIMode? = nil,
+        claudeCodeClientMask: Bool = false
     ) {
         self.id = id
         self.label = label
@@ -118,6 +122,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {
         self.subscriptionAutoFailover = subscriptionAutoFailover
         self.subscriptionAutoCheckin = subscriptionAutoCheckin
         self.codexClientMask = codexClientMask
+        self.claudeCodeClientMask = claudeCodeClientMask
     }
 
     // MARK: - Codable (manual, for backwards compatibility)
@@ -127,7 +132,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {
         case imageEndpointMode, imageEndpointResolved, customUserAgent, azureMode, chatAPIFormatMode
         case subscriptionAccountIds, subscriptionActiveAccountId, subscriptionAutoFailover
         case subscriptionAutoCheckin
-        case codexClientMask
+        case codexClientMask, claudeCodeClientMask
     }
 
     init(from decoder: Decoder) throws {
@@ -172,6 +177,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {
         // [T-codex-client-mask] Additive + optional: old data has no key → off,
         // so every existing instance keeps its exact prior request shape.
         codexClientMask = (try? c.decodeIfPresent(Bool.self, forKey: .codexClientMask)) ?? false
+        claudeCodeClientMask = (try? c.decodeIfPresent(Bool.self, forKey: .claudeCodeClientMask)) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -196,6 +202,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {
         // [T-codex-client-mask] Same discipline: only write the key when on, so
         // off-instances and their backups stay byte-identical to pre-change blobs.
         if codexClientMask { try c.encode(codexClientMask, forKey: .codexClientMask) }
+        if claudeCodeClientMask { try c.encode(true, forKey: .claudeCodeClientMask) }
         // [T-subscription-multi-account] Only serialize for subscriptions that
         // actually use the list, so existing single-account blobs keep their
         // exact previous shape (no sync churn, no last-writer-wins noise).
@@ -626,3 +633,59 @@ enum SubscriptionConfigurationStorage {
     }
 }
 // END SUBSCRIPTION_CONFIGURATION_STORAGE
+
+// BEGIN CLAUDE_CODE_MASK_STORAGE
+/// Non-secret setting in V3's existing extras_json. Do not add a second
+/// settings store/schema column, or lose the switch when SQLite hydrates JSON.
+/// Unknown fields survive by value; no-op merges preserve their exact bytes.
+enum ProviderClaudeCodeMaskStorage {
+    static let key = "claudeCodeClientMask"
+    enum Invalid: Error { case object }
+    private struct Field: Decodable { let claudeCodeClientMask: Bool }
+
+    private static func object(_ raw: String?) throws -> [String: Any] {
+        guard let raw else { return [:] }
+        guard let value = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]
+        else { throw Invalid.object }
+        return value
+    }
+    private static func flag(in object: [String: Any]) throws -> Bool? {
+        guard object[key] != nil else { return nil }
+        // JSONDecoder rejects null, strings and numeric 0/1 rather than
+        // interpreting malformed data as permission to impersonate a client.
+        let data = try JSONSerialization.data(withJSONObject: [key: object[key]!])
+        return try JSONDecoder().decode(Field.self, from: data).claudeCodeClientMask
+    }
+    private static func encode(_ object: [String: Any]) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+    }
+
+    static func importedFlag(_ fields: [String: Any]) throws -> Bool {
+        try flag(in: fields) ?? false
+    }
+    static func merging(_ instance: ProviderInstance, into old: String?) throws -> String? {
+        var value = try object(old)
+        let previous = try flag(in: value)
+        // Legacy absent/off remains byte-identical. After ever writing this
+        // field, retain an explicit false so a newer off reaches other devices.
+        guard instance.claudeCodeClientMask || previous != nil else { return old }
+        if previous == instance.claudeCodeClientMask { return old }
+        value[key] = instance.claudeCodeClientMask
+        return try encode(value)
+    }
+    static func applying(_ extras: String?, to original: ProviderInstance) throws -> ProviderInstance {
+        var instance = original
+        instance.claudeCodeClientMask = try flag(in: object(extras)) ?? false
+        return instance
+    }
+    static func mergingInbound(_ incoming: String?, preserving local: String?) throws -> String? {
+        var value = try object(incoming)
+        if try flag(in: value) != nil { return incoming } // explicit true OR false wins
+        guard let localFlag = try flag(in: object(local)) else { return incoming }
+        // Preserve only our missing setting. Do not resurrect other local
+        // fields deleted/changed by a valid newer inbound record.
+        value[key] = localFlag
+        return try encode(value)
+    }
+}
+// END CLAUDE_CODE_MASK_STORAGE

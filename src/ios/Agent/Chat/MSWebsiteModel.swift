@@ -155,6 +155,249 @@ enum MSWebsiteModel {
             String(prefix.dropLast("website/".count)) + "website-selection.json", limit: Pack.manifestLimit))
     }
 
+    // Invoked on MiniSightAssetCatalog.io. Keeps the same costume identity and
+    // poster; only authenticated retained website parts can make an upgrade.
+    // Internal fault seams are nil in production, and never accept cancellation
+    // after beginCommit has won the MiniSightAssetOperation lock.
+    enum ActionUpgradeStep: Equatable {
+        case generationInstalled, wrote(Int), verified, restoring(Int)
+    }
+    struct ActionUpgradeRollbackFailure: LocalizedError {
+        let original: Error
+        let failures: [String]
+        var errorDescription: String? {
+            "动作升级失败：\(original.localizedDescription)；恢复未完成：\(failures.joined(separator: "; "))"
+        }
+    }
+    final class ActionUpgradeCandidate {
+        let stage: URL
+        let current, costume, manifest, selection, capabilities: Data
+        let id, generation: String
+        let stagedHashes: [String: String]
+        fileprivate init(stage: URL, current: Data, costume: Data, manifest: Data,
+             selection: Data, capabilities: Data, id: String, generation: String,
+             stagedHashes: [String: String]) {
+            self.stage = stage; self.current = current; self.costume = costume
+            self.manifest = manifest; self.selection = selection; self.capabilities = capabilities
+            self.id = id; self.generation = generation; self.stagedHashes = stagedHashes
+        }
+        deinit { try? FileManager.default.removeItem(at: stage) }
+    }
+    private static func upgradeStageHashes(_ stage: URL, id: String, selection: Selection,
+        operation: MiniSightAssetOperation) throws -> [String: String] {
+        let manifestData = try Pack.read(stage, "actions.json", limit: Pack.manifestLimit)
+        let manifest = try Pack.parse(manifestData)
+        let selectionData = try Pack.read(stage, "website-selection.json", limit: Pack.manifestLimit)
+        let capabilitiesData = try Pack.read(stage, "website-capabilities.json", limit: Pack.manifestLimit)
+        let capabilities = try JSONDecoder().decode(Capabilities.self, from: capabilitiesData)
+        let actions = ["idle", "walkLeft", "walkRight", "jump", "wave"] + interactionActions.map(\.name)
+        guard manifest.id == id, try JSONDecoder().decode(Selection.self, from: selectionData) == selection,
+              capabilities.schema == 1, capabilities.adapter == selection.bodyAdapter,
+              capabilities.outfitID == selection.outfitID, capabilities.dynamicExpressions,
+              manifest.clips.count == actions.count, capabilities.actions.count == actions.count,
+              Set(capabilities.actions.map(\.action)) == Set(actions),
+              Set(capabilities.actions.map(\.clipID)).count == actions.count else { throw Unsupported.version }
+        for clip in manifest.clips {
+            guard let capability = capabilities.actions.first(where: { $0.clipID == clip.id }),
+                  capability.role == clip.role, capability.frameCount == clip.frames.count,
+                  abs(capability.duration - clip.frames.reduce(0.0, { $0 + $1.duration })) < 1e-6,
+                  clip.id == (capability.action == "idle" ? selection.outfitID : selection.outfitID + "-" + capability.action)
+                else { throw Unsupported.version }
+        }
+        var hashes = ["actions.json": digest(manifestData), "website-selection.json": digest(selectionData),
+                      "website-capabilities.json": digest(capabilitiesData)]
+        for path in Set(manifest.clips.flatMap(\.frames).map(\.file)).sorted() {
+            try operation.check()
+            guard path.hasPrefix("frames/") else { throw Unsupported.version }
+            hashes[path] = digest(try Pack.read(stage, path, limit: MiniSightAssetCatalog.maxInputBytes))
+        }
+        return hashes
+    }
+    // The immutable frame generation and BOTH metadata revisions form the
+    // completion marker. A process dying after any earlier write is eligible
+    // for authenticated re-generation on the next force refresh, even if the
+    // selection adapter was already v3. This is recoverability, not five-file
+    // atomicity; no currently selected character may be replaced.
+    private static func actionUpgradeComplete(_ manifest: Pack.Manifest, capability: Capabilities,
+        selection: Selection, current: MiniSightAssetCatalog.Metadata,
+        costume: MiniSightAssetCatalog.Metadata) -> Bool {
+        let names = ["idle", "walkLeft", "walkRight", "jump", "wave"] + interactionActions.map(\.name)
+        guard selection.bodyAdapter == "whale-rigid-actions-v3",
+              capability.adapter == selection.bodyAdapter,
+              manifest.clips.count == names.count, capability.actions.count == names.count,
+              Set(capability.actions.map(\.action)) == Set(names),
+              Set(capability.actions.map(\.clipID)).count == names.count,
+              let first = manifest.clips.first?.frames.first?.file,
+              let generation = first.split(separator: "/").first.map(String.init),
+              generation.hasPrefix("actions-v3-") else { return false }
+        let revision = String(generation.dropFirst("actions-v3-".count))
+        guard UUID(uuidString: revision) != nil,
+              current.revision == revision, costume.revision == revision else { return false }
+        for clip in manifest.clips {
+            guard let action = capability.actions.first(where: { $0.clipID == clip.id }),
+                  clip.role == action.role, clip.frames.count == action.frameCount,
+                  abs(action.duration - clip.frames.reduce(0.0, { $0 + $1.duration })) < 1e-6,
+                  clip.id == (action.action == "idle" ? selection.outfitID : selection.outfitID + "-" + action.action),
+                  clip.frames.allSatisfy({ $0.file.hasPrefix(generation + "/frames/") }) else { return false }
+        }
+        return true
+    }
+    static func prepareCurrentActionUpgrade(operation: MiniSightAssetOperation,
+        progress: ((Checkpoint) -> Void)? = nil) throws -> ActionUpgradeCandidate? {
+        try operation.check()
+        let root = MiniSightPetFile.directory
+        let current = try Pack.read(root, "pet.json", limit: 16 * 1024)
+        let meta = try JSONDecoder().decode(MiniSightAssetCatalog.Metadata.self, from: current)
+        guard meta.valid, meta.actionPack == "actionpacks/\(meta.id)/actions.json",
+              meta.layoutVersion == 1, meta.selectedVariant == 0 else { return nil }
+        let prefix = "actionpacks/\(meta.id)/"
+        let selectionData = try Pack.read(root, prefix + "website-selection.json", limit: Pack.manifestLimit)
+        let selected = try JSONDecoder().decode(Selection.self, from: selectionData)
+        // Both adapters may be seen after an interrupted update. Only the
+        // authenticated same-character source may complete that update.
+        guard ["whale-rigid-expressions-v2", "whale-rigid-actions-v3"].contains(selected.bodyAdapter),
+              selected.sourceModelSHA256 == releaseManifests["originals/model.json"],
+              selected.dynamicExpressions else { return nil }
+        guard selected.schema == 1, token(selected.figureID), outfitToken(selected.outfitID) else { throw Unsupported.version }
+        let capabilitiesData = try Pack.read(root, prefix + "website-capabilities.json", limit: Pack.manifestLimit)
+        let capability = try JSONDecoder().decode(Capabilities.self, from: capabilitiesData)
+        guard capability.schema == 1,
+              ["whale-rigid-expressions-v2", "whale-rigid-actions-v3"].contains(capability.adapter),
+              capability.outfitID == selected.outfitID, capability.dynamicExpressions else { throw Unsupported.version }
+        let costume = try Pack.read(root, "costumes/\(meta.id).json", limit: 16 * 1024)
+        let stored = try JSONDecoder().decode(MiniSightAssetCatalog.Metadata.self, from: costume)
+        // activate() legitimately gives pet.json a different revision. No other
+        // metadata difference is allowed, including outfit/identity/layout data.
+        var comparable = meta; comparable.revision = stored.revision
+        guard stored.valid, stored == comparable else { throw Unsupported.version }
+        let manifest = try Pack.read(root, prefix + "actions.json", limit: Pack.manifestLimit)
+        let installed = try Pack.parse(manifest)
+        guard installed.id == meta.id else { throw Unsupported.version }
+        if actionUpgradeComplete(installed, capability: capability, selection: selected,
+            current: meta, costume: stored) { return nil }
+        let stage = try Pack.temporary()
+        var retained = false
+        defer { if !retained { try? FileManager.default.removeItem(at: stage) } }
+        try snapshot({ try Pack.read(root, prefix + "website/" + $0, limit: $1) }, stage, operation)
+        progress?(.snapshotted); try operation.check()
+        guard try releaseProfile(stage) else { throw Unsupported.version }
+        struct Figure: Decodable { let id: String }
+        let figure = try JSONDecoder().decode(Figure.self, from: Pack.read(stage, "website/originals/figure.json", limit: Pack.manifestLimit))
+        guard figure.id == selected.figureID else { throw Unsupported.version }
+        let outfit = try render(stage, meta.id, operation, outfitID: selected.outfitID, release: true, progress: progress)
+        guard outfit == selected.outfitID else { throw Unsupported.version }
+        let nextSelection = Selection(schema: selected.schema, figureID: selected.figureID, outfitID: outfit,
+            sourceModelSHA256: selected.sourceModelSHA256, bodyAdapter: "whale-rigid-actions-v3", dynamicExpressions: true)
+        try Pack.save(JSONEncoder().encode(nextSelection), root: stage, path: "website-selection.json")
+        _ = try Pack.validate(stage, operation: operation)
+        let hashes = try upgradeStageHashes(stage, id: meta.id, selection: nextSelection, operation: operation)
+        let generation = "actions-v3-" + UUID().uuidString
+        retained = true
+        return ActionUpgradeCandidate(stage: stage, current: current, costume: costume, manifest: manifest,
+            selection: selectionData, capabilities: capabilitiesData, id: meta.id, generation: generation, stagedHashes: hashes)
+    }
+    static func commitCurrentActionUpgrade(_ candidate: ActionUpgradeCandidate,
+        operation: MiniSightAssetOperation, progress: ((Checkpoint) -> Void)? = nil,
+        fault: ((ActionUpgradeStep) throws -> Void)? = nil) throws {
+        try operation.check()
+        let root = MiniSightPetFile.directory, stage = candidate.stage
+        let prefix = "actionpacks/\(candidate.id)/"
+        // beforeCommit is still cancellable, including its synchronous test seam.
+        progress?(.beforeCommit); try operation.check()
+        let oldSelection = try JSONDecoder().decode(Selection.self, from: candidate.selection)
+        let expectedSelection = Selection(schema: oldSelection.schema, figureID: oldSelection.figureID,
+            outfitID: oldSelection.outfitID, sourceModelSHA256: oldSelection.sourceModelSHA256,
+            bodyAdapter: "whale-rigid-actions-v3", dynamicExpressions: true)
+        guard try upgradeStageHashes(stage, id: candidate.id, selection: expectedSelection,
+            operation: operation) == candidate.stagedHashes else { throw Unsupported.version }
+        // Typed decoding: a changed stage must throw, never trap via as!.
+        let rawManifest = try Pack.read(stage, "actions.json", limit: Pack.manifestLimit)
+        guard digest(rawManifest) == candidate.stagedHashes["actions.json"] else { throw Unsupported.version }
+        var manifest = try Pack.parse(rawManifest)
+        for ci in manifest.clips.indices {
+            for fi in manifest.clips[ci].frames.indices {
+                let path = manifest.clips[ci].frames[fi].file
+                guard path.hasPrefix("frames/") else { throw Unsupported.version }
+                manifest.clips[ci].frames[fi].file = candidate.generation + "/" + path
+            }
+        }
+        let nextManifest = try JSONEncoder().encode(manifest)
+        _ = try Pack.parse(nextManifest)
+        let nextSelection = try Pack.read(stage, "website-selection.json", limit: Pack.manifestLimit)
+        let nextCapabilities = try Pack.read(stage, "website-capabilities.json", limit: Pack.manifestLimit)
+        guard digest(nextSelection) == candidate.stagedHashes["website-selection.json"],
+              digest(nextCapabilities) == candidate.stagedHashes["website-capabilities.json"] else { throw Unsupported.version }
+        var current = try JSONDecoder().decode(MiniSightAssetCatalog.Metadata.self, from: candidate.current)
+        var costume = try JSONDecoder().decode(MiniSightAssetCatalog.Metadata.self, from: candidate.costume)
+        let revision = String(candidate.generation.dropFirst("actions-v3-".count))
+        guard UUID(uuidString: revision) != nil else { throw Unsupported.version }
+        current.revision = revision; costume.revision = revision
+        let updates: [(path: String, old: Data, next: Data)] = [
+            (prefix + "actions.json", candidate.manifest, nextManifest),
+            (prefix + "website-capabilities.json", candidate.capabilities, nextCapabilities),
+            (prefix + "website-selection.json", candidate.selection, nextSelection),
+            ("costumes/\(candidate.id).json", candidate.costume, try JSONEncoder().encode(costume)),
+            ("pet.json", candidate.current, try JSONEncoder().encode(current))]
+        let payload = stage.appendingPathComponent(candidate.generation, isDirectory: true)
+        try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: false)
+        try FileManager.default.moveItem(at: stage.appendingPathComponent("frames", isDirectory: true),
+            to: payload.appendingPathComponent("frames", isDirectory: true))
+        // Serial I/O queue + exact bytes for ALL five live files stops a stale
+        // prepare overwriting a later selection, outfit, revision, or pack edit.
+        for update in updates {
+            try operation.check()
+            guard try Pack.read(root, update.path, limit: Pack.manifestLimit) == update.old else { throw Unsupported.version }
+        }
+        let destination = root.appendingPathComponent(prefix + candidate.generation, isDirectory: true)
+        guard !FileManager.default.fileExists(atPath: destination.path) else { throw Unsupported.version }
+        try operation.beginCommit() // Cancellation linearization point; no checks can cancel below.
+        var attempted = 0
+        do {
+            try FileManager.default.moveItem(at: payload, to: destination)
+            try fault?(.generationInstalled)
+            // Verify complete immutable destination BEFORE publishing references.
+            for (path, hash) in candidate.stagedHashes where path.hasPrefix("frames/") {
+                guard digest(try Pack.read(root, prefix + candidate.generation + "/" + path,
+                    limit: MiniSightAssetCatalog.maxInputBytes)) == hash else { throw Unsupported.version }
+            }
+            for (index, update) in updates.enumerated() {
+                attempted = index + 1 // save may replace bytes and then fail verification.
+                try Pack.save(update.next, root: root, path: update.path)
+                try fault?(.wrote(index))
+            }
+            for update in updates {
+                guard try Pack.read(root, update.path, limit: Pack.manifestLimit) == update.next else { throw Unsupported.version }
+            }
+            try fault?(.verified)
+        } catch {
+            let original = error
+            var failures = [String]()
+            // Never short-circuit rollback: each attempted file gets its own
+            // restore and every old marker is read back, even after a failure.
+            for (index, update) in updates.prefix(attempted).enumerated() {
+                do {
+                    try fault?(.restoring(index))
+                    try Pack.save(update.old, root: root, path: update.path)
+                } catch { failures.append(update.path + ": " + error.localizedDescription) }
+            }
+            for update in updates {
+                do {
+                    guard try Pack.read(root, update.path, limit: Pack.manifestLimit) == update.old else { throw MiniSightAssetCatalog.Failure.verification }
+                } catch { failures.append("verify " + update.path + ": " + error.localizedDescription) }
+            }
+            // Keep the moved generation, including on rollback: a reader may
+            // already hold its manifest. Never mutate/delete in-flight frames.
+            if !failures.isEmpty { throw ActionUpgradeRollbackFailure(original: original, failures: failures) }
+            throw original
+        }
+        DispatchQueue.main.async { MiniSightAssetCatalog.publishChange() }
+    }
+    @discardableResult static func upgradeCurrentActionsIfNeeded(operation: MiniSightAssetOperation) throws -> Bool {
+        guard let candidate = try prepareCurrentActionUpgrade(operation: operation) else { return false }
+        try commitCurrentActionUpgrade(candidate, operation: operation)
+        return true
+    }
+
     private static func assemble(_ operation: MiniSightAssetOperation, outfitID: String? = nil, progress: ((Checkpoint) -> Void)? = nil, snapshot: (URL) throws -> Void) throws -> MiniSightAssetCatalog.Item {
         try operation.check()
         let stage = try Pack.temporary()
@@ -177,7 +420,7 @@ enum MSWebsiteModel {
         guard let title else { throw Unsupported.version }
         let selection = Selection(schema: 1, figureID: figure.id, outfitID: selectedOutfit,
             sourceModelSHA256: digest(try Pack.read(stage, "website/originals/model.json", limit: Pack.manifestLimit)),
-            bodyAdapter: coo ? MSWebsiteCooBank.adapter : (release ? "whale-rigid-expressions-v2" : "static-parts-v1"),
+            bodyAdapter: coo ? MSWebsiteCooBank.adapter : (release ? "whale-rigid-actions-v3" : "static-parts-v1"),
             dynamicExpressions: coo || release)
         try Pack.save(JSONEncoder().encode(selection), root: stage, path: "website-selection.json")
         progress?(.beforeCommit); try operation.check()
@@ -322,7 +565,16 @@ enum MSWebsiteModel {
         .init(name: "sleep", role: "sleep", frames: 24, fps: 8, category: nil),
         .init(name: "wake", role: "wake", frames: 24, fps: 12, category: nil),
         .init(name: "idleAlt", role: "idleAlt", frames: 24, fps: 12, category: "micro"),
-        .init(name: "music", role: "music", frames: 24, fps: 12, category: nil)
+        .init(name: "music", role: "music", frames: 24, fps: 12, category: nil),
+        .init(name: "lookAround", role: "idleAlt", frames: 32, fps: 12, category: "micro"),
+        .init(name: "stretch", role: "idleAlt", frames: 32, fps: 12, category: "micro"),
+        .init(name: "groom", role: "idleAlt", frames: 32, fps: 12, category: "micro"),
+        .init(name: "bow", role: "idleAlt", frames: 32, fps: 12, category: "social"),
+        .init(name: "tailPeek", role: "idleAlt", frames: 32, fps: 12, category: "play"),
+        .init(name: "footPlay", role: "idleAlt", frames: 32, fps: 12, category: "play"),
+        .init(name: "musicConduct", role: "music", frames: 32, fps: 12, category: nil),
+        .init(name: "musicStep", role: "music", frames: 32, fps: 12, category: nil),
+        .init(name: "musicArms", role: "music", frames: 32, fps: 12, category: nil)
     ]
     // Also used by the diagnostic/native test seam. Only fixed action names reach here.
     static func expressionFace(_ action: String, _ frame: Int, _ count: Int) -> String {
@@ -336,6 +588,15 @@ enum MSWebsiteModel {
         case "wake": return t < 0.20 ? "sleep" : (t < 0.50 ? "surprised" : (t < 0.80 ? "neutral" : "happy"))
         case "idleAlt": return t > 0.42 && t < 0.54 ? "sleep" : "neutral"
         case "music": return t < 0.25 || t > 0.75 ? "neutral" : "happy"
+        case "lookAround": return t > 0.45 && t < 0.58 ? "surprised" : "neutral"
+        case "stretch": return t > 0.28 && t < 0.65 ? "sleep" : "happy"
+        case "groom": return t > 0.40 && t < 0.51 ? "sleep" : "neutral"
+        case "bow": return t > 0.30 && t < 0.63 ? "sleep" : "happy"
+        case "tailPeek": return t > 0.30 && t < 0.70 ? "surprised" : "happy"
+        case "footPlay": return t > 0.30 && t < 0.75 ? "happy" : "neutral"
+        case "musicConduct": return t < 0.18 || t > 0.82 ? "neutral" : "happy"
+        case "musicStep": return t > 0.40 && t < 0.52 ? "love" : "happy"
+        case "musicArms": return t > 0.20 && t < 0.70 ? "happy" : "neutral"
         default: return "legacyHappy"
         }
     }
@@ -382,6 +643,59 @@ enum MSWebsiteModel {
             p.angles = ["waist": 4*s, "neck": -5*s+2*beat, "armNear": 16+10*s,
                         "armFar": -14+9*s, "legFront": 4*beat, "legBack": -4*beat,
                         "skirt": 2*s, "tail": 8*s, "finNear": 4*beat, "finFar": -3*beat, "ahoge": 3*beat]
+        case "lookAround":
+            let e = sin(CGFloat.pi*t)
+            let turn = sin(2*CGFloat.pi*t)*e
+            p.angles = ["neck": -12*turn, "waist": 3*turn, "armNear": 4*e,
+                        "armFar": -3*e, "tail": -7*turn, "finNear": 4*turn]
+        case "stretch":
+            let e = sin(CGFloat.pi*t)
+            let reach = e*e
+            p.angles = ["waist": -5*e, "neck": -7*e, "armNear": 46*reach,
+                        "armFar": -43*reach, "tail": 8*e, "finNear": 7*e,
+                        "finFar": -7*e, "skirt": -2*e, "ahoge": -5*e]
+        case "groom":
+            let e = sin(CGFloat.pi*t)
+            let brush = sin(6*CGFloat.pi*t)*e
+            p.angles = ["neck": 8*e, "waist": -2*e, "armNear": 44*e+6*brush,
+                        "armFar": -6*e, "finNear": -4*e, "tail": 3*brush]
+        case "bow":
+            let e = sin(CGFloat.pi*t)
+            let hold = e*e
+            p.angles = ["waist": 13*hold, "neck": -5*hold, "armNear": -13*hold,
+                        "armFar": 11*hold, "skirt": -5*hold, "tail": -8*hold,
+                        "ahoge": 7*hold, "legFront": 2*hold, "legBack": -2*hold]
+        case "tailPeek":
+            let e = sin(CGFloat.pi*t)
+            let flick = sin(4*CGFloat.pi*t)*e
+            p.angles = ["neck": -11*e, "waist": 5*e, "armNear": 17*e,
+                        "armFar": -8*e, "tail": 17*e+7*flick, "finNear": 6*flick,
+                        "finFar": -4*flick, "skirt": 3*e]
+        case "footPlay":
+            let e = sin(CGFloat.pi*t)
+            let step = sin(4*CGFloat.pi*t)*e
+            p.angles = ["waist": 3*step, "neck": -4*step, "armNear": 11*e-5*step,
+                        "armFar": -9*e-5*step, "legFront": 11*step,
+                        "legBack": -8*step, "skirt": -3*step, "tail": 6*step]
+        // These are authored cyclic poses, not beat generators. Runtime advances
+        // their frames only from admitted audio sample timestamps.
+        case "musicConduct":
+            let accent = sin(4*CGFloat.pi*CGFloat(frame)/CGFloat(count))
+            p.angles = ["waist": 3*s, "neck": -4*s, "armNear": 24+20*s,
+                        "armFar": -24+16*accent, "finNear": 7*accent,
+                        "finFar": -7*s, "tail": 10*s, "ahoge": 4*accent]
+        case "musicStep":
+            let lift = sin(4*CGFloat.pi*CGFloat(frame)/CGFloat(count))
+            p.angles = ["waist": 6*s, "neck": -7*s, "armNear": 13-9*s,
+                        "armFar": -13-9*s, "legFront": 14*s,
+                        "legBack": -14*s, "skirt": -5*s, "tail": 11*s,
+                        "finNear": 5*lift, "finFar": -5*lift]
+        case "musicArms":
+            let sweep = sin(2*CGFloat.pi*CGFloat(frame)/CGFloat(count)+CGFloat.pi/2)
+            p.angles = ["waist": -4*s, "neck": 5*s, "armNear": 32+16*s,
+                        "armFar": -32-16*s, "finNear": 7*sweep, "finFar": -7*sweep,
+                        "tail": 12*sweep, "skirt": 3*s, "legFront": 4*s,
+                        "legBack": -4*s, "ahoge": 4*sweep]
         default: break
         }
         // Mesh-only hairSway/bangsSway/tailBend inherit their declared parents;
@@ -657,7 +971,7 @@ enum MSWebsiteModel {
         try Pack.structure(manifest)
         try Pack.save(JSONEncoder().encode(manifest), root: stage, path: "actions.json")
         let capabilities = Capabilities(schema: 1,
-            adapter: release ? "whale-rigid-expressions-v2" : "static-parts-v1", outfitID: selected,
+            adapter: release ? "whale-rigid-actions-v3" : "static-parts-v1", outfitID: selected,
             dynamicExpressions: release, actions: actionCapabilities,
             limitations: release ? ["Authenticated original four outfits only; original PNG faces, bounded rigid-part poses.",
                 "No website mesh/spring simulation, procedural brow/gaze, sitting mesh or alternate palettes.",

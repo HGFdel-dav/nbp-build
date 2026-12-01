@@ -33,7 +33,7 @@ def failures(s,l):
   need(l.count('@"'+f+'"')==2,'register enum and key '+f)
  kind=s.split('static NSString *MSMusicPlayerKind(',1)[1].split('static NSString *MSMusicResolvePlayer',1)[0]
  returns=set(re.findall(r'return @"([^"]+)"',kind))
- need(returns=={'netease','qq','kugou','kuwo','apple'},'five fixed supported categories')
+ need(returns=={'netease','qq','kugou','kuwo','apple','luna','spotify'},'seven fixed supported categories')
  need('? @"unsupported" : @"unknown";' in kind,'controlled failure categories')
  need('return player' not in kind and 'NSLog' not in kind,'no raw identity output')
  return out

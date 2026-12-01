@@ -214,7 +214,7 @@ extension AIChatViewModel {
                 guard let key = await ProviderMultiKeyManager.shared.effectiveKeyAsync(for: instance.id) else {
                     throw LLMProviderError.noCredentials
                 }
-                return AnthropicProvider(apiKey: key, model: entry.model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua)
+                return AnthropicProvider(apiKey: key, model: entry.model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua, claudeCodeClientMask: instance.claudeCodeClientMask)
             case .oauth:
                 if let manualToken = ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") {
                     return AnthropicProvider(manualToken: manualToken, model: entry.model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua)

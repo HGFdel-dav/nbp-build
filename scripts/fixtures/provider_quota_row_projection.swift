@@ -52,6 +52,7 @@ final class ProviderRowCredentialCache: @unchecked Sendable {
 final class ProviderQuotaService: @unchecked Sendable {
     static let shared = ProviderQuotaService()
     var revision = 0 // test writes on MainActor only
+    @MainActor func displayRevision(for id: String) -> Int { revision }
     struct QuotaInfo {
         enum Kind { case balance, used }
         let displayText: String

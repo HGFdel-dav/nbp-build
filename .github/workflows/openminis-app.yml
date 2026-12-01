@@ -57,7 +57,7 @@ jobs:
     needs: [preflight-linux]
     if: github.repository == 'Niubiprass/OpenMinis' && github.ref == 'refs/heads/ios15-160652-four-features'
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,6 +98,9 @@ jobs:
       - name: Fail fast on native music monitor runtime
         if: env.APP_MODE == 'build'
         run: python3 scripts/test_minisight_music_monitor_20261116.py --require-native
+      - name: Verify integrated browser wiring
+        if: env.APP_MODE == 'build'
+        run: python3 scripts/test_gecko_browser_20261202.py
       - name: Verify fixed source (never fetch or re-port upstream)
         if: env.APP_MODE == 'build'
         id: source_gate
@@ -133,6 +136,10 @@ jobs:
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_subscription_checkin_20261113.py
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_provider_group_order_20261113.py
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_provider_list_20261115.py
+          V64R_REQUIRE_SWIFT=1 python3 scripts/test_provider_pages_perf_20261201.py
+          python3 scripts/test_chat_api_source_contract_20261127.py
+          V64R_REQUIRE_SWIFT=1 python3 scripts/test_api_format_inline_20261201.py
+          V64R_REQUIRE_SWIFT=1 python3 scripts/test_claude_code_mask_20261201.py
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_model_catalog_160651.py
           python3 scripts/test_v64r_text_layout.py
           python3 scripts/test_model_refresh_authoritative_160652.py
@@ -149,6 +156,9 @@ jobs:
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_compact_summary_recovery_20261128.py
           python3 scripts/test_music_source_authority_20261128.py
           python3 scripts/test_music_diagnostics_20261128.py
+          python3 scripts/test_music_lyrics_commit_20261130.py
+          python3 scripts/test_minisight_direct_execution_20261130.py
+          python3 scripts/test_minisight_blip_yield_20261130.py
           python3 scripts/test_music_animation_clock_20261128.py
           python3 scripts/test_companion_actions_20261128.py
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_session_picker_display_20261127.py
@@ -189,6 +199,9 @@ jobs:
           python3 scripts/test_friendly_error_text_behavior_160651.py
           python3 scripts/test_minisight_local_repairs_20261107.py
           python3 scripts/test_chat_nav_title_stability_20261120.py
+          python3 scripts/test_ios15_nav_pop_fix_160651.py
+          python3 scripts/test_notification_tap_flush_160651.py
+          V64R_REQUIRE_SWIFT=1 python3 scripts/test_session_navigation_20261201.py
           python3 scripts/test_composer_rainbow_wave_20261120.py
           python3 scripts/test_composer_effects_20261123.py
           python3 scripts/test_minisight_pet_paths_20261122.py --mutations
@@ -304,12 +317,39 @@ jobs:
           bash deps/build_ish.sh
           bash deps/prepare_alpine_rootfs.sh
           bash deps/build_rclone_ios.sh
+      - name: Restore pinned Minis Gecko engine
+        if: env.APP_MODE == 'build'
+        id: gecko_engine
+        uses: actions/cache@v4
+        with:
+          path: deps/GeckoBrowser/Engine
+          key: minis-gecko-ios15.5-9c70d5d-337bc701-${{ hashFiles('scripts/prepare_gecko_engine.py', 'deps/GeckoBrowser/UPSTREAM-LOCK.json') }}
+      - name: Prepare integrated Gecko dependency with fixed SDK15.5
+        if: env.APP_MODE == 'build'
+        env:
+          MINIS_GECKO_CI_BUILD_APPROVED: '1'
+        run: |
+          set -euo pipefail
+          # Only this explicitly invoked CI step downloads/builds native Gecko.
+          # The checked-in recipe never does so during local source checks.
+          git clone --filter=blob:none --sparse https://github.com/xybp888/iOS-SDKs.git "$RUNNER_TEMP/minis-gecko-sdks"
+          git -C "$RUNNER_TEMP/minis-gecko-sdks" checkout 4a48e5409f8ea6ac422c44d91b86fa0f8ae010ff
+          git -C "$RUNNER_TEMP/minis-gecko-sdks" sparse-checkout set iPhoneOS15.5.sdk
+          MINIS_IOS_SDK=$(find "$RUNNER_TEMP/minis-gecko-sdks" -maxdepth 3 -type d -name iPhoneOS15.5.sdk -print -quit)
+          test -n "$MINIS_IOS_SDK"
+          echo "MINIS_IOS_SDK=$MINIS_IOS_SDK" >> "$GITHUB_ENV"
+          if [ "${{ steps.gecko_engine.outputs.cache-hit }}" != true ]; then
+            python3 scripts/prepare_gecko_engine.py --build --sdk "$MINIS_IOS_SDK" --work "$RUNNER_TEMP/minis-gecko-engine"
+          fi
+          python3 scripts/verify_gecko_engine.py
       - name: Build fixed v64 repair source
         if: env.APP_MODE == 'build'
         run: |
           set -o pipefail
+          # Current compiled-in Gecko dependency, built only on this approved CI job.
+          test -n "$MINIS_IOS_SDK"
           xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis \
-            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -configuration Release -sdk "$MINIS_IOS_SDK" -destination 'generic/platform=iOS' \
             -derivedDataPath DerivedData -clonedSourcePackagesDirPath SPMCache \
             -parallelizeTargets -jobs 4 CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \

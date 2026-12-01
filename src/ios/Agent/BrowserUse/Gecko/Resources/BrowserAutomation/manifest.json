@@ -1,0 +1,22 @@
+{
+  "manifest_version": 2,
+  "name": "Minis Browser Automation",
+  "version": "1.0.0",
+  "description": "Explicit native commands for the current GeckoView HTTP(S) document only.",
+  "browser_specific_settings": {
+    "gecko": { "id": "browser-automation@openminis.local" }
+  },
+  "permissions": [
+    "nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons",
+    "cookies", "tabs", "downloads", "http://*/*", "https://*/*"
+  ],
+  "background": { "scripts": ["background.js"], "persistent": true },
+  "content_scripts": [{
+    "matches": ["http://*/*", "https://*/*"],
+    "js": ["content.js"],
+    "all_frames": false,
+    "run_at": "document_idle",
+    "match_about_blank": false
+  }],
+  "content_security_policy": "script-src 'self' 'unsafe-eval'; object-src 'self'"
+}

@@ -192,6 +192,18 @@ class Persistence(unittest.TestCase):
         return setter[1]
 
     def test_switching_api_format_keeps_the_toggle(self):
+        if '// BEGIN INLINE_CHAT_FORMAT_SELECTION' in DETAIL:
+            # The old Picker binding was intentionally removed. Inspect the
+            # actual new merge/action instead of pretending an old setter runs.
+            from test_api_format_inline_20261201 import source_checks, between, declaration
+            source_checks(DETAIL)
+            pure = between(DETAIL, '// BEGIN INLINE_CHAT_FORMAT_SELECTION', '// END INLINE_CHAT_FORMAT_SELECTION')
+            take = declaration(pure, 'mutating func takeSelection(')
+            self.assertEqual(re.findall(r'updated\.(\w+)\s*=(?!=)', take),
+                             ['chatAPIFormatMode', 'providerType'])
+            self.assertIn('guard var updated = current', take)
+            self.assertNotIn('codexClientMask =', take)
+            return
         # Portable guard: only edit the two format fields and save that same copy.
         self.assertRegex(self.api_format_setter(),
                          r'^\{\s*(\w+)\s+in\s+var\s+(\w+)\s*=\s*instance\s+'
@@ -202,6 +214,15 @@ class Persistence(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('swiftc'), 'swiftc unavailable: setter fixture not run')
     def test_api_format_setter_behavior(self):
+        if '// BEGIN INLINE_CHAT_FORMAT_SELECTION' in DETAIL:
+            from test_api_format_inline_20261201 import generate
+            fixture, _ = generate()  # Actual production state + actions, both mask values.
+            with tempfile.TemporaryDirectory() as td:
+                src, binary = Path(td) / 'actions.swift', Path(td) / 'inline-format'
+                src.write_text(fixture)
+                subprocess.run(['swiftc', '-swift-version', '5', '-parse-as-library', src, '-o', binary], check=True)
+                subprocess.run([binary], check=True)
+            return
         fixture = '''
             enum Mode: CaseIterable { case automatic, chatCompletions, responses }
             enum Backend { case openAI, openAIResponses }

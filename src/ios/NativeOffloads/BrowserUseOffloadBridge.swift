@@ -178,6 +178,7 @@ import Foundation
     @objc public static func execute(
         withJson json: String,
         withBase64: Bool,
+        callerSessionId: String?,
         completion: @escaping (NSDictionary) -> Void
     ) -> UInt64 {
         let bridgeStart = CFAbsoluteTimeGetCurrent()
@@ -200,18 +201,15 @@ import Foundation
             return 0
         }
 
-        logger.info("[BridgeTiming] enter action=\(input.action.rawValue) tab_id=\(input.tabId.map(String.init) ?? "nil") url=\(input.url?.prefix(80) ?? "nil")")
+        guard let sid = callerSessionId, !sid.isEmpty else {
+            completion([
+                "text": "Error: Cannot resolve calling session context for browser_use.",
+                "success": false,
+            ] as NSDictionary)
+            return 0
+        }
 
-        // Resolve the owning session via the lock-protected snapshot BEFORE
-        // hopping to MainActor. Awaiting the coordinator actor here used to
-        // deadlock under shell pressure: the guest task thread sits on
-        // `dispatch_semaphore_wait`, and this task's MainActor hop has to
-        // beat every `dispatch_async(main_queue, ^{ ctx.lineCallback(line) })`
-        // coming out of ISHShellExecutor to get picked up. Reading the
-        // nonisolated snapshot synchronously avoids both the coordinator
-        // actor suspension and one MainActor ordering hop.
-        let sid = ISHExecutionCoordinator.mountedSessionIdSnapshot
-                  ?? Self.unmountedSentinel
+        logger.info("[BridgeTiming] enter action=\(input.action.rawValue) sid=\(sid.prefix(8)) tab_id=\(input.tabId.map(String.init) ?? "nil") url=\(input.url?.prefix(80) ?? "nil")")
 
         inFlightLock.lock()
         let invocation = nextInvocation
@@ -268,6 +266,8 @@ import Foundation
         let out = NSMutableDictionary()
         out["text"] = r.text
         out["success"] = r.success
+        out["routing_protocol"] = "minis-browser-bound-v1"
+        out["session_id"] = sid
         if let url = r.pageURL, !url.isEmpty { out["page_url"] = url }
 
         // Persist screenshot + fetched bytes under the invoking session's

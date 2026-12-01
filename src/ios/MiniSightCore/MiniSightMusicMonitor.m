@@ -130,6 +130,8 @@ static NSString *MSMusicPlayerKind(NSString *player, NSString *reason) {
     if ([player isEqualToString:@"com.kugou.kugou1002"]) return @"kugou";
     if ([player isEqualToString:@"com.yeelion.kwplayer"]) return @"kuwo";
     if ([player isEqualToString:@"com.apple.Music"]) return @"apple";
+    if ([player isEqualToString:@"com.luna.music"]) return @"luna";
+    if ([player isEqualToString:@"com.spotify.client"]) return @"spotify";
     return [reason isEqualToString:@"unsupported_player"] ? @"unsupported" : @"unknown";
 }
 static NSString *MSMusicResolvePlayer(NSString **reason) {
@@ -598,7 +600,11 @@ static NSDictionary *MSMusicCopyInfo(CFDictionaryRef raw);
     BOOL changed = _allowed != allowed || _lyrics != lyrics || _motion != motion ||
         !((_container == container) || [_container isEqualToString:container]);
     if (!changed) {
-        [self publishLine:_snapshot[@"line"] playing:[_snapshot[@"playing"] boolValue] force:NO];
+        // Configuration is not a playback sample. Recompute the current line
+        // through the ordinary lease/progress/receipt gates instead of stamping
+        // a cached line/playing pair with a new publication time.
+        if (_timer && _allowed) [self tick];
+        else [self publishLine:nil playing:NO force:NO];
         return;
     }
     _playerDetail = nil; _lyricsDetail = nil; _sourceFromPID = NO;
@@ -1136,9 +1142,17 @@ static NSString *MSMusicIdentity(NSDictionary *info, NSString *player) {
             [self tick];
 }
 - (void)publishLine:(NSString *)line playing:(BOOL)playing force:(BOOL)force {
+    // Commit-time fence: no caller (including an unchanged configuration) may
+    // turn a cached presentation into fresh playback/lyric evidence. This never
+    // renews _validAt or consumes a candidate/async-result revalidation fence.
+    NSTimeInterval sampleNow = MSMusicNow();
+    BOOL current = _validAt > 0. && sampleNow >= _validAt - 1. && sampleNow - _validAt <= 6.;
+    playing = playing && _allowed && _playing && !_awaitingFreshInfo && current &&
+        (!_metadataRevalidate || MSMusicMetadataLease(YES, YES, sampleNow, _validAt));
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     NSString *safeLine = [line isKindOfClass:NSString.class] && line.length <= 240 ? line : @"";
-    if (!_allowed || !_lyrics || !playing) safeLine = @"";
+    if (!_allowed || !_lyrics || !playing || _lyricsAwaitingFreshInfo ||
+        !_progressAvailable || !_track || !_timeline) safeLine = @"";
     NSString *source = _allowed && _playerIdentified ? (_source ?: @"") : @"";
     // Bounded diagnostics, never track metadata or status text for the bubble.
     NSString *stopReason = [_presentation[@"stopReason"] isKindOfClass:NSString.class] ? _presentation[@"stopReason"] : @"unknown_gate";

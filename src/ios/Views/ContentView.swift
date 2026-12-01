@@ -1809,6 +1809,7 @@ struct ContentView: View {
     @State private var isWideLayout = false
     /// Navigation path for stack (compact) layout.
     @State private var navigationPath = NavigationPath()
+    @StateObject private var sessionNavigation = SessionNavigationDriver()
     /// [T-ios15-stack-resync] Which session chat is ACTUALLY mounted in the
     /// stack, as reported by the destination view itself.
     ///
@@ -1962,6 +1963,7 @@ struct ContentView: View {
             .animation(.easeInOut(duration: 0.25), value: forceSyncToast)
             .onChange(of: wide) { newWide in
                 isWideLayout = newWide
+                if newWide { sessionNavigation.deactivate() }
             }
             .onAppear {
                 isWideLayout = wide
@@ -2623,7 +2625,8 @@ struct ContentView: View {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 // If a quick-action workflow asked us to ensure-home,
                 // we're there now — let it advance to pendingDispatch.
-                if case .ensuringHome = QuickActionWorkflow.shared.state {
+                if sessionNavigation.isAtRoot,
+                   case .ensuringHome = QuickActionWorkflow.shared.state {
                     QuickActionWorkflow.shared.markHome()
                 }
             }
@@ -2723,6 +2726,7 @@ struct ContentView: View {
             deepLink.pendingSessionId = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            if !isWideLayout { sessionNavigation.resume() }
             // [T-notification-tap-deferred-flush] The authoritative release
             // point for a push deferred while backgrounded.
             //
@@ -2811,7 +2815,8 @@ struct ContentView: View {
     // MARK: - Stack Layout (iPhone / narrow window)
 
     private var stackLayout: some View {
-        NavigationStack(path: $navigationPath) {
+        CompactSessionNavigationStack(path: $navigationPath, driver: sessionNavigation,
+                                      didReachRoot: Self.sessionNavigationReachedRoot) {
             sessionList(useNavigationLinks: true)
                 .navigationDestination(for: String.self) { id in
                     // `.id(id)` mirrors detailView (iPad): navigationDestination
@@ -4513,6 +4518,14 @@ struct ContentView: View {
     /// without animation; observers (see below) call `markHome` once
     /// the unwind is observable, and a separate observer for
     /// `pendingDispatch` opens the new session.
+    private static func sessionNavigationReachedRoot() {
+        // Driver calls only for this compact stack with an empty current path.
+        // A static callback cannot retain an obsolete ContentView/StateObject.
+        if case .ensuringHome = QuickActionWorkflow.shared.state {
+            QuickActionWorkflow.shared.markHome()
+        }
+    }
+
     private func popToHomeForQuickAction() {
         // [T-ios-bg-nav-push-watchdog] A pop supersedes any push still held
         // back from the background — flushing it later would resurrect a
@@ -4525,7 +4538,9 @@ struct ContentView: View {
         // machine advances from the `onChange(of: navigationPath)` observer
         // this write triggers — holding it back would stall `markHome`.
         pendingBackgroundNavigation = nil
-        let alreadyHome = isWideLayout ? (selectedSessionId == nil) : navigationPath.isEmpty
+        if !isWideLayout { sessionNavigation.requestHome() }
+        let alreadyHome = isWideLayout ? (selectedSessionId == nil)
+            : (navigationPath.isEmpty && sessionNavigation.isAtRoot)
         if alreadyHome {
             // Same-runloop advance — no SwiftUI commit needed.
             QuickActionWorkflow.shared.markHome()
@@ -4620,6 +4635,9 @@ struct ContentView: View {
         withTransaction(tx) {
             navigationPath = newPath
         }
+        // The path is intent. The session-only driver waits for UIKit's
+        // actual transition completion and owns the hidden push link.
+        sessionNavigation.request(newPath)
     }
 
     /// Apply a navigation change that was held back while backgrounded.
@@ -4663,6 +4681,7 @@ struct ContentView: View {
         withTransaction(tx) {
             navigationPath = pending.path
         }
+        sessionNavigation.request(pending.path)
         // The push itself is what the user is waiting for; log it so the next
         // report can be checked against the destination rather than inferred
         // from the absence of a failure line.
@@ -4719,12 +4738,9 @@ struct ContentView: View {
             let mounted = mountedStackChatId
             stackLog.info("[StackProbe] active path=\(count) mounted=\(mounted?.prefix(8) ?? "nil") current=\(currentStackSessionId?.prefix(8) ?? "nil")")
             guard count > 0, mounted == nil else { return }
-            stackLog.info("[StackProbe] DEAD-STACK path=\(count) → reset to root")
-            var tx = Transaction()
-            tx.disablesAnimations = true
-            withTransaction(tx) { navigationPath = NavigationPath() }
-            currentStackSessionId = nil
-            previousStackSessionId = nil
+            stackLog.info("[StackProbe] DEAD-STACK path=\(count) → verify UIKit and recover session link")
+            // Do not clear a newer queued destination or reset the whole List.
+            sessionNavigation.resume()
         }
     }
 

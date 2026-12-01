@@ -1,0 +1,19 @@
+diff --git a/ipc/glue/BackgroundParentImpl.cpp b/ipc/glue/BackgroundParentImpl.cpp
+index a46f3019fcfc..34dfeec5a66b 100644
+--- a/ipc/glue/BackgroundParentImpl.cpp
++++ b/ipc/glue/BackgroundParentImpl.cpp
+@@ -1482,10 +1482,11 @@ BackgroundParentImpl::RecvEnsureUtilityProcessAndCreateBridge(
+ }
+ 
+ mozilla::ipc::IPCResult BackgroundParentImpl::RecvRequestCameraAccess(
+-    const bool& aAllowPermissionRequest,
+-    RequestCameraAccessResolver&& aResolver) {
++    const bool& aAllowPermissionRequest, const bool& aRequestCamera,
++    const bool& aRequestMicrophone, RequestCameraAccessResolver&& aResolver) {
+ #ifdef MOZ_WEBRTC
+-  mozilla::camera::CamerasParent::RequestCameraAccess(aAllowPermissionRequest)
++  mozilla::camera::CamerasParent::RequestCameraAccess(
++      aAllowPermissionRequest, aRequestCamera, aRequestMicrophone)
+       ->Then(GetCurrentSerialEventTarget(), __func__,
+              [resolver = std::move(aResolver)](
+                  const mozilla::camera::CamerasParent::

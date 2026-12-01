@@ -34,7 +34,7 @@ import unittest
 
 from pathlib import Path
 
-ROOT = Path('/var/minis/shared/OpenMinis-160649')
+ROOT = Path(__file__).resolve().parents[1]
 CONTENT = (ROOT / 'src/ios/Views/ContentView.swift').read_text()
 
 

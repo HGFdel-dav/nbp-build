@@ -25,6 +25,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        #if MINIS_GECKO_BROWSER
+        guard MinisGeckoDidFinishLaunching(application, launchOptions) else { return false }
+        #endif
         if #available(iOS 17.0, *) {
             CLBackgroundActivitySession().invalidate()
         }

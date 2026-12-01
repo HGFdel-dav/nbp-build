@@ -27,3 +27,18 @@
         try? FileManager.default.removeItem(at: MiniSightPetFile.directory.appendingPathComponent("actionpacks/" + id))
         try? FileManager.default.removeItem(at: MiniSightPetFile.directory.appendingPathComponent("costumes/" + id + ".json"))
     }
+
+    // TEST DOUBLE: compile compatibility only. Notification/UI propagation is
+    // verified by native lifecycle tests, never counted as a host success.
+    static func publishChange() {}
+
+    // TEST DOUBLE for XCTest SDK typechecking only; full simulator execution
+    // builds the real catalog. No production activate method is extracted here.
+    static func activate(_ item: Item) throws {
+        guard var meta = item.metadata else { throw Failure.verification }
+        meta.revision = UUID().uuidString
+        try JSONEncoder().encode(meta).write(to: MiniSightPetFile.directory.appendingPathComponent("pet.json"), options: .atomic)
+    }
+    static func activateDefault() throws {
+        try? FileManager.default.removeItem(at: MiniSightPetFile.directory.appendingPathComponent("pet.json"))
+    }

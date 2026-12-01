@@ -9,7 +9,7 @@
 // one-shot user confirmation before executing.
 static BOOL MSPhoneConfirmRequired(NSString *s) {
     if (![s isKindOfClass:NSString.class] || !s.length) return NO;
-    for (NSString *term in [@"发送|傳送|發送|发消息|支付|付款|立即支付|确认支付|转账|轉帳|购买|購買|立即购买|下单|结账|结算|订阅|訂閱|删除|清空|注销|卸载|提交订单|确认提交|授权登录|允许访问|send|pay|payment|checkout|purchase|buy|transfer|delete|remove|unsubscribe|submit order|confirm order|authorize" componentsSeparatedByString:@"|"])
+    for (NSString *term in [@"发送|傳送|發送|发消息|支付|付款|立即支付|确认支付|转账|轉帳|购买|購買|立即购买|下单|结账|结算|订阅|訂閱|删除|清空|注销|卸载|提交订单|确认提交|确认|確定|确定|同意|允许|確認|confirm|agree|allow|授权登录|允许访问|send|pay|payment|checkout|purchase|buy|transfer|delete|remove|unsubscribe|submit order|confirm order|authorize" componentsSeparatedByString:@"|"])
         if ([s rangeOfString:term options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
     return NO;
 }
@@ -76,6 +76,7 @@ static BOOL MSPhoneSafeXPathLiteral(NSString *s) {
 @property (nonatomic) NSInteger depth, apps, hiddenDepth, secretDepth;
 @property (nonatomic) NSUInteger nextID;
 @property (nonatomic) CGSize screenSize;
+@property (nonatomic) BOOL secretDetected;
 @property (nonatomic, copy) NSString *bundle;
 @property (nonatomic, copy) NSString *appName;
 @end
@@ -97,7 +98,7 @@ static BOOL MSPhoneSafeXPathLiteral(NSString *s) {
     }
 
     if ([a[@"visible"] isEqualToString:@"false"]) { _hiddenDepth = _depth; return; }
-    if (MSPhoneSecretField(tag, a)) { _secretDepth = _depth; return; }
+    if (MSPhoneSecretField(tag, a)) { _secretDetected = YES; _secretDepth = _depth; return; }
     if (_lines.count >= 64) return;
 
     double x = [a[@"x"] doubleValue], y = [a[@"y"] doubleValue];

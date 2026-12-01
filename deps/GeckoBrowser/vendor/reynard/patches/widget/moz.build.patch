@@ -1,0 +1,21 @@
+diff --git a/widget/moz.build b/widget/moz.build
+index 4e894de347eb..32ec14e9ae15 100644
+--- a/widget/moz.build
++++ b/widget/moz.build
+@@ -194,6 +194,7 @@ EXPORTS.mozilla += [
+     "MiscEvents.h",
+     "MouseEvents.h",
+     "NativeKeyBindingsType.h",
++    "NativeTextInput.h",
+     "SwipeTracker.h",
+     "TextEventDispatcher.h",
+     "TextEventDispatcherListener.h",
+@@ -392,7 +393,7 @@ elif toolkit == "android":
+         "android/PlatformWidgetTypes.ipdlh",
+         "headless/HeadlessWidgetTypes.ipdlh",
+     ]
+-elif toolkit == "cocoa":
++elif toolkit in ("cocoa", "uikit"):
+     IPDL_SOURCES = [
+         "cocoa/PCompositorWidget.ipdl",
+         "cocoa/PlatformWidgetTypes.ipdlh",
