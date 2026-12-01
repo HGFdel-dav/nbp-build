@@ -334,7 +334,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: deps/GeckoBrowser/Engine
-          key: minis-gecko-ios15.5-9c70d5d-337bc701-${{ hashFiles('scripts/prepare_gecko_engine.py', 'deps/GeckoBrowser/UPSTREAM-LOCK.json') }}
+          key: minis-gecko-ios15.5-9c70d5d-337bc701-${{ hashFiles('scripts/prepare_gecko_engine.py', 'scripts/gecko_ios15_compat.py', 'deps/GeckoBrowser/UPSTREAM-LOCK.json') }}
       - name: Prepare integrated Gecko dependency with fixed SDK15.5
         if: env.APP_MODE == 'build'
         env:

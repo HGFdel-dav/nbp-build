@@ -42,9 +42,11 @@ def transform(tree):
  new='    def ios_sdk_min_version():\n        return "15.5"'
  assert old in s or new in s,'upstream SDK minimum contract changed'
  path.write_text(s.replace(old,new,1))
+ from gecko_ios15_compat import adapt_cpp_library
+ cpp_ports = adapt_cpp_library(tree)
  return {'embedding':'MinisGeckoUIKitMain-v1','configured_sdk_floor_port':'18.4 -> 15.5',
-  'SDK_API_compatibility':'not yet compiled; no weak-link or API stubs generated',
-  'modified_files':{n:sha(tree/n) for n in ['widget/uikit/nsAppShell.mm','build/moz.configure/toolchain.configure']}}
+  'SDK_API_compatibility':'narrow C++ library ports applied; remaining APIs must still compile with SDK15.5',
+  'modified_files':dict({n:sha(tree/n) for n in ['widget/uikit/nsAppShell.mm','build/moz.configure/toolchain.configure']}, **cpp_ports)}
 
 def main():
  p=argparse.ArgumentParser(description=__doc__)
