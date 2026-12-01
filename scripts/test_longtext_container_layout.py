@@ -52,7 +52,7 @@ class LongTextContainerSourceTests(unittest.TestCase):
                      'testSameWidthClippedContainerFitsLikeFreshFullContainer']:
             self.assertIn('func ' + case, tests)
         project = (ROOT / 'src/ios/Minis.xcodeproj/project.pbxproj').read_text()
-        self.assertIn('/* MinisTests */ = {isa = PBXFileSystemSynchronizedRootGroup;', project)
+        self.assertRegex(project, r'/\* MinisTests \*/\s*=\s*\{\s*isa\s*=\s*PBXFileSystemSynchronizedRootGroup\s*;')
         self.assertNotIn('LongTextContainerLayoutTests.swift,', project)
 
 

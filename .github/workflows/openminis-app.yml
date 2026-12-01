@@ -119,6 +119,11 @@ jobs:
           if [ "$source_mode" != "full" ]; then
             python3 scripts/ci_select_tests.py --mode "$CI_TEST_MODE" --base "$CI_DIFF_BASE" --run
           else
+          # Collect independent native/source failures in one run. Every old
+          # command remains mandatory; the gate still exits nonzero before build.
+          set +e
+          source_checks_failed=0
+          trap 'source_checks_failed=1' ERR
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_feature_compile_160651.py
           python3 scripts/test_photo_picker_multi_select_160651.py
           python3 scripts/test_attachment_preview_160651.py
@@ -248,6 +253,12 @@ jobs:
           python3 scripts/test_minis_native_return.py
           python3 scripts/test_ish_residual_reaper.py
           python3 scripts/test_residual_sweep_schedule.py
+          trap - ERR
+          set -e
+          if [ "$source_checks_failed" -ne 0 ]; then
+            echo 'FAIL CLOSED: at least one mandatory native/source check failed; no product build.'
+            exit 1
+          fi
           fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
@@ -413,6 +424,7 @@ jobs:
             minos-v64r.txt
             vad-signing-identity.json
             ipa-verification.json
+            ci-evidence/
             SHA256SUMS
           if-no-files-found: ignore
           retention-days: 14

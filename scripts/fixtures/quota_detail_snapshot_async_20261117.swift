@@ -55,8 +55,17 @@
         await until("manual R2 failed") { !loader.refreshing && loader.snapshot.rows.first?.info?.highlighted == false && loader.message != nil }
         checkAsync(loader.row(for: "main")?.info?.highlighted == false,
             "manual latest receipt and displayed rows must agree before old R1 is released")
+        // Watch every synchronous @Published emission. A broken generation
+        // fence can briefly display stale R1 before a queued latest projection
+        // corrects the final value; a final-snapshot-only test misses that bug.
+        var staleR1WasPublished = false
+        let r1Emission = loader.$snapshot.dropFirst().sink { snapshot in
+            if snapshot.rows.first?.info?.highlighted == true { staleR1WasPublished = true }
+        }
         r1.release()
         await until("R1 worker did not finish") { loader.projectionTask == nil }
+        checkAsync(!staleR1WasPublished, "no stale R1 emission may escape even when later overwritten")
+        r1Emission.cancel()
         checkAsync(loader.snapshot.rows.first?.info?.highlighted == false, "delayed R1 must never replace R2")
         checkAsync(loader.message == "已更新余额", "manual result message belongs to R2")
 

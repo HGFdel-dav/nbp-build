@@ -73,7 +73,7 @@ def run(cmd,log,timeout=180):
 
 def main():
  p=argparse.ArgumentParser();p.add_argument('--evidence',type=Path);p.add_argument('--require-native',action='store_true');a=p.parse_args()
- E=a.evidence or Path(tempfile.mkdtemp(prefix='session-navigation-'));E.mkdir(parents=True,exist_ok=True)
+ E=a.evidence or ((ROOT/'ci-evidence/session-navigation') if os.environ.get('CI')=='true' else Path(tempfile.mkdtemp(prefix='session-navigation-')));E.mkdir(parents=True,exist_ok=True)
  checks=check()
  pbx=(ROOT/'src/ios/Minis.xcodeproj/project.pbxproj').read_text()
  for x in ['DCA612010001AB1200000001 /* SessionNavigationRecovery.swift in Sources */ =','DCA612010001AB1200000002 /* SessionNavigationRecovery.swift */ =','DCA612010001AB1200000002 /* SessionNavigationRecovery.swift */,','DCA612010001AB1200000001 /* SessionNavigationRecovery.swift in Sources */,']:assert pbx.count(x)==1,x
@@ -96,7 +96,11 @@ def main():
   executed=run([str(exe)],E/(name+'-runtime.log'),40) if compiled==0 else None
   r['native_runs'].append({'name':name,'compile_exit':compiled,'runtime_exit':executed})
   (E/'RESULT.json').write_text(json.dumps(r,indent=2))
-  assert compiled==0 and (executed==0 if valid else executed not in (None,0,124)),(name,compiled,executed)
+  if not (compiled==0 and (executed==0 if valid else executed not in (None,0,124))):
+   for kind in ['compile','runtime']:
+    log=E/(name+'-'+kind+'.log')
+    if log.exists(): print('--- '+str(log)+' ---\n'+log.read_text()[-16000:],flush=True)
+   raise AssertionError((name,compiled,executed))
   if valid:assert 'SESSION_NAVIGATION_NATIVE_PASS' in (E/(name+'-runtime.log')).read_text()
  xcrun=shutil.which('xcrun');assert xcrun
  sdk=subprocess.check_output([xcrun,'--sdk','iphoneos','--show-sdk-path'],text=True).strip()

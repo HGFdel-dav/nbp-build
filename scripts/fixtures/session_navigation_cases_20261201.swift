@@ -30,8 +30,8 @@
     }
     @MainActor static func main() async {
         var assertions=0;var cases=0
-        func check(_ value:Bool){precondition(value,"navigation recovery failed");assertions+=1}
-        func pass(_ text:String){cases+=1;print("PASS \(text)")}
+        func check(_ value:Bool, line:UInt = #line){precondition(value,"navigation recovery failed at fixture line \(line)");assertions+=1}
+        func pass(_ text:String){cases+=1;let message="PASS \(text)\n";FileHandle.standardError.write(Data(message.utf8))}
         UIApplication.shared.applicationState = .active
         var policy=SessionNavigationIntent();policy.request("A",now:10);let old=policy.pending!
         check(policy.accepts(old,target:"A",now:99));check(!policy.accepts(old,target:"A",now:101))
