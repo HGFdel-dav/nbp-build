@@ -102,6 +102,10 @@ def main():
         with clock('fixed-device-sdk'):
             sdk=device_sdk(cache,work,env);env['MINIS_IOS_SDK']=str(sdk)
             shim=work/'tools';shim.mkdir();p=shutil.copyfile('scripts/cm406_xcrun.sh',shim/'xcrun');Path(p).chmod(0o755);env['PATH']=str(shim)+os.pathsep+env['PATH']
+        with clock('xcode-fixed-device-sdk'):
+            run(sys.executable,'scripts/cm406_xcode_sdk.py',work,sdk,env=env)
+            dev=work/'Xcode.app/Contents/Developer'
+            compile_overrides={'DEVELOPER_DIR':str(dev),'MINIS_IOS_SDK':str(dev/'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS15.5.sdk')}
         with clock('early-ios15-ui-checks'):
             run(sys.executable,'scripts/cm406_early_ios15.py',env={**env,'V64R_REQUIRE_SWIFT':'1'})
         with clock('portable-and-native-checks'):
@@ -125,7 +129,7 @@ def main():
                 run(sys.executable,'scripts/cm406_deps.py','store',env=env)
             else:need(rr.returncode==0,'dependency cache checkout failed; no build or auto-retry')
         with clock('app-compile'):
-            need(source_ok,'mandatory checks incomplete');shell(steps[COMPILE],env)
+            need(source_ok,'mandatory checks incomplete');shell(steps[COMPILE],{**env,**compile_overrides})
         with clock('ipa-package-and-verify'):
             shell(package_body(steps[PACKAGE],source_ok),env)
         with clock('private-delivery'):
