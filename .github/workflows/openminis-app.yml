@@ -268,7 +268,14 @@ jobs:
           fi
           fi
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
+          # Xcode's installed SDK registry and the external device sysroot are different checks.
+          (
+            PATH=/usr/bin:/bin
+            xcrun --sdk iphoneos --show-sdk-version
+          )
+          if [ "${CM_BUILD_ID+x}${MINIS_IOS_SDK+x}" != "" ]; then
+            python3 scripts/cm406_sdk_probe.py
+          fi
       - uses: actions/setup-go@v5
         if: env.APP_MODE == 'build'
         with:
