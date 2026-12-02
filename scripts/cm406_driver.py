@@ -10,6 +10,44 @@ MUSIC='Fail fast on native music monitor runtime'; BROWSER='Verify system browse
 def need(cond,msg):
     if not cond:raise ValueError(msg)
 
+# Reviewed gitlinks for this 406 checkout (the three nested entries are from
+# e6521d9c:deps). A '-' is NOT generally a pass: Git uses it for any uninitialized module.
+LINUX_MODULE='deps/ish/deps/linux'
+ISH_MODULES_BLOB='f797dcc301f4461de82bb33e4c99bbdf38c8d7a3'  # tracked .gitmodules: deps/linux, update=none
+MODULE_PINS={
+    'deps/ish':'e6521d9cfe9cd48f19917fc3b23aea622ba358b4',
+    'deps/ish/deps/libapps':'b8cacae35e5b11d64bb736a053921c16ca7faf9e',
+    'deps/ish/deps/libarchive':'fc6563f5130d8a7ee1fc27c0e55baef35119f26c',
+    LINUX_MODULE:'8ec9bf17f89c6dba818f3ed2427de4223e78644a',
+    'deps/proot':'1b444ee1cb2f4896c08166e9a12c905af5416f1c',
+}
+
+def verify_submodules(env):
+    rows=subprocess.check_output(['git','submodule','status','--recursive'],env=env,text=True).splitlines()
+    seen=set(); skipped=False
+    for line in rows:
+        m=re.fullmatch(r'([ +U-])([0-9a-f]{40}) ([^\s]+)(?: \([^\r\n]*\))?',line)
+        need(m is not None,'malformed recursive submodule status')
+        state,oid,path=m.groups()
+        need(path in MODULE_PINS,'unexpected submodule in 406 checkout')
+        need(path not in seen,'duplicate submodule: '+path);seen.add(path)
+        need(oid==MODULE_PINS[path],'wrong locked submodule revision: '+path)
+        if state=='-' and path==LINUX_MODULE:
+            skipped=True
+        else:
+            need(state==' ','required submodule is uninitialized, divergent or conflicted: '+path)
+    need(seen==set(MODULE_PINS),'missing submodule status: '+', '.join(sorted(set(MODULE_PINS)-seen)))
+    if skipped:
+        # Verify the exact upstream declaration (not a local .git/config override),
+        # and don't let a stale/nonempty directory masquerade as the omitted module.
+        policy=Path('deps/ish/.gitmodules'); missing=Path(LINUX_MODULE)
+        need(policy.is_file() and not policy.is_symlink(),'iSH checkout policy missing')
+        blob=subprocess.check_output(['git','hash-object','--no-filters',str(policy)],env=env,text=True).strip()
+        need(blob==ISH_MODULES_BLOB,'iSH checkout policy differs from pinned update=none declaration')
+        need(not missing.is_symlink() and (not missing.exists() or (missing.is_dir() and not any(missing.iterdir()))),'nonempty or unsafe skipped Linux directory')
+        print('406 checkout OK: required dependencies match; pinned iSH deliberately omits deps/linux.',flush=True)
+    return skipped
+
 def guard(e,head):
     need(e.get('CM_TRIGGER_SOURCE')=='api' and e.get('CM_BRANCH')==BRANCH and e.get('CM_REPO_SLUG','').lower()==REPO,'only manual runs on the exact repository and branch are allowed')
     need(e.get('CM_PULL_REQUEST','false').lower()=='false' and not e.get('CM_TAG'),'PR or tag not allowed')
@@ -54,7 +92,7 @@ def main():
             run(sys.executable,delivery,'check',env={**env,**private})
         with clock('prepare-host-and-source'):
             run('git','submodule','update','--init','--recursive',env=env)
-            status=subprocess.check_output(['git','submodule','status','--recursive'],env=env,text=True).splitlines();need(status and all(x.startswith(' ') for x in status),'submodule checkout incomplete or differs from the lock')
+            verify_submodules(env)
             venv=work/'openminis-workflow-tools';run(sys.executable,'-m','venv',venv,env=env);vp=venv/'bin/python';run(vp,'-m','pip','install','--disable-pip-version-check','PyYAML==6.0.3','Pillow==12.0.0',env=env)
             jobs=read_steps(vp,env);steps={s.get('name'):s['run'] for s in jobs['build']};gate=next(s['run'] for s in jobs['build'] if s.get('id')=='source_gate')
             example=Path('src/ios/Configs/ProviderCustomization.xcconfig.example');config=example.with_suffix('');

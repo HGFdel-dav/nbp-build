@@ -37,7 +37,14 @@ class Contracts(unittest.TestCase):
             st.enter_context(mock.patch.dict(os.environ,{'PATH':'/usr/bin:/bin','HOME':td,'CM_BUILD_DIR':td,'CM_TRIGGER_SOURCE':'api','CM_COMMIT':SHA,'CM_REPO_SLUG':d.REPO,'CM_BRANCH':d.BRANCH,d.TOKEN:secrets[0],d.APPROVE:secrets[1]},clear=True));st.enter_context(mock.patch.object(d.platform,'system',return_value='Darwin'));st.enter_context(mock.patch.object(d.platform,'machine',return_value='arm64'))
             for k,v in [('git',SHA),('read',None),('save',None)]:st.enter_context(mock.patch.object(d.base,k,return_value=v))
             for k,v in [('read_steps',actual),('device_sdk',root/'sdk'),('go_bin','/tmp/fake-go')]:st.enter_context(mock.patch.object(d,k,return_value=v))
-            st.enter_context(mock.patch('cm406_tools.brew_identity',return_value='tool-hash'));st.enter_context(mock.patch.object(d.subprocess,'check_output',side_effect=lambda a,**kw: 'Xcode 26.3\nBuild version 17C529' if a[0]=='/usr/bin/xcodebuild' else ' abc pinned' if a[0]=='git' else '/tmp/fakebrew'))
+            def host_output(args,**kw):
+                if args[0]=='/usr/bin/xcodebuild':return 'Xcode 26.3\nBuild version 17C529'
+                if args==['git','submodule','status','--recursive']:
+                    # Simulate a fully checked-out tree; exact skipped cases use real Git separately.
+                    return '\n'.join(' '+oid+' '+path for path,oid in d.MODULE_PINS.items())
+                if args[0]=='brew':return '/tmp/fakebrew'
+                self.fail('unexpected host probe: '+args[0])
+            st.enter_context(mock.patch('cm406_tools.brew_identity',return_value='tool-hash'));st.enter_context(mock.patch.object(d.subprocess,'check_output',side_effect=host_output))
             def step(*args,env,check=True):
                 a=tuple(map(str,args));secret_step='scripts/cm406_private_delivery.py' in a
                 self.assertEqual(d.TOKEN in env,secret_step);self.assertEqual(d.APPROVE in env,secret_step);events.append(a)
