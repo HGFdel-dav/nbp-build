@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 
+from ios15_swiftui_probe import ios15_compat_args
+
 ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / 'src/ios'
 VIEW = (IOS/'Views/Providers/ProviderInstancesView.swift').read_text()
@@ -575,7 +577,8 @@ print("PASS: production editor Save unchanged / blank / replace / duplicate")
             swift.write_text(support + ui_support + declarations + shell)
             result = subprocess.run([xcrun, '--sdk', 'iphoneos', 'swiftc', '-swift-version', '5',
                                      '-typecheck', '-sdk', sdk, '-target', 'arm64-apple-ios15.5',
-                                     '-module-cache-path', str(Path(tmp)/'ModuleCache'), str(swift)],
+                                     '-module-cache-path', str(Path(tmp)/'ModuleCache'),
+                                     *ios15_compat_args(IOS, tmp, sdk), str(swift)],
                                     text=True, capture_output=True, timeout=240)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             print('PASS: actual provider list / row SwiftUI iOS15.5 typecheck; no gesture execution')

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Typecheck the actual memory store/UI against real SwiftUI/UIKit for iOS 15.5.
 
-Only application services and a minimal iOS15 NavigationStack shim are stubbed.
+Navigation and the old-SDK aliases come from the production iOS15Compat.swift.
 The memory source files and Apple SwiftUI/UIKit frameworks are not replaced.
 V64R_REQUIRE_SWIFT=1 fails closed without Xcode. No installs or user file writes.
 """
@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+
+from ios15_swiftui_probe import ios15_compat_args
 
 ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / 'src/ios'
@@ -78,16 +80,6 @@ final class AIChatViewModel: ObservableObject {
     @Published var messages: [HarnessMessage] = []
     var folderRuntimeContext: HarnessFolderContext?
     func refreshFolderRuntimeContext() async throws {}
-}
-
-// Minimal no-path iOS15Compat.NavigationStack surface used by these pages.
-// Real SwiftUI still builds/typechecks every child; this is not an AnyView/Text substitute.
-struct NavigationStack<Content: View>: View {
-    private let content: Content
-    init(@ViewBuilder root: () -> Content) { content = root() }
-    var body: some View {
-        NavigationView { content }.navigationViewStyle(StackNavigationViewStyle())
-    }
 }
 
 struct AgentPersona: Identifiable, Equatable, Codable {
@@ -219,6 +211,7 @@ class RealSwiftUICompile(unittest.TestCase):
                 xcrun, '--sdk', 'iphoneos', 'swiftc', '-swift-version', '5', '-typecheck',
                 '-sdk', sdk, '-target', 'arm64-apple-ios15.5',
                 '-module-cache-path', str(Path(temporary) / 'ModuleCache'),
+                *ios15_compat_args(IOS, temporary, sdk, navigation=True),
                 str(stubs), *(str(IOS / relative) for relative in SOURCES),
             ], text=True, capture_output=True, timeout=240)
             # Missing tools may skip locally; a real typecheck error NEVER skips.

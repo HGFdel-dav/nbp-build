@@ -12,6 +12,23 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+// MARK: - iPhoneOS 15.5 SDK spellings
+
+// A build-SDK condition (not a compiler version or a runtime availability check).
+// With newer SDKs these names belong to SwiftUI; do not shadow them.
+#if OPENMINIS_IPHONEOS_15_5_SDK
+extension ToolbarItemPlacement {
+    static var topBarLeading: Self { .navigationBarLeading }
+    static var topBarTrailing: Self { .navigationBarTrailing }
+}
+
+extension View {
+    func autocorrectionDisabled(_ disable: Bool = true) -> some View {
+        disableAutocorrection(disable)
+    }
+}
+#endif
+
 // MARK: - AnyShape (iOS 16)
 
 /// Type-erased `Shape`. iOS 16 ships this; iOS 15 needs a hand-rolled version.

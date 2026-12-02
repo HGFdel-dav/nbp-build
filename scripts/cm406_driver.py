@@ -90,6 +90,8 @@ def main():
             vals=dict(l.split('=',1) for l in decl.read_text().splitlines());need(vals=={'APP_MODE':'build','APP_BUILD':'406','APP_IPA':'Minis-1.16-build406-iOS15.5.ipa','APP_PUBLISH_ALLOWED':'0'},'invalid testing-only release declaration');env.update(vals)
             if channel and not shutil.which('gh',path=env['PATH']):run('brew','install','gh',env=env)
             run(sys.executable,delivery,'check',env={**env,**private})
+        with clock('verify-historical-sources'):
+            run(sys.executable,'scripts/cm406_history.py',env=env)
         with clock('prepare-host-and-source'):
             run('git','submodule','update','--init','--recursive',env=env)
             verify_submodules(env)
@@ -100,6 +102,8 @@ def main():
         with clock('fixed-device-sdk'):
             sdk=device_sdk(cache,work,env);env['MINIS_IOS_SDK']=str(sdk)
             shim=work/'tools';shim.mkdir();p=shutil.copyfile('scripts/cm406_xcrun.sh',shim/'xcrun');Path(p).chmod(0o755);env['PATH']=str(shim)+os.pathsep+env['PATH']
+        with clock('early-ios15-ui-checks'):
+            run(sys.executable,'scripts/cm406_early_ios15.py',env={**env,'V64R_REQUIRE_SWIFT':'1'})
         with clock('portable-and-native-checks'):
             pre=next(s['run'] for s in jobs['preflight-linux'] if s['name'].startswith('Cheap Linux'));shell(pre,env)
             for name in (UPDATE,MUSIC,BROWSER):shell(steps[name],env)

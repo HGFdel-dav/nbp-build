@@ -14,6 +14,8 @@ import subprocess
 import tempfile
 import unittest
 
+from ios15_swiftui_probe import ios15_compat_args
+
 ROOT = Path(__file__).resolve().parents[1]
 PICKER = ROOT / 'src/ios/Views/Providers/UnifiedModelPicker.swift'
 SOURCE = PICKER.read_text()
@@ -257,7 +259,9 @@ struct PickerToolbarHarness: View {
             fixture = Path(temporary) / 'PickerToolbar.swift'
             fixture.write_text(wrapper)
             result = subprocess.run(['xcrun', '--sdk', 'iphoneos', 'swiftc', '-swift-version', '5',
-                                     '-typecheck', '-sdk', sdk, '-target', 'arm64-apple-ios15.5', str(fixture)],
+                                     '-typecheck', '-sdk', sdk, '-target', 'arm64-apple-ios15.5',
+                                     '-module-cache-path', str(Path(temporary) / 'ModuleCache'),
+                                     *ios15_compat_args(ROOT / 'src/ios', temporary, sdk), str(fixture)],
                                     text=True, capture_output=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             print('iOS 15.5 SwiftUI exact toolbar typecheck: PASS (not a rendered UI test)')

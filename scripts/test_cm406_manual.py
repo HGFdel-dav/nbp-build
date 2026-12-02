@@ -64,7 +64,7 @@ class Contracts(unittest.TestCase):
     def test_cold_builds_then_saves_once(self):
         e=self.simulate(3);self.assertEqual(sum(s.startswith('deps/') for s in e),5);self.assertLess(e.index('store'),e.index(d.COMPILE));self.assertEqual(e.count('upload'),1)
     def test_preflight_source_cache_compile_and_sign_failure_stop(self):
-        for phase in ('check',d.UPDATE,d.BROWSER,'Verify fixed source (never fetch or re-port upstream)','deps/build_ffmpeg.sh',d.COMPILE,d.PACKAGE):
+        for phase in ('check','scripts/cm406_history.py','scripts/cm406_early_ios15.py',d.UPDATE,d.BROWSER,'Verify fixed source (never fetch or re-port upstream)','deps/build_ffmpeg.sh',d.COMPILE,d.PACKAGE):
             with self.subTest(phase=phase):
                 e=self.simulate(3,phase);self.assertEqual(e.count(phase),1);self.assertNotIn('upload',e)
         e=self.simulate(1);self.assertNotIn(d.COMPILE,e)

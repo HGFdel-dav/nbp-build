@@ -8,6 +8,8 @@ workflows:
       groups:
         - openminis-private-delivery
       vars:
+        # Historical regression fixtures need ancestors older than Codemagic's default depth of 50.
+        CM_CLONE_UNSHALLOW: 'true'
         IOS_DEPLOYMENT_TARGET: '15.5'
     # Deliberately no push/PR/tag/schedule triggering, retry, artifact or publishing section.
     # Supply OPENMINIS_PRIVATE_DELIVERY_APPROVAL=static-only:<full commit> on a manual run only.
