@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Offline Codemagic contract and branch simulation. Does not access host account, macOS or network."""
+import contextlib,io,json,os,subprocess,tempfile,unittest
+from pathlib import Path
+from unittest import mock
+import yaml
+import cm406_driver as d
+import cm406_test_base as baseline
+from cm406_tools import sdk_tree
+ROOT=Path(__file__).resolve().parents[1];SHA='7'*40
+
+def shape():
+    y=yaml.load((ROOT/'.github/workflows/openminis-app.yml').read_text(),Loader=yaml.BaseLoader);return {k:[s for s in j['steps'] if 'run' in s] for k,j in y['jobs'].items()}
+class Contracts(unittest.TestCase):
+    def test_no_automatic_build_or_public_download(self):
+        y=yaml.safe_load((ROOT/'codemagic.yaml').read_text()); self.assertEqual(set(y),{'workflows'});self.assertEqual(list(y['workflows']),['openminis-private-manual']); w=next(iter(y['workflows'].values()));self.assertEqual(set(w),{'name','instance_type','max_build_duration','environment','scripts','cache'});self.assertEqual(w['instance_type'],'mac_mini_m2');self.assertEqual(w['max_build_duration'],60);self.assertEqual(w['environment']['xcode'],'26.3'); self.assertEqual(len(w['scripts']),1);self.assertEqual(w['scripts'][0]['script'].count('cm406_driver.py'),1)
+        self.assertFalse(any('DerivedData' in x or 'IPA' in x or '.ipa' in x for x in w['cache']['cache_paths']));gh=yaml.load((ROOT/'.github/workflows/openminis-app.yml').read_text(),Loader=yaml.BaseLoader);self.assertEqual(set(gh['on']),{'workflow_dispatch'})
+    def test_non_manual_wrong_target_and_no_delivery_refused(self):
+        good={'CM_REPO_SLUG':'Niubiprass/OpenMinis','CM_BRANCH':d.BRANCH,'CM_COMMIT':SHA,'CM_TRIGGER_SOURCE':'api',d.TOKEN:'test-value',d.APPROVE:'static-only:'+SHA};d.guard(good,SHA)
+        for changes in [{'CM_TRIGGER_SOURCE':'webhook'},{'CM_TRIGGER_SOURCE':'schedule'},{'CM_BRANCH':'main'},{'CM_REPO_SLUG':'another/repo'},{'CM_PULL_REQUEST':'true'},{'CM_TAG':'v1'},{'CM_COMMIT':'8'*40},{d.APPROVE:''},{d.TOKEN:''}]:
+            with self.subTest(changes=list(changes)),self.assertRaises(ValueError):d.guard({**good,**changes},SHA)
+    def test_pack_guard_requires_real_success(self):
+        package=next(s['run'] for s in shape()['build'] if s['name']==d.PACKAGE); self.assertIn('"failure" != success',d.package_body(package,False));self.assertIn('"success" != success',d.package_body(package,True));self.assertIn('ci_verify_lyrics_ipa.py',package)
+    def test_verified_baseline_requires_success_and_ancestor(self):
+        m={'schema':1,'context':'x','source':SHA,'verified':True};self.assertEqual(baseline.match(m,'x',lambda s:True),SHA)
+        for x in [dict(m,verified=False),dict(m,context='old-host'),dict(m,source='HEAD~1'),{},None]:self.assertIsNone(baseline.match(x,'x',lambda s:True))
+        self.assertIsNone(baseline.match(m,'x',lambda s:False))
+    def test_sdk_hash_matches_a_real_git_tree_including_links_and_exec(self):
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp);(p/'sdk/sub').mkdir(parents=True);(p/'sdk/plain').write_bytes(b'plain\x00');(p/'sdk/sub/run').write_text('run');(p/'sdk/sub/run').chmod(0o755);(p/'sdk/link').symlink_to('plain');
+            for c in [('init','-q'),('add','sdk')]:subprocess.run(['git','-C',str(p),*c],env={'HOME':temp,'PATH':os.environ['PATH'],'GIT_CONFIG_NOSYSTEM':'1'},check=True)
+            tree=subprocess.check_output(['git','-C',str(p),'write-tree'],text=True).strip();oid=subprocess.check_output(['git','-C',str(p),'rev-parse',tree+':sdk'],text=True).strip();self.assertEqual(sdk_tree(p/'sdk').hex(),oid);(p/'sdk/sub/run').chmod(0o644);self.assertNotEqual(sdk_tree(p/'sdk').hex(),oid)
+    def simulate(self,cache_result=0,fail=None):
+        actual=shape(); events=[];old=Path.cwd();secrets=('Z_FAKE_406', 'static-only:'+SHA)
+        with tempfile.TemporaryDirectory() as td,contextlib.ExitStack() as st:
+            root=Path(td);p=root/'src/ios/Configs';p.mkdir(parents=True);(p/'ProviderCustomization.xcconfig.example').write_text('test');(root/'scripts').mkdir();(root/'scripts/cm406_xcrun.sh').write_text(':');os.chdir(td);st.callback(os.chdir,old)
+            st.enter_context(mock.patch.dict(os.environ,{'PATH':'/usr/bin:/bin','HOME':td,'CM_BUILD_DIR':td,'CM_TRIGGER_SOURCE':'api','CM_COMMIT':SHA,'CM_REPO_SLUG':d.REPO,'CM_BRANCH':d.BRANCH,d.TOKEN:secrets[0],d.APPROVE:secrets[1]},clear=True));st.enter_context(mock.patch.object(d.platform,'system',return_value='Darwin'));st.enter_context(mock.patch.object(d.platform,'machine',return_value='arm64'))
+            for k,v in [('git',SHA),('read',None),('save',None)]:st.enter_context(mock.patch.object(d.base,k,return_value=v))
+            for k,v in [('read_steps',actual),('device_sdk',root/'sdk'),('go_bin','/tmp/fake-go')]:st.enter_context(mock.patch.object(d,k,return_value=v))
+            st.enter_context(mock.patch('cm406_tools.brew_identity',return_value='tool-hash'));st.enter_context(mock.patch.object(d.subprocess,'check_output',side_effect=lambda a,**kw: 'Xcode 26.3\nBuild version 17C529' if a[0]=='/usr/bin/xcodebuild' else ' abc pinned' if a[0]=='git' else '/tmp/fakebrew'))
+            def step(*args,env,check=True):
+                a=tuple(map(str,args));secret_step='scripts/cm406_private_delivery.py' in a
+                self.assertEqual(d.TOKEN in env,secret_step);self.assertEqual(d.APPROVE in env,secret_step);events.append(a)
+                if 'scripts/app_release_validation.py' in a:Path(env['GITHUB_ENV']).write_text('APP_MODE=build\nAPP_BUILD=406\nAPP_IPA=Minis-1.16-build406-iOS15.5.ipa\nAPP_PUBLISH_ALLOWED=0\n')
+                if fail and fail in a:raise ValueError('simulated step failure')
+                return mock.Mock(returncode=cache_result if a[-1]=='restore' else 0)
+            def shell(body,env):
+                self.assertNotIn(d.TOKEN,env);tag=next((s['name'] for j in actual.values() for s in j if s['run']==body),d.PACKAGE); events.append((tag,));
+                if fail==tag:raise ValueError('simulated shell failure')
+            st.enter_context(mock.patch.object(d,'run',side_effect=step));st.enter_context(mock.patch.object(d,'shell',side_effect=shell));st.enter_context(contextlib.redirect_stdout(io.StringIO()));
+            if fail or cache_result not in (0,3):
+                with self.assertRaises(ValueError):d.main()
+            else:d.main()
+        return [s[-1] for s in events]
+    def test_hot_skips_brew_and_all_five_native_builds(self):
+        e=self.simulate();self.assertIn('restore',e);self.assertNotIn('store',e);self.assertFalse(any(s.startswith('deps/') for s in e));self.assertEqual(e.count(d.COMPILE),1);self.assertEqual(e.count('upload'),1)
+    def test_cold_builds_then_saves_once(self):
+        e=self.simulate(3);self.assertEqual(sum(s.startswith('deps/') for s in e),5);self.assertLess(e.index('store'),e.index(d.COMPILE));self.assertEqual(e.count('upload'),1)
+    def test_preflight_source_cache_compile_and_sign_failure_stop(self):
+        for phase in ('check',d.UPDATE,d.BROWSER,'Verify fixed source (never fetch or re-port upstream)','deps/build_ffmpeg.sh',d.COMPILE,d.PACKAGE):
+            with self.subTest(phase=phase):
+                e=self.simulate(3,phase);self.assertEqual(e.count(phase),1);self.assertNotIn('upload',e)
+        e=self.simulate(1);self.assertNotIn(d.COMPILE,e)
+if __name__=='__main__':unittest.main(verbosity=2)

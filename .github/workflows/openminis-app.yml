@@ -11,14 +11,6 @@ on:
         options:
           - smart
           - full
-  push:
-    branches: [ios15-160652-four-features]
-    paths:
-      - 'src/ios/**'
-      - 'scripts/**'
-      - 'deps/**'
-      - '.gitmodules'
-      - '.github/workflows/**'
 
 permissions:
   contents: read # Candidate validation cannot mutate releases/tags/update feed.
@@ -34,7 +26,7 @@ env:
 
 jobs:
   preflight-linux:
-    if: github.repository == 'Niubiprass/OpenMinis' && github.ref == 'refs/heads/ios15-160652-four-features'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Niubiprass/OpenMinis' && github.ref == 'refs/heads/ios15-160652-four-features'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -56,7 +48,7 @@ jobs:
           python3 scripts/ci_select_tests.py --linux-preflight
   build:
     needs: [preflight-linux]
-    if: github.repository == 'Niubiprass/OpenMinis' && github.ref == 'refs/heads/ios15-160652-four-features'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Niubiprass/OpenMinis' && github.ref == 'refs/heads/ios15-160652-four-features'
     runs-on: macos-15
     timeout-minutes: 180
     steps:
@@ -103,6 +95,19 @@ jobs:
       - name: Verify system browser window handling
         if: env.APP_MODE == 'build'
         run: python3 scripts/test_webkit_test_profile_406.py --require-swift
+      - name: Restore previous verified build marker
+        if: env.APP_MODE == 'build'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/openminis-verified/last.json
+          key: verified-app-v1-${{ runner.arch }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            verified-app-v1-${{ runner.arch }}-
+      - name: Select changes since a verified package (no marker means full)
+        if: env.APP_MODE == 'build'
+        env:
+          ASKED_TEST_MODE: ${{ inputs.test_mode || 'smart' }}
+        run: python3 scripts/cm406_test_base.py github-env "$RUNNER_TEMP/openminis-verified/last.json"
       - name: Verify fixed source (never fetch or re-port upstream)
         if: env.APP_MODE == 'build'
         id: source_gate
@@ -111,8 +116,8 @@ jobs:
         # Packaging BELOW still checks the outcome; no failed check is bypassed.
         continue-on-error: false
         env:
-          CI_TEST_MODE: ${{ inputs.test_mode || 'smart' }}
-          CI_DIFF_BASE: ${{ github.event.before || '' }}
+          CI_TEST_MODE: ${{ env.VERIFIED_TEST_MODE || 'full' }}
+          CI_DIFF_BASE: ${{ env.VERIFIED_DIFF_BASE }}
         run: |
           git log -1 --format='%H %s'
           python3 scripts/ci_select_tests.py --mode "$CI_TEST_MODE" --base "$CI_DIFF_BASE" --github-env "$GITHUB_ENV"
@@ -401,6 +406,15 @@ jobs:
             SHA256SUMS
             minos-v64r.txt
           retention-days: 30
+      - name: Record verified package as next comparison base
+        if: success() && env.APP_MODE == 'build'
+        run: python3 scripts/cm406_test_base.py save "$RUNNER_TEMP/openminis-verified/last.json"
+      - name: Save verified package marker
+        if: success() && env.APP_MODE == 'build'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/openminis-verified/last.json
+          key: verified-app-v1-${{ runner.arch }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload build evidence
         if: always()
         uses: actions/upload-artifact@v4

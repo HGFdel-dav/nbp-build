@@ -29,16 +29,19 @@ class WorkflowContract(unittest.TestCase):
             self.assertTrue((ROOT / '.github/archived-workflows' / (name + '.disabled')).is_file())
 
     def test_fixed_branch_and_fixed_concurrency(self):
-        self.assertEqual(self.wf['on']['push']['branches'], ['ios15-160652-four-features'])
-        self.assertIn('workflow_dispatch', self.wf['on'])
+        self.assertEqual(set(self.wf['on']), {'workflow_dispatch'})
+        for job in self.wf['jobs'].values():
+            self.assertIn("github.event_name == 'workflow_dispatch'", job['if'])
+        gate = next(step for step in self.steps if step.get('id') == 'source_gate')
+        self.assertIn("env.VERIFIED_TEST_MODE || 'full'", gate['env']['CI_TEST_MODE'])
+        self.assertIn('env.VERIFIED_DIFF_BASE', gate['env']['CI_DIFF_BASE'])
+        self.assertEqual(self.wf['on']['workflow_dispatch']['inputs']['test_mode']['options'], ['smart','full'])
         self.assertEqual(self.wf['concurrency'], {'group': 'openminis-app-beta-latest', 'cancel-in-progress': 'false'})
         job_if = self.wf['jobs']['build']['if']
         self.assertIn("github.ref == 'refs/heads/ios15-160652-four-features'", job_if)
         self.assertNotIn('github.run_number', self.text)
         self.assertNotIn('LYRICS_BUILD', self.text)
         self.assertNotIn('Daily-Actions', self.text)
-        self.assertIn("'deps/**'", self.text)
-        self.assertIn("'scripts/**'", self.text)
 
     def test_version_configuration_is_only_source(self):
         c = json.loads((ROOT / 'scripts/app-release.json').read_text())

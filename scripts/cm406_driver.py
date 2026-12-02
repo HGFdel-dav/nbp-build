@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Run only in a private, explicitly requested Codemagic job. No retry, public artifact or updater."""
+import contextlib,json,os,platform,re,shutil,subprocess,sys,tempfile,time
+from pathlib import Path
+import cm406_test_base as base
+from cm406_tools import device_sdk,go_bin
+REPO='niubiprass/openminis'; BRANCH='ios15-160652-four-features'; TOKEN='OPENMINIS_PRIVATE_ARTIFACT_TOKEN'; APPROVE='OPENMINIS_PRIVATE_DELIVERY_APPROVAL'
+MUSIC='Fail fast on native music monitor runtime'; BROWSER='Verify system browser window handling'; UPDATE='Verify private in-app update implementation'; COMPILE='Build fixed v64 repair source'; PACKAGE='Package without adding elevated entitlements'
+
+def need(cond,msg):
+    if not cond:raise ValueError(msg)
+
+def guard(e,head):
+    need(e.get('CM_TRIGGER_SOURCE')=='api' and e.get('CM_BRANCH')==BRANCH and e.get('CM_REPO_SLUG','').lower()==REPO,'only manual runs on the exact repository and branch are allowed')
+    need(e.get('CM_PULL_REQUEST','false').lower()=='false' and not e.get('CM_TAG'),'PR or tag not allowed')
+    need(re.fullmatch('[a-f0-9]{40}',head) and head==e.get('CM_COMMIT'),'checkout differs from selected commit')
+    need(e.get(APPROVE)=='static-only:'+head,'manual private-draft approval for this commit is missing')
+    need(bool(e.get(TOKEN)),'private-only delivery is not configured; no build started')
+
+@contextlib.contextmanager
+def clock(name):
+    start=time.monotonic();out='failed';print('START '+name,flush=True)
+    try:yield;out='ok'
+    finally:print(f'BUILD_TIMING {name}: {time.monotonic()-start:.1f}s {out}',flush=True)
+
+def run(*args,env,check=True):return subprocess.run([str(x) for x in args],env=env,check=check)
+def shell(body,env):
+    need('${{' not in body,'unmapped Actions expression')
+    run('/bin/bash','-euo','pipefail','-c',body,env=env)
+def read_steps(venv,env):
+    # The private test build uses its actual existing commands, not a fork of the release recipe.
+    s="import json,yaml; w=yaml.load(open('.github/workflows/openminis-app.yml'),Loader=yaml.BaseLoader); print(json.dumps({j:[x for x in y['steps'] if 'run' in x] for j,y in w['jobs'].items()}))"
+    return json.loads(subprocess.check_output([venv,'-c',s],env=env))
+def package_body(template,source_ok):
+    key='${{ steps.source_gate.outcome }}';need(template.count(key)==1,'unexpected packaging guard')
+    return template.replace(key,'success' if source_ok else 'failure')
+
+def main():
+    need(platform.system()=='Darwin' and platform.machine()=='arm64','only hosted Apple silicon; no local build')
+    need(Path.cwd().resolve()==Path(os.environ.get('CM_BUILD_DIR','/')).resolve(),'not in provider checkout')
+    head=base.git('rev-parse','HEAD');guard(os.environ,head)
+    private={k:os.environ.pop(k) for k in [TOKEN,APPROVE]};env=dict(os.environ)
+    env.update(HOMEBREW_NO_AUTO_UPDATE='1',HOMEBREW_NO_ANALYTICS='1',PYTHONUNBUFFERED='1',GIT_TERMINAL_PROMPT='0',GOTOOLCHAIN='local',IOS_DEPLOYMENT_TARGET='15.5');env.pop('SDKROOT',None);env.pop('IPHONEOS_DEPLOYMENT_TARGET',None)
+    need(subprocess.check_output(['/usr/bin/xcodebuild','-version'],env=env,text=True).splitlines()==['Xcode 26.3','Build version 17C529'],'unexpected Xcode image')
+    cache=Path.home()/'Library/Caches/OpenMinisCI';marker=cache/'verified/last.json';source_ok=False
+    with tempfile.TemporaryDirectory(prefix='openminis406-') as tmp:
+        work=Path(tmp); env.update(RUNNER_TEMP=tmp,GITHUB_WORKSPACE=str(Path.cwd()),GITHUB_ENV=str(work/'vars'),RUNNER_OS='macOS',CI='true');decl=Path(env['GITHUB_ENV'])
+        with clock('private-destination-preflight'):
+            run(sys.executable,'scripts/app_release_validation.py',env=env)
+            vals=dict(l.split('=',1) for l in decl.read_text().splitlines());need(vals=={'APP_MODE':'build','APP_BUILD':'406','APP_IPA':'Minis-1.16-build406-iOS15.5.ipa','APP_PUBLISH_ALLOWED':'0'},'invalid testing-only release declaration');env.update(vals)
+            run(sys.executable,'scripts/cm406_private_delivery.py','check',env={**env,**private})
+        with clock('prepare-host-and-source'):
+            run('git','submodule','update','--init','--recursive',env=env)
+            status=subprocess.check_output(['git','submodule','status','--recursive'],env=env,text=True).splitlines();need(status and all(x.startswith(' ') for x in status),'submodule checkout incomplete or differs from the lock')
+            venv=work/'openminis-workflow-tools';run(sys.executable,'-m','venv',venv,env=env);vp=venv/'bin/python';run(vp,'-m','pip','install','--disable-pip-version-check','PyYAML==6.0.3','Pillow==12.0.0',env=env)
+            jobs=read_steps(vp,env);steps={s.get('name'):s['run'] for s in jobs['build']};gate=next(s['run'] for s in jobs['build'] if s.get('id')=='source_gate')
+            example=Path('src/ios/Configs/ProviderCustomization.xcconfig.example');config=example.with_suffix('');
+            if not config.exists():shutil.copyfile(example,config)
+        with clock('fixed-device-sdk'):
+            sdk=device_sdk(cache,work,env);env['MINIS_IOS_SDK']=str(sdk)
+            shim=work/'tools';shim.mkdir();p=shutil.copyfile('scripts/cm406_xcrun.sh',shim/'xcrun');Path(p).chmod(0o755);env['PATH']=str(shim)+os.pathsep+env['PATH']
+        with clock('portable-and-native-checks'):
+            pre=next(s['run'] for s in jobs['preflight-linux'] if s['name'].startswith('Cheap Linux'));shell(pre,env)
+            for name in (UPDATE,MUSIC,BROWSER):shell(steps[name],env)
+            b=base.read(marker);env.update(CI_TEST_MODE='smart' if b else 'full',CI_DIFF_BASE=b or '');print('Verified source baseline:',b or 'none; full suite',flush=True);shell(gate,env);source_ok=True
+        with clock('go-toolchain'):
+            env['PATH']=go_bin(cache,work,env)+os.pathsep+env['PATH']
+        with clock('native-dependencies'):
+            # Keep cache-key tool discovery consistent across cold & warm machines.
+            from cm406_tools import brew_identity,NATIVE_FORMULAE
+            env['CM406_NATIVE_TOOLS_ID']=brew_identity(env)
+            rr=run(sys.executable,'scripts/cm406_deps.py','restore',env=env,check=False)
+            if rr.returncode==3:
+                run('brew','install',*NATIVE_FORMULAE,env=env)
+                env['CM406_NATIVE_TOOLS_ID']=brew_identity(env,installed_only=True)
+                pfx=lambda name:subprocess.check_output(['brew','--prefix',name],env=env,text=True).strip()+'/bin'
+                buildenv=dict(env);buildenv['PATH']=os.pathsep.join([str(shim),pfx('llvm'),pfx('lld'),env['PATH']]);scripts=['deps/build_lame.sh','deps/build_ffmpeg.sh','deps/build_ish.sh','deps/prepare_alpine_rootfs.sh','deps/build_rclone_ios.sh']
+                for f in scripts:
+                    with clock('native:'+Path(f).stem):run('/bin/bash',f,env=buildenv)
+                run(sys.executable,'scripts/cm406_deps.py','store',env=env)
+            else:need(rr.returncode==0,'dependency cache checkout failed; no build or auto-retry')
+        with clock('app-compile'):
+            need(source_ok,'mandatory checks incomplete');shell(steps[COMPILE],env)
+        with clock('ipa-package-and-verify'):
+            shell(package_body(steps[PACKAGE],source_ok),env)
+        with clock('private-delivery'):
+            run(sys.executable,'scripts/cm406_private_delivery.py','upload',env={**env,**private});base.save(marker)
+        print('Verified test package stored privately. No app update or installation.',flush=True)
+
+if __name__=='__main__':
+    try:
+        with clock('total'):main()
+    except (OSError,ValueError,subprocess.CalledProcessError) as ex:
+        # A process argument can contain user data; do not dump environments/commands.
+        print('Stopped; no automatic retry:',str(ex) if isinstance(ex,ValueError) else type(ex).__name__,file=sys.stderr);sys.exit(1)

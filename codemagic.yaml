@@ -1,0 +1,25 @@
+workflows:
+  openminis-private-manual:
+    name: OpenMinis 406 · manual private test IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: '26.3'
+      groups:
+        - openminis-private-delivery
+      vars:
+        IOS_DEPLOYMENT_TARGET: '15.5'
+    # Deliberately no push/PR/tag/schedule triggering, retry, artifact or publishing section.
+    # Supply OPENMINIS_PRIVATE_DELIVERY_APPROVAL=static-only:<full commit> on a manual run only.
+    cache:
+      cache_paths:
+        - $HOME/Library/Caches/OpenMinisCI/native-v1
+        - $HOME/Library/Caches/OpenMinisCI/sdk155
+        - $HOME/Library/Caches/OpenMinisCI/go-archive
+        - $HOME/Library/Caches/OpenMinisCI/verified
+        - $CM_BUILD_DIR/SPMCache
+    scripts:
+      - name: Verify manual selection, build once and deliver privately
+        script: |
+          set -eu
+          python3 scripts/cm406_driver.py
