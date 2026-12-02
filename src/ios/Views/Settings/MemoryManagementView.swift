@@ -751,6 +751,7 @@ struct MemoryImportView: View {
         .navigationViewStyle(.stack)
     }
 
+    @MainActor
     private func conflictButtons() -> [ActionSheet.Button] {
         [
             .destructive(Text("覆盖原文件")) { resolve(.overwrite) },
@@ -787,6 +788,7 @@ struct MemoryImportView: View {
         load(fileName: "imported.md", text: clip)
     }
 
+    @MainActor
     private func beginImport() {
         var name = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty { name = "imported.md" }
@@ -801,6 +803,7 @@ struct MemoryImportView: View {
         }
     }
 
+    @MainActor
     private func resolve(_ choice: MemoryImportConflict) {
         guard let request = pending else { return }
         conflict = nil
@@ -825,6 +828,7 @@ struct MemoryImportView: View {
         }
     }
 
+    @MainActor
     private func write(_ request: MemoryImportRequest, overwrite: Bool) {
         busy = true
         do {
