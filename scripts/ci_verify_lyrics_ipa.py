@@ -2,6 +2,7 @@
 """CI-only receipt from the actual zipped IPA; never installs or runs the App."""
 import pathlib,zipfile,tempfile,plistlib,hashlib,struct,math,json,subprocess,sys
 
+from webkit_ipa_profile_406 import check_layout
 def need(v,m):
  if not v:raise ValueError(m)
 def run(*args):return subprocess.run(args,check=True,text=True,capture_output=True).stdout
@@ -53,13 +54,10 @@ with zipfile.ZipFile(ipa) as z:
  with tempfile.TemporaryDirectory(prefix='lyrics-ipa-verify-') as tmp:
   z.extractall(tmp);app=pathlib.Path(tmp)/'Payload/Minis.app';info=plistlib.loads((app/'Info.plist').read_bytes());need(info['CFBundleIdentifier']=='com.openminis.app' and info['CFBundleShortVersionString']=='1.16' and str(info['MinisBuildNumber'])==expected,'App identity/version mismatch');need(info['MinimumOSVersion']=='15.5','main minOS')
   run('codesign','--verify','--deep','--strict',str(app));ent=plistlib.loads(subprocess.run(['codesign','-d','--entitlements',':-',str(app)],check=True,capture_output=True).stdout);source_ent=plistlib.loads(pathlib.Path('src/ios/Minis.entitlements').read_bytes());need(ent==source_ent,'App entitlements differ from source');need('group.com.openminis.app' in ent.get('com.apple.security.application-groups',[]),'missing group')
-  helper=app/'PlugIns/Reynard Helper.appex';need(helper.is_dir(),'required Gecko process extension missing')
-  helper_info=plistlib.loads((helper/'Info.plist').read_bytes());need(helper_info['CFBundleIdentifier']=='com.openminis.app.GeckoHelper','Gecko helper identity')
-  helper_ent=plistlib.loads(subprocess.run(['codesign','-d','--entitlements',':-',str(helper)],check=True,capture_output=True).stdout)
-  need(helper_ent==plistlib.loads(pathlib.Path('src/ios/Agent/BrowserUse/Gecko/GeckoHelper.entitlements').read_bytes()),'Gecko helper entitlements differ from reviewed source')
-  for required in ['Frameworks/GeckoView.framework/GeckoView','Frameworks/XUL','BrowserAutomation/manifest.json','BrowserAutomation/content.js','BrowserAutomation/background.js']:
-   need((app/required).is_file(),'missing integrated Gecko payload: '+required)
-  symbols=run('nm','-gU',str(app/info['CFBundleExecutable']));need('_MinisGeckoUIKitMain' in symbols,'missing single-UIKit-loop callback export')
+  share=check_layout(app)
+  share_ent=plistlib.loads(subprocess.run(['codesign','-d','--entitlements',':-',str(share)],check=True,capture_output=True).stdout)
+  need(share_ent==plistlib.loads(pathlib.Path('src/ios/ShareExtension/ShareExtension.entitlements').read_bytes()),'Share extension entitlements mismatch')
+  symbols=run('nm','-gU',str(app/info['CFBundleExecutable']));need('_MinisGeckoUIKitMain' not in symbols,'unexpected alternative engine entry')
   for f in sorted(app.rglob('*')):
    if not f.is_file() or f.is_symlink():continue
    with f.open('rb') as stream:magic=stream.read(4)
@@ -72,7 +70,9 @@ with zipfile.ZipFile(ipa) as z:
     else:raise ValueError('tampered code page survived')
    for row in rows:
     for b in row['build']:
-     need(b['platform']==2,'non-iOS image');minimum=tuple(int(v) for v in b['minOS'].split('.'))
+     need(b['platform']==2,'non-iOS image');
+     if relative==info['CFBundleExecutable']:need(b['SDK']=='15.5.0','main not built with iOS 15.5 SDK')
+     minimum=tuple(int(v) for v in b['minOS'].split('.'))
      if relative=='Frameworks/RealTimeCutVADCXXLibrary.framework/RealTimeCutVADCXXLibrary':need(minimum==(15,6,0),'unexpected VAD baseline')
      else:need(minimum<=(15,5,0),'incompatible image')
    images.append({'path':relative,'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'slices':rows,'vtool':runs})

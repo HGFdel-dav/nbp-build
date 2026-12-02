@@ -4,6 +4,28 @@ import WebKit
 import Combine
 import os.log
 
+// Window identity is live-only: a recycled numeric tab must never become the opener.
+// This policy does not see URLs, credentials, page contents or OAuth results.
+enum BrowserHumanWindowPolicy {
+    typealias Node = (id: Int, life: UUID, parent: UUID?)
+
+    static func selection(afterClosing closed: Node, selected: Int, remaining: [Node]) -> Int {
+        guard selected == closed.id else { return selected }
+        if let parent = closed.parent, let opener = remaining.first(where: { $0.life == parent }) { return opener.id }
+        return remaining.first?.id ?? 0
+    }
+
+    static func visibleFamily(selected: Int, nodes: [Node], presented: Bool) -> Set<UUID> {
+        guard presented else { return [] }
+        var kept = Set<UUID>()
+        var node = nodes.first { $0.id == selected }
+        while let current = node, kept.insert(current.life).inserted {
+            node = current.parent.flatMap { parent in nodes.first { $0.life == parent } }
+        }
+        return kept
+    }
+}
+
 private let logger = AppLogger(category: "BrowserTabPool")
 private let registryLogger = AppLogger(category: "BrowserTabPoolRegistry")
 
@@ -80,7 +102,8 @@ final class BrowserTabPoolRegistry {
         let now = Date()
         for (id, weak) in pools where id != requesterId {
             guard let pool = weak.pool else { continue }
-            for tab in pool.tabs {
+            let protected = pool.humanReadingWindows
+            for tab in pool.tabs where !protected.contains(tab.windowLife) {
                 let idle = now.timeIntervalSince(tab.lastActivityDate)
                 if !tab.inUse {
                     if idleVictim == nil || idle > idleVictim!.idle {
@@ -206,6 +229,9 @@ final class BrowserTabPool: ObservableObject {
     struct Tab: Identifiable {
         let id: Int
         let manager: BrowserUseManager
+        let windowLife = UUID()
+        var openerLife: UUID? = nil
+        var windowNode: BrowserHumanWindowPolicy.Node { (id, windowLife, openerLife) }
         /// True while a browser action is executing on this tab AND through a
         /// 15-second grace window after it completes. Implicit-tab requests
         /// (input.tabId == nil) skip a tab that's `inUse` — fanning out to a
@@ -343,8 +369,24 @@ final class BrowserTabPool: ObservableObject {
         tabOwner.filter { $0.value == owner }.map(\.key).sorted()
     }
 
+    @Published private(set) var windowNotice: String? = nil
+    func dismissWindowNotice() { windowNotice = nil }
+
+    // Tokens represent visible foreground human browser sheets only. Nothing is persisted.
+    private var humanPresentations = Set<UUID>()
+    func setHumanPresentation(_ token: UUID, visible: Bool) {
+        if visible { humanPresentations.insert(token); touchActivity() }
+        else { humanPresentations.remove(token) }
+    }
+    fileprivate var humanReadingWindows: Set<UUID> {
+        BrowserHumanWindowPolicy.visibleFamily(selected: selectedTabId, nodes: tabs.map { $0.windowNode }, presented: !humanPresentations.isEmpty)
+    }
+
     @Published var selectedTabId: Int = 0 {
-        didSet { rebindLoadingObservation() }
+        didSet {
+            if selectedTabId != oldValue { windowNotice = nil }
+            rebindLoadingObservation()
+        }
     }
     @Published var userAgentProfile: UserAgentProfile = .mobileSafari
     @Published var customUserAgentString: String = ""
@@ -507,6 +549,19 @@ final class BrowserTabPool: ObservableObject {
 
     /// Create a new tab (up to maxTabs). Returns a result with the new tab ID or an error.
     func newTab(url: String? = nil, owner: String? = nil) -> BrowserActionResult {
+        createTab(url: url, owner: owner, forAutomation: true)
+    }
+
+    // Manual new tabs are not agent work. Marking them inUse puts the agent overlay
+    // over a live login form even though no action will run to release it.
+    @discardableResult
+    func newHumanTab(url: String? = nil) -> BrowserActionResult {
+        let result = createTab(url: url, owner: nil, forAutomation: false)
+        if result.tabId == nil { windowNotice = "新标签没有打开。请先关闭一个不用的标签，再试一次。" }
+        return result
+    }
+
+    private func createTab(url: String?, owner: String?, forAutomation: Bool) -> BrowserActionResult {
         if let owner, !isPrivileged(owner) {
             let mine = tabIds(ownedBy: owner)
             if mine.count >= Self.agentTabQuota {
@@ -527,7 +582,7 @@ final class BrowserTabPool: ObservableObject {
         }
         let nextId = (tabs.map(\.id).max() ?? -1) + 1
         let manager = makeManager()
-        let tab = Tab(id: nextId, manager: manager, inUse: true)
+        let tab = Tab(id: nextId, manager: manager, inUse: forAutomation)
         tabs.append(tab)
         selectedTabId = nextId
         if let owner { tabOwner[nextId] = owner; lastTabByOwner[owner] = nextId }
@@ -539,8 +594,10 @@ final class BrowserTabPool: ObservableObject {
         let trimmedUrl = url?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let loadUrl = trimmedUrl, !loadUrl.isEmpty {
             manager.loadURL(loadUrl)
-        } else {
+        } else if forAutomation {
             restoreSavedURL(for: nextId, manager: manager)
+        } else {
+            savedURLs.removeValue(forKey: nextId)
         }
         logger.info("Created new tab \(nextId), total: \(self.tabs.count)")
         let urlSuffix = (trimmedUrl?.isEmpty == false) ? " at \(trimmedUrl!)" : ""
@@ -552,8 +609,7 @@ final class BrowserTabPool: ObservableObject {
     /// Open a URL in a new tab, or in the current tab if at max capacity.
     func openURL(_ url: URL) {
         if tabs.count < Self.maxTabs {
-            _ = newTab()
-            activeManager?.loadURL(url.absoluteString)
+            newHumanTab(url: url.absoluteString)
         } else {
             // At capacity — load in current tab
             touchActivity()
@@ -565,22 +621,15 @@ final class BrowserTabPool: ObservableObject {
     /// Returns the new tab's WKWebView so the opener retains a window.opener reference.
     /// WebKit will automatically load the navigation into the returned WKWebView.
     @discardableResult
-    func openWithConfiguration(_ configuration: WKWebViewConfiguration, url: URL?) -> WKWebView? {
-        guard tabs.count < Self.maxTabs else {
-            // At capacity — load in current tab instead
-            if let url {
-                activeManager?.loadURL(url.absoluteString)
-            }
+    private func openWithConfiguration(_ configuration: WKWebViewConfiguration, from opener: BrowserUseManager) -> WKWebView? {
+        guard let source = tabs.first(where: { $0.manager === opener }) else { return nil }
+        let owner = tabOwner[source.id]
+        if let owner, !isPrivileged(owner), tabIds(ownedBy: owner).count >= Self.agentTabQuota {
+            if source.id == selectedTabId { windowNotice = "此页的标签已满。请关闭一个标签，再点一次原网页上的按钮。" }
             return nil
         }
-        // Apply the same global gate as newTab. window.open opened by JS
-        // is rare enough that returning nil (= cancel the popup) is the
-        // least-bad outcome when memory is tight.
-        guard BrowserTabPoolRegistry.shared.requestSlot(for: self) else {
-            logger.info("Suppressing window.open popup — global tab cap reached")
-            if let url {
-                activeManager?.loadURL(url.absoluteString)
-            }
+        guard tabs.count < Self.maxTabs, BrowserTabPoolRegistry.shared.requestSlot(for: self) else {
+            if source.id == selectedTabId { windowNotice = "新窗口没有打开，原网页已保留。请关闭一个不用的标签，再点一次登录。" }
             return nil
         }
         let nextId = (tabs.map(\.id).max() ?? -1) + 1
@@ -590,9 +639,13 @@ final class BrowserTabPool: ObservableObject {
                                         configuration: configuration,
                                         viewportWidth: vp.width, viewportHeight: vp.height)
         wireManager(manager)
-        let tab = Tab(id: nextId, manager: manager, inUse: false)
+        var tab = Tab(id: nextId, manager: manager, inUse: false)
+        tab.openerLife = source.windowLife
         tabs.append(tab)
-        selectedTabId = nextId
+        // Remove any stale numeric-id metadata from an earlier reclaimed tab.
+        tabOwner[nextId] = owner
+        savedURLs.removeValue(forKey: nextId)
+        if selectedTabId == source.id { selectedTabId = nextId }
         logger.info("Created popup tab \(nextId) via window.open, total: \(self.tabs.count)")
         return manager.webView
     }
@@ -618,7 +671,7 @@ final class BrowserTabPool: ObservableObject {
 
     /// Close the tab that owns the given WKWebView (called when window.close() fires).
     func closeWebView(_ webView: WKWebView) {
-        if let tab = tabs.first(where: { $0.manager.webView === webView }) {
+        if let tab = tabs.first(where: { $0.manager.webView === webView && $0.openerLife != nil }) {
             _ = closeTab(id: tab.id)
         }
     }
@@ -628,6 +681,7 @@ final class BrowserTabPool: ObservableObject {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else {
             return .error("No tab with id \(id)")
         }
+        let closedWindow = tabs[idx].windowNode
         // Don't save URL on explicit close — user intentionally closed it
         savedURLs.removeValue(forKey: id)
         tabs[idx].manager.closeBrowser()
@@ -636,9 +690,12 @@ final class BrowserTabPool: ObservableObject {
         for (o, t) in lastTabByOwner where t == id { lastTabByOwner.removeValue(forKey: o) }
         logger.info("Closed tab \(id), remaining: \(self.tabs.count)")
 
-        // If the closed tab was selected, switch to another
         if selectedTabId == id {
-            selectedTabId = tabs.first?.id ?? 0
+            let remaining = tabs.map { $0.windowNode }
+            selectedTabId = BrowserHumanWindowPolicy.selection(afterClosing: closedWindow, selected: selectedTabId, remaining: remaining)
+            if let parent = closedWindow.parent, !remaining.contains(where: { $0.life == parent }) {
+                windowNotice = "打开这个窗口的原网页已经关闭。请从中转站重新开始，登录结果还未确认。"
+            }
         }
 
         persistURLs()
@@ -1429,16 +1486,17 @@ final class BrowserTabPool: ObservableObject {
     private func evictIdleTabs() {
         let now = Date()
         var evicted = 0
+        let protected = humanReadingWindows
         tabs.removeAll { tab in
-            guard !tab.inUse else { return false }
+            guard !tab.inUse, !protected.contains(tab.windowLife) else { return false }
             let idle = now.timeIntervalSince(tab.lastActivityDate)
             if idle >= Self.idleTimeout {
                 // Save URL for restoration
                 let url = tab.manager.currentURL
-                if !url.isEmpty {
+                if tab.openerLife == nil && !url.isEmpty {
                     savedURLs[tab.id] = url
                 }
-                logger.info("Evicting idle tab \(tab.id) (idle \(String(format: "%.0f", idle))s, url=\(url.prefix(60)))")
+                logger.info("Evicting idle tab \(tab.id) (idle \(String(format: "%.0f", idle))s)")
                 evicted += 1
                 tab.manager.closeBrowser()
                 return true
@@ -1465,7 +1523,7 @@ final class BrowserTabPool: ObservableObject {
         let tab = tabs[idx]
         guard !tab.inUse else { return } // safety net
         let url = tab.manager.currentURL
-        if !url.isEmpty {
+        if tab.openerLife == nil && !url.isEmpty {
             savedURLs[id] = url
         }
         tabs[idx].manager.closeBrowser()
@@ -1474,7 +1532,7 @@ final class BrowserTabPool: ObservableObject {
             selectedTabId = tabs.first?.id ?? 0
         }
         persistURLs()
-        logger.info("Evicted tab \(id) at registry request (url=\(url.prefix(60)))")
+        logger.info("Evicted tab \(id) at registry request")
     }
 
     /// Preempt an in-use tab on behalf of the registry. Saves the URL,
@@ -1488,7 +1546,7 @@ final class BrowserTabPool: ObservableObject {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         let tab = tabs[idx]
         let url = tab.manager.currentURL
-        if !url.isEmpty {
+        if tab.openerLife == nil && !url.isEmpty {
             savedURLs[id] = url
         }
         tab.manager.stopLoading()
@@ -1499,17 +1557,18 @@ final class BrowserTabPool: ObservableObject {
             selectedTabId = tabs.first?.id ?? 0
         }
         persistURLs()
-        logger.info("Preempted in-use tab \(id) at registry request (url=\(url.prefix(60)))")
+        logger.info("Preempted in-use tab \(id) at registry request")
     }
 
     /// Evict all non-inUse tabs in response to a memory warning. Returns
     /// the number evicted so the registry can log a single summary line.
     func evictAllIdleForMemoryWarning() -> Int {
         var evicted = 0
+        let protected = humanReadingWindows
         tabs.removeAll { tab in
-            guard !tab.inUse else { return false }
+            guard !tab.inUse, !protected.contains(tab.windowLife) else { return false }
             let url = tab.manager.currentURL
-            if !url.isEmpty {
+            if tab.openerLife == nil && !url.isEmpty {
                 savedURLs[tab.id] = url
             }
             evicted += 1
@@ -1549,8 +1608,9 @@ final class BrowserTabPool: ObservableObject {
             _ = self.closeTab(id: tab.id)
         }
         #endif
-        manager.newWindowHandler = { [weak self] configuration, url in
-            self?.openWithConfiguration(configuration, url: url)
+        manager.newWindowHandler = { [weak self, weak manager] configuration in
+            guard let self, let manager else { return nil }
+            return self.openWithConfiguration(configuration, from: manager)
         }
         manager.closeHandler = { [weak self] webView in
             self?.closeWebView(webView)
@@ -1700,6 +1760,8 @@ final class BrowserTabPool: ObservableObject {
         guard let sessionId else { return }
         var allURLs = savedURLs
         for tab in tabs {
+            // WebKit-created windows are ephemeral. Never replay their URL after restart.
+            if tab.openerLife != nil { allURLs.removeValue(forKey: tab.id); continue }
             let url = tab.manager.currentURL
             if !url.isEmpty {
                 allURLs[tab.id] = url

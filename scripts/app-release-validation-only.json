@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 405,
+  "build": 406,
   "publication_allowed": false,
-  "reason": "Candidate compilation and artifact verification only; feature gaps and device effects remain unverified."
+  "reason": "System WebKit test build only. No release, installation, or verified website login."
 }

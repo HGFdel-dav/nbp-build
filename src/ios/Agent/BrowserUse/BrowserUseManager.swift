@@ -15,6 +15,13 @@ final class BrowserUseManager: NSObject, ObservableObject {
 
     @Published var currentURL: String = ""
     @Published var pageTitle: String = ""
+    // Only a native main-frame location signal. It records no URL, account, or auth outcome.
+    @Published private(set) var showsLinuxDOConnect = false
+    private static func isConnectLocation(_ url: URL?) -> Bool {
+        guard let url, url.scheme?.lowercased() == "https", url.host?.lowercased() == "connect.linux.do",
+              url.user == nil, url.password == nil else { return false }
+        return url.port == nil || url.port == 443
+    }
     @Published var isLoading: Bool = false
     /// [T-ios-webview-error-ui] Non-nil when the last navigation failed
     /// (DNS/host/offline/timeout/TLS). Drives a Safari-style error overlay in
@@ -78,7 +85,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
     /// Called when a page requests a new window (target="_blank" / window.open).
     /// The pool creates a new tab using the provided configuration to share the session.
     /// Returns the new WKWebView so the opener retains a reference (window.opener).
-    var newWindowHandler: ((_ configuration: WKWebViewConfiguration, _ url: URL?) -> WKWebView?)?
+    var newWindowHandler: ((_ configuration: WKWebViewConfiguration) -> WKWebView?)?
 
     /// Called when a child window calls window.close() — the pool should close this tab.
     var closeHandler: ((_ webView: WKWebView) -> Void)?
@@ -2495,6 +2502,19 @@ final class BrowserUseManager: NSObject, ObservableObject {
 // MARK: - WKNavigationDelegate
 
 extension BrowserUseManager: WKNavigationDelegate {
+    @MainActor
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard self.webView === webView else { return }
+        self.showsLinuxDOConnect = false
+        // A previous load's error must not cover a fresh, slow official page.
+        self.loadError = nil
+    }
+    @MainActor
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard self.webView === webView else { return }
+        self.showsLinuxDOConnect = Self.isConnectLocation(webView.url)
+    }
+
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
             #if MINIS_GECKO_BROWSER
@@ -2526,7 +2546,12 @@ extension BrowserUseManager: WKNavigationDelegate {
             self.isLoading = false
             // [T-ios-webview-error-ui] Show a Safari-style overlay in the
             // browser sheet instead of a blank page. Still thrown to the agent.
-            self.loadError = WebLoadError(error: error, failedURL: self.lastRequestedURL)
+            let failure = error as NSError
+            // A superseded navigation or the user's Stop button isn't a broken login page.
+            if failure.domain != NSURLErrorDomain || failure.code != NSURLErrorCancelled {
+                self.showsLinuxDOConnect = false
+                self.loadError = WebLoadError(error: error, failedURL: self.lastRequestedURL)
+            }
             logger.error("Navigation failed: \(error.localizedDescription)")
 
             if let cont = self.navigationContinuation {
@@ -2543,7 +2568,12 @@ extension BrowserUseManager: WKNavigationDelegate {
             #endif
             self.isLoading = false
             // [T-ios-webview-error-ui] see didFail above.
-            self.loadError = WebLoadError(error: error, failedURL: self.lastRequestedURL)
+            let failure = error as NSError
+            // A superseded navigation or the user's Stop button isn't a broken login page.
+            if failure.domain != NSURLErrorDomain || failure.code != NSURLErrorCancelled {
+                self.showsLinuxDOConnect = false
+                self.loadError = WebLoadError(error: error, failedURL: self.lastRequestedURL)
+            }
             logger.error("Provisional navigation failed: \(error.localizedDescription)")
 
             if let cont = self.navigationContinuation {
@@ -2893,15 +2923,10 @@ extension BrowserUseManager: WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        // Create a new tab using the provided configuration so the child shares
-        // the opener's session (cookies, window.opener) for OAuth flows.
-        let url = navigationAction.request.url
-        if let handler = self.newWindowHandler {
-            return handler(configuration, url)
-        }
-        // No pool attached — fall back to loading in current webview
-        webView.load(navigationAction.request)
-        return nil
+        // WebKit loads its request into the returned window. Never replay it here:
+        // replacing the opener loses its JS state and can consume a redirect twice.
+        guard webView === self.webView else { return nil }
+        return newWindowHandler?(configuration)
     }
 
     nonisolated func webViewDidClose(_ webView: WKWebView) {

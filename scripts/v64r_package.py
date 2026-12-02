@@ -5,6 +5,7 @@ import plistlib
 import re
 import subprocess
 import sys
+from webkit_ipa_profile_406 import check_layout
 
 app = pathlib.Path(sys.argv[1]).resolve()
 source = pathlib.Path('src/ios').resolve()
@@ -20,6 +21,7 @@ def version(raw):
 info = plistlib.loads((app / 'Info.plist').read_bytes())
 assert version(info['MinimumOSVersion']) <= limit, info['MinimumOSVersion']
 assert info['CFBundleIdentifier'] == 'com.openminis.app'
+check_layout(app)
 main = app / info['CFBundleExecutable']
 images = []
 for p in app.rglob('*'):
@@ -70,10 +72,7 @@ for framework in sorted(app.rglob('*.framework'), key=lambda p: len(p.parts), re
 for extension in sorted(app.rglob('*.appex'), key=lambda p: len(p.parts), reverse=True):
     metadata = plistlib.loads((extension / 'Info.plist').read_bytes())
     suffix = metadata['CFBundleIdentifier'].split('.')[-1].lower()
-    if metadata['CFBundleIdentifier'] == 'com.openminis.app.GeckoHelper':
-        candidates = [source / 'Agent/BrowserUse/Gecko/GeckoHelper.entitlements']
-    else:
-        candidates = [p for p in source.rglob('*.entitlements') if p.stem.lower() == suffix]
+    candidates = [p for p in source.rglob('*.entitlements') if p.stem.lower() == suffix]
     assert len(candidates) == 1, f'Ambiguous/missing extension entitlements: {extension}: {suffix}'
     sign(extension, candidates[0])
 sign(app, source / 'Minis.entitlements')

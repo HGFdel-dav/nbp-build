@@ -6,6 +6,13 @@ struct BrowserSheetView: View {
     var isAgentBusy: Bool = false
     var onTakeover: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var presentationID = UUID()
+    @State private var browserAppeared = false
+
+    private func updateHumanPresentation() {
+        pool.setHumanPresentation(presentationID, visible: browserAppeared && scenePhase == .active && !isAgentBusy)
+    }
     @State private var addressText: String = ""
     @State private var showHistory = false
     @State private var isFullscreen = false
@@ -53,6 +60,21 @@ struct BrowserSheetView: View {
                     .padding(.vertical, 8)
                     .background(Color(UIColor.secondarySystemBackground))
                     .allowsHitTesting(!isAgentBusy)
+                }
+
+                if let manager, !isAgentBusy {
+                    BrowserConnectLocationHint(manager: manager)
+                }
+                if let notice = pool.windowNotice {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "info.circle")
+                        Text(notice).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button { pool.dismissWindowNotice() } label: { Image(systemName: "xmark") }
+                            .accessibilityLabel(Text("关闭提示"))
+                    }
+                    .padding(10)
+                    .background(Color(UIColor.secondarySystemBackground))
                 }
 
                 // Live webview + agent overlay
@@ -168,7 +190,7 @@ struct BrowserSheetView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     HStack(spacing: 12) {
                         Button {
-                            _ = pool.newTab()
+                            pool.newHumanTab()
                         } label: {
                             Image(systemName: "plus")
                         }
@@ -202,13 +224,19 @@ struct BrowserSheetView: View {
                 }
             }
             .onAppear {
+                browserAppeared = true
                 // Ensure at least one tab exists when opened manually
                 if pool.tabs.isEmpty {
                     pool.ensureTabForUI()
                 }
                 addressText = manager?.currentURL ?? ""
+                updateHumanPresentation()
             }
+            .onChange(of: scenePhase) { _ in updateHumanPresentation() }
+            .onChange(of: isAgentBusy) { _ in updateHumanPresentation() }
             .onDisappear {
+                browserAppeared = false
+                pool.setHumanPresentation(presentationID, visible: false)
                 // The sheet stretched each tab's offscreen WKWebView to the
                 // sheet width (~620pt), reflowing the page's CSS viewport away
                 // from the configured size. Restore every tab's frame + force
@@ -805,6 +833,19 @@ private struct BrowserLoadErrorOverlay: View {
     var body: some View {
         if let err = manager.loadError {
             WebLoadErrorOverlay(error: err) { manager.retryFailedLoad() }
+        }
+    }
+}
+
+// Match the committed top-level site only. A waiting page is not a grant or a login.
+private struct BrowserConnectLocationHint: View {
+    @ObservedObject var manager: BrowserUseManager
+    var body: some View {
+        if manager.showsLinuxDOConnect {
+            Text("当前网页：connect.linux.do。请在网页内完成验证或授权；是否登录成功，以返回中转站后的账号为准。")
+                .font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8).background(Color(UIColor.secondarySystemBackground))
+                .allowsHitTesting(false)
         }
     }
 }

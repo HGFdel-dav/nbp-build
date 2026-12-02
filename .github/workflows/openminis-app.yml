@@ -50,6 +50,7 @@ jobs:
       - name: Cheap Linux portable preflight (1/10 macOS cost; fails fast before macOS)
         run: |
           set -euo pipefail
+          python3 scripts/test_webkit_test_profile_406.py
           python3 scripts/test_ci_select_tests.py
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_app_workflow.py
           python3 scripts/ci_select_tests.py --linux-preflight
@@ -68,6 +69,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          test -f scripts/app-release-validation-only.json # this test build may never fall through to publication
           if [ -f scripts/app-release-validation-only.json ]; then
             python3 scripts/app_release_validation.py
           else
@@ -98,9 +100,9 @@ jobs:
       - name: Fail fast on native music monitor runtime
         if: env.APP_MODE == 'build'
         run: python3 scripts/test_minisight_music_monitor_20261116.py --require-native
-      - name: Verify integrated browser wiring
+      - name: Verify system browser window handling
         if: env.APP_MODE == 'build'
-        run: python3 scripts/test_gecko_browser_20261202.py
+        run: python3 scripts/test_webkit_test_profile_406.py --require-swift
       - name: Verify fixed source (never fetch or re-port upstream)
         if: env.APP_MODE == 'build'
         id: source_gate
@@ -328,42 +330,21 @@ jobs:
           bash deps/build_ish.sh
           bash deps/prepare_alpine_rootfs.sh
           bash deps/build_rclone_ios.sh
-      - name: Restore pinned Minis Gecko engine
+      - name: Prepare fixed iOS 15.5 SDK (system WebKit test build)
         if: env.APP_MODE == 'build'
-        id: gecko_engine
-        uses: actions/cache@v4
-        with:
-          path: deps/GeckoBrowser/Engine
-          key: minis-gecko-ios15.5-9c70d5d-337bc701-${{ hashFiles('scripts/prepare_gecko_engine.py', 'scripts/gecko_ios15_compat.py', 'deps/GeckoBrowser/UPSTREAM-LOCK.json') }}
-      - name: Prepare integrated Gecko dependency with fixed SDK15.5
-        if: env.APP_MODE == 'build'
-        env:
-          MINIS_GECKO_CI_BUILD_APPROVED: '1'
         run: |
           set -euo pipefail
-          # Only this explicitly invoked CI step downloads/builds native Gecko.
-          # The checked-in recipe never does so during local source checks.
-          git clone --filter=blob:none --sparse https://github.com/xybp888/iOS-SDKs.git "$RUNNER_TEMP/minis-gecko-sdks"
-          git -C "$RUNNER_TEMP/minis-gecko-sdks" checkout 4a48e5409f8ea6ac422c44d91b86fa0f8ae010ff
-          git -C "$RUNNER_TEMP/minis-gecko-sdks" sparse-checkout set iPhoneOS15.5.sdk
-          MINIS_IOS_SDK=$(find "$RUNNER_TEMP/minis-gecko-sdks" -maxdepth 3 -type d -name iPhoneOS15.5.sdk -print -quit)
-          test -n "$MINIS_IOS_SDK"
+          git clone --filter=blob:none --sparse https://github.com/xybp888/iOS-SDKs.git "$RUNNER_TEMP/minis-system-sdks"
+          git -C "$RUNNER_TEMP/minis-system-sdks" checkout 4a48e5409f8ea6ac422c44d91b86fa0f8ae010ff
+          git -C "$RUNNER_TEMP/minis-system-sdks" sparse-checkout set iPhoneOS15.5.sdk
+          MINIS_IOS_SDK="$RUNNER_TEMP/minis-system-sdks/iPhoneOS15.5.sdk"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :Version' "$MINIS_IOS_SDK/SDKSettings.plist")" = 15.5
           echo "MINIS_IOS_SDK=$MINIS_IOS_SDK" >> "$GITHUB_ENV"
-          if [ "${{ steps.gecko_engine.outputs.cache-hit }}" != true ]; then
-            # Match the pinned Reynard build host dependencies. Keep this PATH
-            # scoped to Gecko; do not replace the interpreter for App regressions.
-            brew install python@3.12 lld cbindgen llvm
-            GECKO_HOST_PATH="$(brew --prefix python@3.12)/libexec/bin:$(brew --prefix lld)/bin:$(brew --prefix llvm)/bin:$PATH"
-            env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET PATH="$GECKO_HOST_PATH" \
-              CC=clang CXX=clang++ LD=ld64.lld \
-              "$(brew --prefix python@3.12)/bin/python3.12" scripts/prepare_gecko_engine.py --build --sdk "$MINIS_IOS_SDK" --work "$RUNNER_TEMP/minis-gecko-engine"
-          fi
-          python3 scripts/verify_gecko_engine.py
       - name: Build fixed v64 repair source
         if: env.APP_MODE == 'build'
         run: |
           set -o pipefail
-          # Current compiled-in Gecko dependency, built only on this approved CI job.
+          # Build the existing WebKit browser; no third-party engine target or helper.
           test -n "$MINIS_IOS_SDK"
           xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis \
             -configuration Release -sdk "$MINIS_IOS_SDK" -destination 'generic/platform=iOS' \
