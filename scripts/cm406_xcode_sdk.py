@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import platform
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -24,9 +25,11 @@ def clone(src, dst):
         n=ctypes.get_errno();raise OSError(n, 'private Xcode APFS clone unavailable')
 
 
-def set_private_floor(original, private):
-    # DVTSDK in build 17A400 explicitly skipped 15.5 below 26.2. Never edit
-    # the host platform or SDKSettings, and do not delete the registry floor.
+def set_private_floor(original, private, stock_sdk_version):
+    # R6 observed the 26.3/17C529 floor 26.2; that was not evidence for 17A400.
+    # Caller verifies the exact stock compiler and its own SDK before cloning.
+    # Accept only a blocking, well-formed stock floor no higher than that SDK.
+    # Never change the host, SDKSettings, or remove the registry floor.
     for p in (original, private):
         if not p.is_file() or p.resolve(strict=True) != p:
             raise ValueError('unexpected iPhoneOS platform metadata path')
@@ -34,8 +37,15 @@ def set_private_floor(original, private):
     if original.samefile(private) or private.read_bytes() != before:
         raise ValueError('platform metadata is not an independent clone')
     conf = plistlib.loads(before)
-    if conf.get('MinimumSDKVersion') != '26.2':
-        raise ValueError('unexpected stock iPhoneOS MinimumSDKVersion; refusing to change it')
+    floor = conf.get('MinimumSDKVersion') if isinstance(conf, dict) else None
+    def version(value):
+        if not isinstance(value, str) or not re.fullmatch(r'(?:0|[1-9][0-9]?)(?:\.(?:0|[1-9][0-9]?)){1,2}', value):
+            raise ValueError('invalid stock iPhoneOS MinimumSDKVersion')
+        parts = tuple(map(int, value.split('.')))
+        return parts + (0,) * (3 - len(parts))
+    if stock_sdk_version != '26.0' or not (version('15.5') < version(floor) <= version(stock_sdk_version)):
+        raise ValueError('stock iPhoneOS MinimumSDKVersion is inconsistent with the verified toolchain')
+    print('PRIVATE_REGISTRY_STOCK: Xcode=26.0.1/17A400 SDK=' + stock_sdk_version + ' MinimumSDKVersion=' + floor + ' -> private-only 15.5', flush=True)
     expected = dict(conf, MinimumSDKVersion='15.5')
     fmt = plistlib.FMT_BINARY if before.startswith(b'bplist00') else plistlib.FMT_XML
     with tempfile.NamedTemporaryFile(dir=private.parent, delete=False) as f:
@@ -58,6 +68,11 @@ def setup(work, sdk, env):
             or sdk != fixed or not sdk.is_dir()):
         raise ValueError('unverified job root or fixed SDK')
     def read(args,e):return subprocess.check_output(args,env=e,text=True).strip()
+    xc='/usr/bin/xcodebuild'
+    if read([xc,'-version'],env).splitlines()!=['Xcode 26.0.1','Build version 17A400']:
+        raise ValueError('wrong original Xcode toolchain')
+    stock_sdk_version=read(['/usr/bin/xcrun','--sdk','iphoneos','--show-sdk-version'],env)
+    if stock_sdk_version!='26.0':raise ValueError('wrong stock device SDK for Xcode 26.0.1')
     platform_path=Path(read(['/usr/bin/xcrun','--sdk','iphoneos','--show-sdk-platform-path'],env)).resolve(strict=True)
     app=platform_path.parents[3]; dest=work/'Xcode.app'
     if app/REL!=platform_path or app.suffix!='.app' or os.path.lexists(dest) or work.is_relative_to(app) or app.is_relative_to(work) or sdk.is_relative_to(work):raise ValueError('unexpected Xcode bundle or occupied destination')
@@ -70,7 +85,7 @@ def setup(work, sdk, env):
     if target.resolve(strict=True)!=target or target.samefile(sdk) or sdk_tree(target).hex()!=SDK_TREE:
         raise ValueError('private device SDK does not match the pinned tree')
     # Only this known Git tree (no symlinks), not an arbitrary SDK of the same name.
-    set_private_floor(platform_path/'Info.plist',dest/REL/'Info.plist')
+    set_private_floor(platform_path/'Info.plist',dest/REL/'Info.plist',stock_sdk_version)
     e=dict(env,DEVELOPER_DIR=str(dest/'Contents/Developer'),MINIS_IOS_SDK=str(target)); xc='/usr/bin/xcodebuild'
     if read([xc,'-version'],e).splitlines()!=['Xcode 26.0.1','Build version 17A400']:raise ValueError('wrong cloned Xcode toolchain')
     for selector in ('iphoneos15.5',str(target)):
