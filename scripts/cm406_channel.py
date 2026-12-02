@@ -7,7 +7,7 @@ import hashlib,json,os,re,shutil,subprocess,sys,tempfile
 import app_release as p
 import cm406_private_delivery as d
 ACTION='publish-codemagic-406'; PREFIX='publish-406-beta-latest:'
-APP='6b0faa86a1a1b821450ddae2';BASE='e6ca9076c27b7d37f485b21d07f48c686034dbb3'
+APP='6b0faa86a1a1b821450ddae2';BASE='64df595c93b6d77c5f3ef0221ffc884714976287'
 RID=455434806;TAG='ce7a2298de2cd999bdf8ad44c73dc8a67b908f58';OLD_ID=811215535;OLD_HASH='f34f172488ba13108cfc6bb8ac3863a2425f627b0dbd2796c2221eae23a43bbd'
 
 def gate(root,e):
