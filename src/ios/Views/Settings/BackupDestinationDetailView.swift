@@ -175,9 +175,7 @@ struct BackupDestinationDetailView: View {
     /// every redraw of the screen.
     private func loadFolderPackages(_ f: MountedFolderEntry) async {
         let id = f.id
-        folderPackages = await Task.detached(priority: .userInitiated) {
-            BackupDestinations.listPackages(folderId: id)
-        }.value
+        folderPackages = await BackupDestinations.listPackagesInBackground(folderId: id)
     }
 
     /// [T-backup-folder-delete] Delete one package from a folder destination.

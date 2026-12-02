@@ -918,9 +918,7 @@ struct FolderPackageListView: View {
         // has to be woken), so it is kept off the main actor — the same reason
         // the server list detaches its rclone calls.
         let id = folder.id
-        let found = await Task.detached(priority: .userInitiated) {
-            BackupDestinations.listPackages(folderId: id)
-        }.value
+        let found = await BackupDestinations.listPackagesInBackground(folderId: id)
         packages = found
         loading = false
     }

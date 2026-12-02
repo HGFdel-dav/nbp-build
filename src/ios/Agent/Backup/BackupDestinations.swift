@@ -358,7 +358,7 @@ enum BackupDestinations {
     // MARK: - Reading packages back
 
     /// A `.minisbak` found inside a mounted destination.
-    struct FoundPackage: Identifiable {
+    struct FoundPackage: Identifiable, Sendable {
         var id: URL { url }
         let url: URL
         let folderName: String
@@ -382,9 +382,19 @@ enum BackupDestinations {
     ///   but one would make an offline share slow down a folder that is
     ///   perfectly reachable.
     static func listPackages(folderId: UUID? = nil) -> [FoundPackage] {
-        var found: [FoundPackage] = []
-        let fm = FileManager.default
+        scan(packageRoots(folderId: folderId), extensionName: BackupFormat.fileExtension)
+    }
 
+    static func listPackagesInBackground(folderId: UUID) async -> [FoundPackage] {
+        let roots = packageRoots(folderId: folderId)
+        let suffix = BackupFormat.fileExtension
+        return await Task.detached(priority: .userInitiated) {
+            scan(roots, extensionName: suffix)
+        }.value
+    }
+
+    private static func packageRoots(folderId: UUID?) -> [(URL, String)] {
+        var roots: [(URL, String)] = []
         let folders = folderId.map { id in selectedFolders.filter { $0.id == id } }
             ?? selectedFolders
         for folder in folders {
@@ -392,13 +402,22 @@ enum BackupDestinations {
                 logger.info("[Backup] destination '\(folder.name)' is not currently available")
                 continue
             }
+            roots.append((root, folder.name))
+        }
+        return roots
+    }
+
+    private nonisolated static func scan(_ roots: [(URL, String)], extensionName: String) -> [FoundPackage] {
+        let fm = FileManager.default
+        var found: [FoundPackage] = []
+        for (root, folderName) in roots {
             let names = (try? fm.contentsOfDirectory(atPath: root.path)) ?? []
-            for name in names where name.hasSuffix("." + BackupFormat.fileExtension) {
+            for name in names where name.hasSuffix("." + extensionName) {
                 let url = root.appendingPathComponent(name)
                 let attrs = try? fm.attributesOfItem(atPath: url.path)
                 found.append(.init(
                     url: url,
-                    folderName: folder.name,
+                    folderName: folderName,
                     size: (attrs?[.size] as? Int64) ?? 0,
                     modified: (attrs?[.modificationDate] as? Date) ?? .distantPast))
             }
