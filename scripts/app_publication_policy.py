@@ -13,6 +13,11 @@ def authorize(action, request=None):
     m = json.loads(marker.read_text())
     p.need(m.get('publication_allowed') is False and m.get('mode') == 'build-verify-only',
            'BUILD_VALIDATION_ONLY: marker semantics')
+    if action == 'publish-codemagic-406':
+        p.need(m.get('build') == 406 and request == {'action': 'publish-codemagic-406'},
+               'explicit Codemagic 406 private-channel permission required')
+        import cm406_channel
+        return cm406_channel.candidate()
     if action == 'publish-existing-395':
         p.need(m.get('build') == 395, 'BUILD_VALIDATION_ONLY: marker build mismatch')
         p.need(isinstance(request, dict) and set(request) == {'action', 'http', 'work', 'env', 'event'},
