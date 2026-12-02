@@ -108,6 +108,11 @@ def main():
             run(sys.executable,'scripts/cm406_xcode_sdk.py',work,sdk,env=env)
             dev=work/'Xcode.app/Contents/Developer'
             compile_overrides={'DEVELOPER_DIR':str(dev),'MINIS_IOS_SDK':str(dev/'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS15.5.sdk')}
+        with clock('effective-minis-release-sdk'):
+            from cm406_effective_sdk import commands
+            probe,steps[COMPILE]=commands(steps[COMPILE])
+            compile_overrides['XCBUILD_SKIP_RUN_DESTINATION_OVERRIDE']='YES'
+            shell(probe,{**env,**compile_overrides})
         with clock('early-ios15-ui-checks'):
             run(sys.executable,'scripts/cm406_early_ios15.py',env={**env,'V64R_REQUIRE_SWIFT':'1'})
         with clock('portable-and-native-checks'):

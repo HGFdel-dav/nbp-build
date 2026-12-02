@@ -53,7 +53,13 @@ class Contracts(unittest.TestCase):
                 if fail and fail in a:raise ValueError('simulated step failure')
                 return mock.Mock(returncode=cache_result if a[-1]=='restore' else 0)
             def shell(body,env):
-                self.assertNotIn(d.TOKEN,env);tag=next((s['name'] for j in actual.values() for s in j if s['run']==body),d.PACKAGE); events.append((tag,));
+                self.assertNotIn(d.TOKEN,env);tag=next((s['name'] for j in actual.values() for s in j if s['run']==body),d.PACKAGE);
+                orig=next(x['run'] for x in actual['build'] if x['name']==d.COMPILE)
+                from cm406_effective_sdk import commands
+                probe,compile_body=commands(orig)
+                if body in (probe,compile_body):
+                    self.assertEqual(env['XCBUILD_SKIP_RUN_DESTINATION_OVERRIDE'],'YES');tag='effective-sdk' if body==probe else d.COMPILE
+                events.append((tag,));
                 if fail==tag:raise ValueError('simulated shell failure')
             st.enter_context(mock.patch.object(d,'run',side_effect=step));st.enter_context(mock.patch.object(d,'shell',side_effect=shell));st.enter_context(contextlib.redirect_stdout(io.StringIO()));
             if fail or cache_result not in (0,3):
@@ -65,7 +71,7 @@ class Contracts(unittest.TestCase):
     def test_cold_builds_then_saves_once(self):
         e=self.simulate(3);self.assertEqual(sum(s.startswith('deps/') for s in e),5);self.assertLess(e.index('store'),e.index(d.COMPILE));self.assertEqual(e.count('upload'),1)
     def test_preflight_source_cache_compile_and_sign_failure_stop(self):
-        for phase in ('check','scripts/cm406_history.py','scripts/cm406_early_ios15.py',d.UPDATE,d.BROWSER,'Verify fixed source (never fetch or re-port upstream)','deps/build_ffmpeg.sh',d.COMPILE,d.PACKAGE):
+        for phase in ('check','scripts/cm406_history.py','effective-sdk','scripts/cm406_early_ios15.py',d.UPDATE,d.BROWSER,'Verify fixed source (never fetch or re-port upstream)','deps/build_ffmpeg.sh',d.COMPILE,d.PACKAGE):
             with self.subTest(phase=phase):
                 e=self.simulate(3,phase);self.assertEqual(e.count(phase),1);self.assertNotIn('upload',e)
         e=self.simulate(1);self.assertNotIn(d.COMPILE,e)
