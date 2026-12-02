@@ -304,7 +304,7 @@ static int browser_use_handler(int argc, char **argv,
             @"session_id": callerSid, @"context_bound": @YES, @"strict_tab_id": @YES,
             @"session_scoped_offloads": @YES, @"renderer_loss_fails_closed": @YES,
             @"network_engine": @"gecko", @"local_preview_engine": @"wkwebview"};
-        noff_emit_json(stdout_fd, noff_json_success(TOOL_NAME, @"capabilities", data), compact, quiet);
+        noff_emit_json(stdout_fd, noff_json_envelope(TOOL_NAME, @"capabilities", data), compact, quiet);
         return NOFF_EXIT_SUCCESS;
     }
 
