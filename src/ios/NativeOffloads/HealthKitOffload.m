@@ -14,6 +14,7 @@
 #import "NativeOffloadUtils.h"
 #include "kernel/native_offload.h"
 #include <unistd.h>
+#include <dlfcn.h>
 #include <pthread.h>
 
 static NSString *const TOOL_NAME = @"apple-healthkit";
@@ -2500,8 +2501,12 @@ static NSDictionary *logCategoryTypeInfo(NSString *name) {
                                         @"Sleep apnea detection event — iOS 18+.");
         }
         if (@available(iOS 26.2, *)) {
-            table[@"hypertension-event"]        = Cat(HKCategoryTypeIdentifierHypertensionEvent, @"cardio-event", NO, nil,
-                                        @"Hypertension notification — iOS 26.2+.");
+            // Public HealthKit constant introduced after the build SDK.
+            NSString * const __unsafe_unretained *identifier = dlsym(RTLD_DEFAULT, "HKCategoryTypeIdentifierHypertensionEvent");
+            if (identifier && *identifier) {
+                table[@"hypertension-event"] = Cat(*identifier, @"cardio-event", NO, nil,
+                                                 @"Hypertension notification — iOS 26.2+.");
+            }
         }
     });
     return table[[name lowercaseString]];
