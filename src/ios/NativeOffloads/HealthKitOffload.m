@@ -2502,7 +2502,7 @@ static NSDictionary *logCategoryTypeInfo(NSString *name) {
         }
         if (@available(iOS 26.2, *)) {
             // Public HealthKit constant introduced after the build SDK.
-            NSString * const __unsafe_unretained *identifier = dlsym(RTLD_DEFAULT, "HKCategoryTypeIdentifierHypertensionEvent");
+            NSString * const __unsafe_unretained *identifier = (NSString * const __unsafe_unretained *)dlsym(RTLD_DEFAULT, "HKCategoryTypeIdentifierHypertensionEvent");
             if (identifier && *identifier) {
                 table[@"hypertension-event"] = Cat(*identifier, @"cardio-event", NO, nil,
                                                  @"Hypertension notification — iOS 26.2+.");
