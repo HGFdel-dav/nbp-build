@@ -14,7 +14,7 @@ class JobRegistry(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
         r = Path(t.name).resolve()
-        self.app = r/'original/Xcode-26.3.app'; (self.app/x.SDKDIR).mkdir(parents=True)
+        self.app = r/'original/Xcode-26.0.1.app'; (self.app/x.SDKDIR).mkdir(parents=True)
         self.info = self.app/x.REL/'Info.plist'
         self.stock = {'MinimumSDKVersion':'26.2','Other':{'Simulator':True}}
         self.original = plistlib.dumps(self.stock, fmt=plistlib.FMT_BINARY); self.info.write_bytes(self.original)
@@ -34,7 +34,7 @@ class JobRegistry(unittest.TestCase):
         self.assertEqual(env['DEVELOPER_DIR'],str(self.dest/'Contents/Developer'))
         self.assertEqual(env['MINIS_IOS_SDK'],str(self.target))
         self.assertEqual(args[0],'/usr/bin/xcodebuild')
-        if len(args)==2: return 'wrong Xcode' if self.bad=='tool' else 'Xcode 26.3\nBuild version 17C529'
+        if len(args)==2: return 'wrong Xcode' if self.bad=='tool' else 'Xcode 26.0.1\nBuild version 17A400'
         self.assertIn(args[3],['iphoneos15.5',str(self.target)])
         if args[-1]=='Path':
             if self.bad=='external': return str(self.sdk)  # even the verified cache is not the job-private selection

@@ -13,7 +13,7 @@ def shape():
     y=yaml.load((ROOT/'.github/workflows/openminis-app.yml').read_text(),Loader=yaml.BaseLoader);return {k:[s for s in j['steps'] if 'run' in s] for k,j in y['jobs'].items()}
 class Contracts(unittest.TestCase):
     def test_no_automatic_build_or_public_download(self):
-        y=yaml.safe_load((ROOT/'codemagic.yaml').read_text()); self.assertEqual(set(y),{'workflows'});self.assertEqual(list(y['workflows']),['openminis-private-manual']); w=next(iter(y['workflows'].values()));self.assertEqual(set(w),{'name','instance_type','max_build_duration','environment','scripts','cache'});self.assertEqual(w['instance_type'],'mac_mini_m2');self.assertEqual(w['max_build_duration'],60);self.assertEqual(w['environment']['xcode'],'26.3'); self.assertEqual(len(w['scripts']),1);self.assertEqual(w['scripts'][0]['script'].count('cm406_driver.py'),1)
+        y=yaml.safe_load((ROOT/'codemagic.yaml').read_text()); self.assertEqual(set(y),{'workflows'});self.assertEqual(list(y['workflows']),['openminis-private-manual']); w=next(iter(y['workflows'].values()));self.assertEqual(set(w),{'name','instance_type','max_build_duration','environment','scripts','cache'});self.assertEqual(w['instance_type'],'mac_mini_m2');self.assertEqual(w['max_build_duration'],60);self.assertEqual(w['environment']['xcode'],'26.0'); self.assertEqual(len(w['scripts']),1);self.assertEqual(w['scripts'][0]['script'].count('cm406_driver.py'),1)
         self.assertFalse(any('DerivedData' in x or 'IPA' in x or '.ipa' in x for x in w['cache']['cache_paths']));gh=yaml.load((ROOT/'.github/workflows/openminis-app.yml').read_text(),Loader=yaml.BaseLoader);self.assertEqual(set(gh['on']),{'workflow_dispatch'})
     def test_non_manual_wrong_target_and_no_delivery_refused(self):
         good={'CM_REPO_SLUG':'Niubiprass/OpenMinis','CM_BRANCH':d.BRANCH,'CM_COMMIT':SHA,'CM_TRIGGER_SOURCE':'api',d.TOKEN:'test-value',d.APPROVE:'static-only:'+SHA};d.guard(good,SHA)
@@ -38,7 +38,8 @@ class Contracts(unittest.TestCase):
             for k,v in [('git',SHA),('read',None),('save',None)]:st.enter_context(mock.patch.object(d.base,k,return_value=v))
             for k,v in [('read_steps',actual),('device_sdk',root/'sdk'),('go_bin','/tmp/fake-go')]:st.enter_context(mock.patch.object(d,k,return_value=v))
             def host_output(args,**kw):
-                if args[0]=='/usr/bin/xcodebuild':return 'Xcode 26.3\nBuild version 17C529'
+                if args[0]=='/usr/bin/sw_vers':return {'-productVersion':'15.7','-buildVersion':'24G222'}[args[1]]
+                if args[0]=='/usr/bin/xcodebuild':return 'Xcode 26.0.1\nBuild version 17A400'
                 if args==['git','submodule','status','--recursive']:
                     # Simulate a fully checked-out tree; exact skipped cases use real Git separately.
                     return '\n'.join(' '+oid+' '+path for path,oid in d.MODULE_PINS.items())

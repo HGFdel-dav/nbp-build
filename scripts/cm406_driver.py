@@ -81,7 +81,9 @@ def main():
     channel = private[APPROVE]=='publish-406-beta-latest:'+head
     delivery = 'scripts/cm406_channel.py' if channel else 'scripts/cm406_private_delivery.py'
     env.update(HOMEBREW_NO_AUTO_UPDATE='1',HOMEBREW_NO_ANALYTICS='1',PYTHONUNBUFFERED='1',GIT_TERMINAL_PROMPT='0',GOTOOLCHAIN='local',IOS_DEPLOYMENT_TARGET='15.5');env.pop('SDKROOT',None);env.pop('IPHONEOS_DEPLOYMENT_TARGET',None)
-    need(subprocess.check_output(['/usr/bin/xcodebuild','-version'],env=env,text=True).splitlines()==['Xcode 26.3','Build version 17C529'],'unexpected Xcode image')
+    need(subprocess.check_output(['/usr/bin/xcodebuild','-version'],env=env,text=True).splitlines()==['Xcode 26.0.1','Build version 17A400'],'unexpected Xcode image')
+    for flag,want in [('-productVersion','15.7'),('-buildVersion','24G222')]:
+        need(subprocess.check_output(['/usr/bin/sw_vers',flag],env=env,text=True).splitlines()==[want],'unexpected macOS image')
     cache=Path.home()/'Library/Caches/OpenMinisCI';marker=cache/'verified/last.json';source_ok=False
     with tempfile.TemporaryDirectory(prefix='openminis406-') as tmp:
         work=Path(tmp); env.update(RUNNER_TEMP=tmp,GITHUB_WORKSPACE=str(Path.cwd()),GITHUB_ENV=str(work/'vars'),RUNNER_OS='macOS',CI='true');decl=Path(env['GITHUB_ENV'])
