@@ -177,19 +177,9 @@ struct MiniSightInAppRuntime: View {
         assetRefreshInFlight = true
         let previous = petIdentity
         MiniSightAssetCatalog.io.async {
-            if force {
-                _ = try? MiniSightAssetCatalog.snapshot()
-                // Same character/outfit; uses only retained authenticated parts.
-                // Work and atomic commit remain serialized with catalog edits.
-                MSDiagEvent("assets", "start", "pending", ["source": "app", "code": 8600])
-                do {
-                    let upgraded = try MSWebsiteModel.upgradeCurrentActionsIfNeeded(operation: MiniSightAssetOperation())
-                    MSDiagEvent("assets", "finish", upgraded ? "ok" : "skipped",
-                                ["source": "app", "code": upgraded ? 8601 : 8602, "count": upgraded ? 9 : 0])
-                } catch {
-                    MSDiagEvent("assets", "finish", "failed", ["source": "app", "code": 8603])
-                }
-            }
+            // Presentation refresh only. The process-wide resource coordinator
+            // owns upgrades, including when the plugin renderer is selected.
+            if force { _ = try? MiniSightAssetCatalog.snapshot() }
             let identity = MiniSightAppFiles.petIdentity
             let selection = force || identity != previous ? MiniSightAppFiles.renderSelection() : nil
             DispatchQueue.main.async {

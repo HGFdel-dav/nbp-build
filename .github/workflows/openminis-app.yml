@@ -173,6 +173,7 @@ jobs:
           python3 scripts/test_minisight_blip_yield_20261130.py
           python3 scripts/test_music_animation_clock_20261128.py
           python3 scripts/test_companion_actions_20261128.py
+          python3 scripts/test_minisight_action_upgrade_startup_20261203.py --require-native
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_session_picker_display_20261127.py
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_request_failure_diagnostic.py --native-mutations
           python3 scripts/test_request_diag_source_mutants.py

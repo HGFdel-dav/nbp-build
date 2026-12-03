@@ -1,4 +1,4 @@
-"""One explicitly approved Codemagic 406 -> existing PRIVATE beta-latest transaction.
+"""One explicitly approved Codemagic 407 -> existing PRIVATE beta-latest transaction.
 Only the terminal command exports the authorized token to the private GitHub host.
 No new release, link, tag, draft, feed name, device API or automatic retry.
 """
@@ -6,25 +6,25 @@ from pathlib import Path
 import hashlib,json,os,re,shutil,subprocess,sys,tempfile
 import app_release as p
 import cm406_private_delivery as d
-ACTION='publish-codemagic-406'; PREFIX='publish-406-beta-latest:'
-APP='6b0faa86a1a1b821450ddae2';BASE='6547a1b9f383ca05384d8828b491968fe3229269'
-RID=455434806;TAG='ce7a2298de2cd999bdf8ad44c73dc8a67b908f58';OLD_ID=811215535;OLD_HASH='f34f172488ba13108cfc6bb8ac3863a2425f627b0dbd2796c2221eae23a43bbd'
+ACTION='publish-codemagic-407'; PREFIX='publish-407-beta-latest:'
+APP='6b0faa86a1a1b821450ddae2';BASE='81397cc6b1f820144e73987a1232b6ab51a33ea1'
+RID=455434806;TAG='ce7a2298de2cd999bdf8ad44c73dc8a67b908f58';OLD_ID=826174137;OLD_HASH='178e49b57115a7ef830a1e8a1c20c346f67b95a43f9cb8f68776dd5fd024a9b1'
 
 def gate(root,e):
     sha=d.context(root,e,False)
     p.need(e.get(d.APPROVAL)==PREFIX+sha and e.get('CM_PROJECT_ID')==APP and re.fullmatch('[0-9a-f]{24}',e.get('CM_BUILD_ID','')),'missing commit-specific approval or wrong Codemagic project')
     p.need(e.get('CM_TRIGGER_SOURCE')=='api' and e.get('CM_BRANCH')==d.BRANCH,'not an approved manual request')
-    for k,v in d.APP_ENV.items():p.need(e.get(k)==v,'not 406 validation build')
+    for k,v in d.APP_ENV.items():p.need(e.get(k)==v,'not 407 validation build')
     # Shallow clones may have no parent object. Read the actual commit header, not HEAD^.
-    h=subprocess.check_output(['git','cat-file','-p',sha],cwd=root,env={'PATH':os.defpath,'GIT_NO_LAZY_FETCH':'1','GIT_ALLOW_PROTOCOL':''}).split(b'\n\n',1)[0];p.need([l for l in h.splitlines() if l.startswith(b'parent ')]==[b'parent '+BASE.encode()],'not the approved 406 publisher revision')
+    h=subprocess.check_output(['git','cat-file','-p',sha],cwd=root,env={'PATH':os.defpath,'GIT_NO_LAZY_FETCH':'1','GIT_ALLOW_PROTOCOL':''}).split(b'\n\n',1)[0];p.need([l for l in h.splitlines() if l.startswith(b'parent ')]==[b'parent '+BASE.encode()],'not the approved 407 publisher revision')
     return sha
 
 def incumbent(host,sha):
     host.require_private();ref=host.api('git/ref/heads/'+d.BRANCH)
     p.need(ref['ref']==p.BRANCH and ref['object']['type']=='commit' and ref['object']['sha']==sha,'channel source changed')
     r,a,raw,old=p.live(host);p.need(r['id']==RID and r['tag_name']=='beta-latest' and not r['draft'] and not r.get('immutable') and host.tag()['sha']==TAG,'wrong release or tag')
-    p.need(old['build']==395 and a['id']==OLD_ID and hashlib.sha256(raw).hexdigest()==OLD_HASH,'current update changed since approval')
-    p.need(p.named(r,'update-build406.transaction.json',required=False) is None,'406 was already staged; inspect before retry')
+    p.need(old['build']==406 and a['id']==OLD_ID and hashlib.sha256(raw).hexdigest()==OLD_HASH,'current update changed since approval')
+    p.need(p.named(r,'update-build407.transaction.json',required=False) is None,'407 was already staged; inspect before retry')
 
 def candidate():
     root=p.ROOT;sha=gate(root,os.environ);cfg=p.config(root/'scripts/app-release.json');ipa=root/d.IPA
@@ -41,11 +41,11 @@ def cli(args):
         os.environ['GH_CONFIG_DIR']=conf
         host=p.GitHub()
         if args==['check']:
-            incumbent(host,sha);print('PRIVATE_CHANNEL_PREFLIGHT_OK build=395');return 0
-        result=p.publish(host,None,None,root/'release-evidence',existing_request={'action':ACTION});p.need(result.get('phase')=='PUBLISHED_PRIVATE_FEED_VERIFIED' and result.get('build')==406 and result.get('commit')==sha,'private feed verification incomplete')
-        print('PUBLISHED_PRIVATE_FEED_VERIFIED 406 '+sha,flush=True);return 0
+            incumbent(host,sha);print('PRIVATE_CHANNEL_PREFLIGHT_OK build=406');return 0
+        result=p.publish(host,None,None,root/'release-evidence',existing_request={'action':ACTION});p.need(result.get('phase')=='PUBLISHED_PRIVATE_FEED_VERIFIED' and result.get('build')==407 and result.get('commit')==sha,'private feed verification incomplete')
+        print('PUBLISHED_PRIVATE_FEED_VERIFIED 407 '+sha,flush=True);return 0
 
 if __name__=='__main__':
     try:sys.exit(cli(sys.argv[1:]))
     except Exception as e:
-        print('Private 406 update stopped:',str(e) if type(e) in (ValueError,d.Stop,RuntimeError) else type(e).__name__,file=sys.stderr);sys.exit(1)
+        print('Private 407 update stopped:',str(e) if type(e) in (ValueError,d.Stop,RuntimeError) else type(e).__name__,file=sys.stderr);sys.exit(1)

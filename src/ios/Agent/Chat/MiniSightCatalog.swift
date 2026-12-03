@@ -944,6 +944,91 @@ enum MiniSightAssetCatalog {
     }
 }
 
+// BEGIN MINISIGHT ACTION UPGRADE COORDINATOR
+/// Process lifetime, independent of SwiftUI visibility and renderer ownership.
+/// Mutable scheduling state and the observer token are protected by lock; the
+/// injected closures are Sendable. No file I/O or generation runs under the lock.
+final class MiniSightActionUpgradeCoordinator: @unchecked Sendable {
+    static let shared = MiniSightActionUpgradeCoordinator(
+        schedule: { work in MiniSightAssetCatalog.io.async(execute: work) },
+        attempt: {
+            MSDiagEvent("assets", "start", "pending", ["source": "app", "code": 8600])
+            // No bootstrap/default creation here: an absent selection is a no-op.
+            guard FileManager.default.fileExists(atPath: MiniSightAssetCatalog.metadataURL.path) else {
+                MSDiagEvent("assets", "finish", "skipped", ["source": "app", "code": 8602, "count": 0])
+                return
+            }
+            do {
+                // Same checked prepare/commit, exact selection recheck and rollback.
+                // The catalog's serial queue also owns imports and costume changes.
+                let upgraded = try MSWebsiteModel.upgradeCurrentActionsIfNeeded(operation: MiniSightAssetOperation())
+                MSDiagEvent("assets", "finish", upgraded ? "ok" : "skipped",
+                            ["source": "app", "code": upgraded ? 8601 : 8602, "count": upgraded ? 9 : 0])
+            } catch {
+                MSDiagEvent("assets", "finish", "failed", ["source": "app", "code": 8603])
+            }
+        })
+
+    private let lock = NSLock()
+    private let center: NotificationCenter
+    private let schedule: @Sendable (@escaping @Sendable () -> Void) -> Void
+    private let attempt: @Sendable () -> Void
+    private var observer: NSObjectProtocol?
+    private var started = false
+    private var scheduled = false
+    private var pending = false
+
+    // Internal dependencies allow the real scheduling implementation to be tested
+    // with a manual queue; production always supplies MiniSightAssetCatalog.io.
+    init(center: NotificationCenter = .default,
+         schedule: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void,
+         attempt: @escaping @Sendable () -> Void) {
+        self.center = center; self.schedule = schedule; self.attempt = attempt
+    }
+
+    func start() {
+        lock.lock()
+        guard !started else { lock.unlock(); return }
+        started = true
+        // Register before requesting work, so the first resource change is not lost.
+        observer = center.addObserver(forName: MiniSightAssetCatalog.didChange, object: nil, queue: nil) { [weak self] _ in
+            self?.request()
+        }
+        lock.unlock()
+        request()
+    }
+
+    private func request() {
+        lock.lock()
+        pending = true
+        guard !scheduled else { lock.unlock(); return }
+        scheduled = true
+        lock.unlock()
+        schedule { self.runNext() }
+    }
+
+    private func runNext() {
+        lock.lock()
+        pending = false // All requests received before this pass are coalesced.
+        lock.unlock()
+        attempt()
+        lock.lock()
+        let again = pending
+        if !again { scheduled = false }
+        lock.unlock()
+        // Yield to already queued catalog edits. A change during an attempt gets
+        // one fresh pass, never a recursive render or a timer-driven retry loop.
+        // A successful commit's own notification sees the completion marker and
+        // is a no-op in prepareCurrentActionUpgrade; it cannot generate twice.
+        if again { schedule { self.runNext() } }
+    }
+
+    deinit {
+        if let observer { center.removeObserver(observer) }
+    }
+}
+// END MINISIGHT ACTION UPGRADE COORDINATOR
+
 // MARK: - Generic action package import (Foundation / ImageIO; no renderer dependency)
 enum MiniSightActionImport {
     static let roles: Set<String> = ["idle", "idleAlt", "tap", "drag", "shakeSoft", "shakeHard",

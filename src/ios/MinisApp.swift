@@ -139,6 +139,8 @@ struct MinisApp: App {
             .deletingLastPathComponent().path
         MSDiagConfigure(UserDefaults.standard.bool(forKey: "minisight.diagnostics"), sightContainer)
         MSDiagEvent("runtime", "begin", "ok", ["source": "app", "version": MiniSightModule.version])
+        // Resource upgrades must not wait for an in-App pet view to become visible.
+        MiniSightActionUpgradeCoordinator.shared.start()
         UserDefaults.standard.set(false, forKey: MiniSightSettingKey.wakeEnabled)
         MSDiagEvent("name_wake", "stop", "ok", ["source": "app", "reason": "feature_removed", "active": false])
         Task { @MainActor in

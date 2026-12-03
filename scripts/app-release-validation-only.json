@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 406,
+  "build": 407,
   "publication_allowed": false,
-  "reason": "System WebKit test build only. No release, installation, or verified website login."
+  "reason": "407 action-upgrade startup candidate. Generic publication remains disabled; only commit-specific original private-channel approval may publish after full verification. No installation or device validation."
 }

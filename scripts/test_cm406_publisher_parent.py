@@ -84,24 +84,24 @@ class PublisherParent(unittest.TestCase):
     def test_valid_but_obsolete_parent_hashes_are_rejected(self):
         for parent in (*OBSOLETE,'0'*40):
             self.assertNotEqual(parent,self.expected)
-            with self.subTest(parent=parent),self.assertRaisesRegex(ValueError,'approved 406 publisher revision'):
+            with self.subTest(parent=parent),self.assertRaisesRegex(ValueError,'approved 407 publisher revision'):
                 self.gate(self.child([parent]))
 
     def test_no_parent_or_merge_with_extra_parent_is_rejected(self):
         for parents in ([],[self.expected,OBSOLETE[0]],[OBSOLETE[0],self.expected]):
-            with self.subTest(parents=parents),self.assertRaisesRegex(ValueError,'approved 406 publisher revision'):
+            with self.subTest(parents=parents),self.assertRaisesRegex(ValueError,'approved 407 publisher revision'):
                 self.gate(self.child(parents))
 
     def test_old_production_pin_mutant_rejects_the_real_next_candidate(self):
         sha=self.child([self.expected])
-        with mock.patch.object(c,'BASE',OBSOLETE[0]),self.assertRaisesRegex(ValueError,'approved 406 publisher revision'):
+        with mock.patch.object(c,'BASE',OBSOLETE[0]),self.assertRaisesRegex(ValueError,'approved 407 publisher revision'):
             self.gate(sha)
 
     def test_parent_match_never_substitutes_job_or_commit_approval(self):
         sha=self.child([self.expected])
         for change in ({d.APPROVAL:c.PREFIX+'0'*40},{d.APPROVAL:''},
                        {'CM_PROJECT_ID':'wrong'},{'CM_TRIGGER_SOURCE':'schedule'},
-                       {'CM_BRANCH':'main'},{'APP_BUILD':'407'},{'APP_PUBLISH_ALLOWED':'1'}):
+                       {'CM_BRANCH':'main'},{'APP_BUILD':'408'},{'APP_PUBLISH_ALLOWED':'1'}):
             with self.subTest(change=change),self.assertRaises(ValueError):
                 self.gate(sha,change)
 
