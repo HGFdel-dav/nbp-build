@@ -132,10 +132,38 @@ def prepare(root,receipt,env):
   raise
  print('PASS NIO 2.103.0 seven declaration adaptations: original device rejection, corrected whole module, host behavior equivalence')
 
+def upstream(root,env,restore=False):
+ """Remove only the exact R16 cached edit. Never discard unknown changes."""
+ root=Path(root);data=read_inputs(root,True);raw=data['_TinyArray.swift']
+ if digest(raw)==HASHES['_TinyArray.swift']:
+  check_checkout(root,env);print('PASS pinned NIO upstream source is pristine');return
+ need(restore,'NIO upstream source changed after restoration')
+ text=raw.decode()
+ for old,new in reversed(REPLACEMENTS):
+  need(text.count(new)==1,'unknown NIO modification; will not overwrite')
+  text=text.replace(new,old)
+ original=text.encode();need(adapt(original)==raw,'cached NIO modification is not exactly the R16 adapter')
+ check_checkout(root,env,True)
+ path=root/DIRECTORY/'_TinyArray.swift';temp=None
+ try:
+  with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:temp=Path(f.name);f.write(original)
+  temp.chmod(path.stat().st_mode)
+  need(path.read_bytes()==raw,'NIO cache changed during restore')
+  os.replace(temp,path);temp=None
+  read_inputs(root);check_checkout(root,env)
+ except BaseException:
+  # Own exact write only; never reset the repository or delete its cache.
+  if path.read_bytes()==original:path.write_bytes(raw)
+  raise
+ finally:
+  if temp is not None and temp.exists():temp.unlink()
+ print('PASS restored only the exact R16 NIO cache edit to pinned upstream bytes')
+
 if __name__=='__main__':
  try:
-  need(sys.argv[1:] in (['prepare'],['verify']),'expected prepare or verify')
-  root=Path('SPMCache/checkouts/swift-nio');receipt=Path('cm406-nio155.json')
-  (prepare if sys.argv[1]=='prepare' else verify)(root,receipt,dict(os.environ))
+  need(len(sys.argv)==2 and sys.argv[1] in ('prepare','verify','restore-upstream','verify-upstream'),'unexpected NIO operation')
+  root=Path('SPMCache/checkouts/swift-nio');receipt=Path('cm406-nio155.json');env=dict(os.environ)
+  if sys.argv[1] in ('restore-upstream','verify-upstream'):upstream(root,env,sys.argv[1]=='restore-upstream')
+  else:(prepare if sys.argv[1]=='prepare' else verify)(root,receipt,env)
  except (OSError,ValueError,KeyError,subprocess.SubprocessError) as ex:
   print('NIO155 gate stopped: '+(str(ex) if isinstance(ex,ValueError) else type(ex).__name__),file=sys.stderr);sys.exit(1)

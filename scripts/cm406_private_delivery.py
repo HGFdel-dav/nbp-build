@@ -196,7 +196,7 @@ def verify_package(f, e, commit, ipa):
         need(isinstance(im['slices'], list) and im['slices'], 'missing Mach-O slices')
         for part in im['slices']:
             need(part['architecture'] in ('arm64', 'arm64e') and part['build']
-                 and all(b['platform'] == 2 and (name != 'Minis' or b['SDK'] == '15.5.0')
+                 and all(b['platform'] == 2 and (name != 'Minis' or (b['SDK'] == '26.0.0' and b['minOS'] == '15.5.0'))
                          for b in part['build']), 'wrong image platform/SDK')
             need(part['codeDirectories'] and all(cd['codePagesVerified'] is True and integer(cd['codePages'])
                  for cd in part['codeDirectories']), 'code pages not verified')

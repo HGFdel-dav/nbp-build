@@ -3,6 +3,7 @@
 import pathlib,zipfile,tempfile,plistlib,hashlib,struct,math,json,subprocess,sys
 
 from webkit_ipa_profile_406 import check_layout
+from cm406_effective_sdk import verify_main_build
 def need(v,m):
  if not v:raise ValueError(m)
 def run(*args):return subprocess.run(args,check=True,text=True,capture_output=True).stdout
@@ -71,7 +72,7 @@ with zipfile.ZipFile(ipa) as z:
    for row in rows:
     for b in row['build']:
      need(b['platform']==2,'non-iOS image');
-     if relative==info['CFBundleExecutable']:need(b['SDK']=='15.5.0','main not built with iOS 15.5 SDK')
+     if relative==info['CFBundleExecutable']:verify_main_build(b)
      minimum=tuple(int(v) for v in b['minOS'].split('.'))
      if relative=='Frameworks/RealTimeCutVADCXXLibrary.framework/RealTimeCutVADCXXLibrary':need(minimum==(15,6,0),'unexpected VAD baseline')
      else:need(minimum<=(15,5,0),'incompatible image')

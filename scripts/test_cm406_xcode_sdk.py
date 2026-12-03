@@ -130,9 +130,9 @@ class JobRegistry(unittest.TestCase):
 
 
 class DriverBinding(unittest.TestCase):
-    def test_setup_error_terminates_before_any_compile_or_delivery(self):
+    def test_stock_error_terminates_before_any_compile_or_delivery(self):
         from test_cm406_manual import Contracts, d
-        events=Contracts().simulate(fail='scripts/cm406_xcode_sdk.py')
+        events=Contracts().simulate(fail='stock-sdk')
         self.assertNotIn(d.COMPILE,events);self.assertNotIn('upload',events)
 
 if __name__=='__main__':unittest.main(verbosity=2)

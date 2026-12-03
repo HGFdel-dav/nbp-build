@@ -39,7 +39,7 @@ def package(root):
         for n in ('Minis', d.SHARE):
             raw = bytes.fromhex('cffaedfe') + n.encode() * 129  # fixture, not a signed executable
             z.writestr(d.PREFIX + n, raw)
-            part = dict(architecture='arm64', build=[dict(platform=2, SDK='15.5.0', minOS='15.5.0')],
+            part = dict(architecture='arm64', build=[dict(platform=2, SDK='26.0.0' if n == 'Minis' else '15.5.0', minOS='15.5.0')],
                         codeDirectories=[dict(codePagesVerified=True, codePages=1)])
             images.append(dict(path=n, bytes=len(raw), sha256=h(raw), slices=[part]))
             negatives.append(dict(image=n, rejected='code page 0 rejected'))
@@ -234,6 +234,13 @@ class DeliveryTests(unittest.TestCase):
                 (self.root / d.RECEIPT).write_text(json.dumps(e))
                 self.invoke()
                 self.assertFalse(self.posts())
+
+    def test_wrong_sdk_or_deployment_stops_before_any_upload(self):
+        for key, value in [('SDK','15.5.0'),('SDK','26.2.0'),('SDK',''),('minOS','16.0.0'),('minOS','15.6.0'),('platform',7)]:
+            with self.subTest(key=key,value=value):
+                e=copy.deepcopy(self.receipt);e['images'][0]['slices'][0]['build'][0][key]=value
+                (self.root/d.RECEIPT).write_text(json.dumps(e))
+                self.invoke();self.assertFalse(self.posts())
 
     def test_non_ipa_even_with_consistent_sha_and_size(self):
         forged = b'no valid zip or bundle'

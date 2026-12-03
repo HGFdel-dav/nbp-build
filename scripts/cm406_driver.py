@@ -104,17 +104,18 @@ def main():
         with clock('fixed-device-sdk'):
             sdk=device_sdk(cache,work,env);env['MINIS_IOS_SDK']=str(sdk)
             shim=work/'tools';shim.mkdir();p=shutil.copyfile('scripts/cm406_xcrun.sh',shim/'xcrun');Path(p).chmod(0o755);env['PATH']=str(shim)+os.pathsep+env['PATH']
-        with clock('xcode-fixed-device-sdk'):
-            run(sys.executable,'scripts/cm406_xcode_sdk.py',work,sdk,env=env)
-            dev=work/'Xcode.app/Contents/Developer'
-            compile_overrides={'DEVELOPER_DIR':str(dev),'MINIS_IOS_SDK':str(dev/'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS15.5.sdk')}
+        with clock('native-regression-sdk-headers'):
+            run(sys.executable,'scripts/cm406_sdk_probe.py',env=env)
+        with clock('stock-app-sdk'):
+            from cm406_effective_sdk import stock_overrides
+            compile_overrides=stock_overrides(env)
         with clock('effective-minis-release-sdk'):
             from cm406_effective_sdk import commands
             probe,steps[COMPILE]=commands(steps[COMPILE])
             compile_overrides['XCBUILD_SKIP_RUN_DESTINATION_OVERRIDE']='YES'
             shell(probe,{**env,**compile_overrides})
-        with clock('nio155-module-compatibility'):
-            run(sys.executable,'scripts/cm406_nio155.py','prepare',env={**env,**compile_overrides})
+        with clock('restore-pinned-nio-upstream'):
+            run(sys.executable,'scripts/cm406_nio155.py','restore-upstream',env={**env,**compile_overrides})
         with clock('early-ios15-ui-checks'):
             run(sys.executable,'scripts/cm406_early_ios15.py',env={**env,'V64R_REQUIRE_SWIFT':'1'})
         with clock('portable-and-native-checks'):
@@ -139,10 +140,10 @@ def main():
             else:need(rr.returncode==0,'dependency cache checkout failed; no build or auto-retry')
         with clock('app-compile'):
             need(source_ok,'mandatory checks incomplete')
-            run(sys.executable,'scripts/cm406_nio155.py','verify',env={**env,**compile_overrides})
+            run(sys.executable,'scripts/cm406_nio155.py','verify-upstream',env={**env,**compile_overrides})
             shell(steps[COMPILE],{**env,**compile_overrides})
         with clock('ipa-package-and-verify'):
-            run(sys.executable,'scripts/cm406_nio155.py','verify',env={**env,**compile_overrides})
+            run(sys.executable,'scripts/cm406_nio155.py','verify-upstream',env={**env,**compile_overrides})
             shell(package_body(steps[PACKAGE],source_ok),env)
         with clock('private-delivery'):
             run(sys.executable,delivery,'publish' if channel else 'upload',env={**env,**private});base.save(marker)

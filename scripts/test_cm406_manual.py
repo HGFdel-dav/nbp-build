@@ -37,6 +37,12 @@ class Contracts(unittest.TestCase):
             st.enter_context(mock.patch.dict(os.environ,{'PATH':'/usr/bin:/bin','HOME':td,'CM_BUILD_DIR':td,'CM_TRIGGER_SOURCE':'api','CM_COMMIT':SHA,'CM_REPO_SLUG':d.REPO,'CM_BRANCH':d.BRANCH,d.TOKEN:secrets[0],d.APPROVE:secrets[1]},clear=True));st.enter_context(mock.patch.object(d.platform,'system',return_value='Darwin'));st.enter_context(mock.patch.object(d.platform,'machine',return_value='arm64'))
             for k,v in [('git',SHA),('read',None),('save',None)]:st.enter_context(mock.patch.object(d.base,k,return_value=v))
             for k,v in [('read_steps',actual),('device_sdk',root/'sdk'),('go_bin','/tmp/fake-go')]:st.enter_context(mock.patch.object(d,k,return_value=v))
+            # SDK selection itself is tested against native-tool/metadata fixtures separately.
+            def stock(env):
+                self.assertEqual(env['MINIS_IOS_SDK'],str(root/'sdk'));self.assertNotIn(d.TOKEN,env)
+                if fail=='stock-sdk':events.append(('stock-sdk',));raise ValueError('simulated stock selection failure')
+                return {'DEVELOPER_DIR':'/stock/Developer','MINIS_IOS_SDK':'/stock/iPhoneOS26.0.sdk'}
+            st.enter_context(mock.patch('cm406_effective_sdk.stock_overrides',side_effect=stock))
             def host_output(args,**kw):
                 if args[0]=='/usr/bin/sw_vers':return {'-productVersion':'15.7','-buildVersion':'24G222'}[args[1]]
                 if args[0]=='/usr/bin/xcodebuild':return 'Xcode 26.0.1\nBuild version 17A400'
@@ -49,6 +55,10 @@ class Contracts(unittest.TestCase):
             def step(*args,env,check=True):
                 a=tuple(map(str,args));secret_step='scripts/cm406_private_delivery.py' in a
                 self.assertEqual(d.TOKEN in env,secret_step);self.assertEqual(d.APPROVE in env,secret_step);events.append(a)
+                if any(x in a for x in ['scripts/cm406_early_ios15.py','scripts/cm406_sdk_probe.py']):self.assertEqual(env['MINIS_IOS_SDK'],str(root/'sdk'))
+                if 'scripts/cm406_nio155.py' in a:
+                    self.assertIn(a[-1],('restore-upstream','verify-upstream'));self.assertEqual(env['MINIS_IOS_SDK'],'/stock/iPhoneOS26.0.sdk')
+                self.assertNotIn('scripts/cm406_xcode_sdk.py',a)
                 if 'scripts/app_release_validation.py' in a:Path(env['GITHUB_ENV']).write_text('APP_MODE=build\nAPP_BUILD=406\nAPP_IPA=Minis-1.16-build406-iOS15.5.ipa\nAPP_PUBLISH_ALLOWED=0\n')
                 if fail and fail in a:raise ValueError('simulated step failure')
                 return mock.Mock(returncode=cache_result if a[-1]=='restore' else 0)
@@ -58,7 +68,7 @@ class Contracts(unittest.TestCase):
                 from cm406_effective_sdk import commands
                 probe,compile_body=commands(orig)
                 if body in (probe,compile_body):
-                    self.assertEqual(env['XCBUILD_SKIP_RUN_DESTINATION_OVERRIDE'],'YES');tag='effective-sdk' if body==probe else d.COMPILE
+                    self.assertEqual(env['XCBUILD_SKIP_RUN_DESTINATION_OVERRIDE'],'YES');self.assertEqual(env['MINIS_IOS_SDK'],'/stock/iPhoneOS26.0.sdk');tag='effective-sdk' if body==probe else d.COMPILE
                 events.append((tag,));
                 if fail==tag:raise ValueError('simulated shell failure')
             st.enter_context(mock.patch.object(d,'run',side_effect=step));st.enter_context(mock.patch.object(d,'shell',side_effect=shell));st.enter_context(contextlib.redirect_stdout(io.StringIO()));
@@ -69,12 +79,13 @@ class Contracts(unittest.TestCase):
     def test_hot_skips_brew_and_all_five_native_builds(self):
         e=self.simulate();self.assertIn('restore',e);self.assertNotIn('store',e);self.assertFalse(any(s.startswith('deps/') for s in e));self.assertEqual(e.count(d.COMPILE),1);self.assertEqual(e.count('upload'),1)
     def test_nio_checks_precede_work_and_surround_compile(self):
-        e=self.simulate();self.assertEqual(e.count('prepare'),1);self.assertEqual(e.count('verify'),2)
-        self.assertLess(e.index('prepare'),e.index('scripts/cm406_early_ios15.py'));self.assertLess(e.index('verify'),e.index(d.COMPILE));self.assertGreater(len(e)-1-e[::-1].index('verify'),e.index(d.COMPILE));self.assertLess(len(e)-1-e[::-1].index('verify'),e.index(d.PACKAGE))
+        e=self.simulate();self.assertEqual(e.count('restore-upstream'),1);self.assertEqual(e.count('verify-upstream'),2)
+        self.assertNotIn('prepare',e);self.assertNotIn('verify',e)
+        self.assertLess(e.index('restore-upstream'),e.index('scripts/cm406_early_ios15.py'));self.assertLess(e.index('verify-upstream'),e.index(d.COMPILE));self.assertGreater(len(e)-1-e[::-1].index('verify-upstream'),e.index(d.COMPILE));self.assertLess(len(e)-1-e[::-1].index('verify-upstream'),e.index(d.PACKAGE))
     def test_cold_builds_then_saves_once(self):
         e=self.simulate(3);self.assertEqual(sum(s.startswith('deps/') for s in e),5);self.assertLess(e.index('store'),e.index(d.COMPILE));self.assertEqual(e.count('upload'),1)
     def test_preflight_source_cache_compile_and_sign_failure_stop(self):
-        for phase in ('check','scripts/cm406_history.py','effective-sdk','prepare','verify','scripts/cm406_early_ios15.py',d.UPDATE,d.BROWSER,'Verify fixed source (never fetch or re-port upstream)','deps/build_ffmpeg.sh',d.COMPILE,d.PACKAGE):
+        for phase in ('check','scripts/cm406_history.py','effective-sdk','stock-sdk','scripts/cm406_sdk_probe.py','restore-upstream','verify-upstream','scripts/cm406_early_ios15.py',d.UPDATE,d.BROWSER,'Verify fixed source (never fetch or re-port upstream)','deps/build_ffmpeg.sh',d.COMPILE,d.PACKAGE):
             with self.subTest(phase=phase):
                 e=self.simulate(3,phase);self.assertEqual(e.count(phase),1);self.assertNotIn('upload',e)
         e=self.simulate(1);self.assertNotIn(d.COMPILE,e)

@@ -115,4 +115,43 @@ class TestNIO155(unittest.TestCase):
   with mock.patch.object(n.platform,'system',return_value='Darwin'),mock.patch.object(n.platform,'machine',return_value='arm64'),mock.patch.object(n,'run',side_effect=cancelled),self.assertRaises(KeyboardInterrupt):n.prepare(self.root,self.receipt,self.env)
   self.assertEqual((self.folder/'_TinyArray.swift').read_bytes(),self.original);self.assertFalse(self.receipt.exists())
 
+ def test_upstream_clean_cache_is_noop(self):
+  before=(self.folder/'_TinyArray.swift').stat().st_mtime_ns
+  with mock.patch.object(n,'run',side_effect=self.fake_run):n.upstream(self.root,self.env,True);n.upstream(self.root,self.env)
+  self.assertEqual((self.folder/'_TinyArray.swift').stat().st_mtime_ns,before)
+ def test_upstream_only_exact_known_adapter_is_undone(self):
+  (self.folder/'_TinyArray.swift').write_bytes(n.adapt(self.original))
+  with mock.patch.object(n,'run',side_effect=self.fake_run):
+   with self.assertRaises(ValueError):n.upstream(self.root,self.env)
+   n.upstream(self.root,self.env,True);n.upstream(self.root,self.env)
+  self.assertEqual((self.folder/'_TinyArray.swift').read_bytes(),self.original)
+ def test_upstream_unknown_modification_is_never_overwritten(self):
+  raw=n.adapt(self.original)+b'\n// unknown edit\n';(self.folder/'_TinyArray.swift').write_bytes(raw)
+  with mock.patch.object(n,'run',side_effect=self.fake_run),self.assertRaises(ValueError):n.upstream(self.root,self.env,True)
+  self.assertEqual((self.folder/'_TinyArray.swift').read_bytes(),raw)
+ def test_restore_cancel_before_replace_preserves_original_cache(self):
+  raw=n.adapt(self.original);(self.folder/'_TinyArray.swift').write_bytes(raw)
+  with mock.patch.object(n,'run',side_effect=self.fake_run),mock.patch.object(n.os,'replace',side_effect=KeyboardInterrupt),self.assertRaises(KeyboardInterrupt):n.upstream(self.root,self.env,True)
+  self.assertEqual((self.folder/'_TinyArray.swift').read_bytes(),raw)
+  self.assertEqual(sorted(p.name for p in self.folder.iterdir()),sorted(n.HASHES))
+ def test_restore_postcheck_failure_rolls_back_only_own_write(self):
+  raw=n.adapt(self.original);(self.folder/'_TinyArray.swift').write_bytes(raw)
+  def check(root,env,patched=False):
+   if not patched:raise ValueError('synthetic postcheck failure')
+  with mock.patch.object(n,'check_checkout',side_effect=check),self.assertRaises(ValueError):n.upstream(self.root,self.env,True)
+  self.assertEqual((self.folder/'_TinyArray.swift').read_bytes(),raw)
+ def test_restore_real_git_worktree(self):
+  # Exercise real Git status/diff behavior, not the fake compiler runner.
+  import os
+  env={'PATH':os.environ['PATH'],'HOME':str(self.d),'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':'/dev/null','GIT_AUTHOR_NAME':'Fixture','GIT_AUTHOR_EMAIL':'fixture@example.invalid','GIT_COMMITTER_NAME':'Fixture','GIT_COMMITTER_EMAIL':'fixture@example.invalid'}
+  def git(*args):return subprocess.check_output(['git','-C',str(self.root),*args],env=env).decode().strip()
+  git('init','-q');git('add','.');git('commit','-qm','isolated fixture');revision=git('rev-parse','HEAD')
+  (self.folder/'_TinyArray.swift').write_bytes(n.adapt(self.original))
+  with mock.patch.object(n,'REVISION',revision):
+   n.upstream(self.root,env,True);n.upstream(self.root,env)
+   self.assertEqual(git('status','--porcelain'),'')
+   (self.folder/'Heap.swift').write_bytes(b'unknown')
+   with self.assertRaises(ValueError):n.upstream(self.root,env,True)
+  self.assertEqual((self.folder/'Heap.swift').read_bytes(),b'unknown')
+
 if __name__=='__main__':unittest.main(verbosity=2)
