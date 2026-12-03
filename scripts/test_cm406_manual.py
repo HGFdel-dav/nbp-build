@@ -68,10 +68,13 @@ class Contracts(unittest.TestCase):
         return [s[-1] for s in events]
     def test_hot_skips_brew_and_all_five_native_builds(self):
         e=self.simulate();self.assertIn('restore',e);self.assertNotIn('store',e);self.assertFalse(any(s.startswith('deps/') for s in e));self.assertEqual(e.count(d.COMPILE),1);self.assertEqual(e.count('upload'),1)
+    def test_nio_checks_precede_work_and_surround_compile(self):
+        e=self.simulate();self.assertEqual(e.count('prepare'),1);self.assertEqual(e.count('verify'),2)
+        self.assertLess(e.index('prepare'),e.index('scripts/cm406_early_ios15.py'));self.assertLess(e.index('verify'),e.index(d.COMPILE));self.assertGreater(len(e)-1-e[::-1].index('verify'),e.index(d.COMPILE));self.assertLess(len(e)-1-e[::-1].index('verify'),e.index(d.PACKAGE))
     def test_cold_builds_then_saves_once(self):
         e=self.simulate(3);self.assertEqual(sum(s.startswith('deps/') for s in e),5);self.assertLess(e.index('store'),e.index(d.COMPILE));self.assertEqual(e.count('upload'),1)
     def test_preflight_source_cache_compile_and_sign_failure_stop(self):
-        for phase in ('check','scripts/cm406_history.py','effective-sdk','scripts/cm406_early_ios15.py',d.UPDATE,d.BROWSER,'Verify fixed source (never fetch or re-port upstream)','deps/build_ffmpeg.sh',d.COMPILE,d.PACKAGE):
+        for phase in ('check','scripts/cm406_history.py','effective-sdk','prepare','verify','scripts/cm406_early_ios15.py',d.UPDATE,d.BROWSER,'Verify fixed source (never fetch or re-port upstream)','deps/build_ffmpeg.sh',d.COMPILE,d.PACKAGE):
             with self.subTest(phase=phase):
                 e=self.simulate(3,phase);self.assertEqual(e.count(phase),1);self.assertNotIn('upload',e)
         e=self.simulate(1);self.assertNotIn(d.COMPILE,e)
