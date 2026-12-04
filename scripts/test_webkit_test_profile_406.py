@@ -3,6 +3,7 @@
 import argparse,json,plistlib,shutil,subprocess,tempfile
 from pathlib import Path
 from webkit_ipa_profile_406 import check_layout
+from gecko_compat_ipa_profile import enabled as gecko_enabled
 ROOT=Path(__file__).resolve().parents[1]; JS=ROOT/'src/ios/Agent/BrowserUse'
 
 def need(check,description):
@@ -13,7 +14,11 @@ def part(s,a,b):return s[s.index(a):s.index(b,s.index(a))]
 def verify():
     pool=(JS/'BrowserTabPool.swift').read_text();man=(JS/'BrowserUseManager.swift').read_text();ui=(JS/'BrowserSheetView.swift').read_text()
     proj=(ROOT/'src/ios/Minis.xcodeproj/project.pbxproj').read_text();wf=(ROOT/'.github/workflows/openminis-app.yml').read_text()
-    for forbidden in ('Gecko','Reynard','Stage Gecko engine','BrowserAutomation','Frameworks/XUL'):need(forbidden not in proj,forbidden+' in active project')
+    if gecko_enabled():
+        for present in ('GeckoView','Reynard Helper','MGBSystemContext.m','MGBGeckoBridge.mm','MGBGPUActivity.m','MGBIsolationPolicy.m','GeckoPromptCoordinator.swift'):
+            need(present in proj,present+' missing from compatible project')
+    else:
+        for forbidden in ('Gecko','Reynard','Stage Gecko engine','BrowserAutomation','Frameworks/XUL'):need(forbidden not in proj,forbidden+' in active project')
     for present in ('BrowserUseManager.swift in Sources','BrowserSheetView.swift in Sources','BrowserTabPool.swift in Sources','SessionNavigationRecovery.swift in Sources','ProviderInstanceDetailView.swift in Sources','MiniSightInAppRuntime.swift in Sources'):need(present in proj,present)
     for forbidden in ('prepare_gecko_engine','verify_gecko_engine','integrate_gecko_project','MINIS_GECKO_CI_BUILD_APPROVED','test_gecko_browser'):need(forbidden not in wf,forbidden+' in build steps')
     for present in ('-sdk "$MINIS_IOS_SDK"','Prepare fixed iOS 15.5 SDK','test_webkit_test_profile_406.py --require-swift','ci_verify_lyrics_ipa.py','test_session_navigation_20261201.py','test_quota_detail_repair_20261117.py','test -f scripts/app-release-validation-only.json'):need(present in wf,present)

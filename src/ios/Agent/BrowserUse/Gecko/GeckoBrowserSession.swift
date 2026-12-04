@@ -15,6 +15,15 @@ final class GeckoBrowserSession: NSObject, NavigationDelegate, ProgressDelegate,
     private(set) var forward = false
     private(set) var terminated = false
     private(set) var lastError: Error?
+    // A terminated/closed instance is never reusable. Only an explicit manager navigation
+    // may replace it; do not resurrect a dead native session or replay an interaction.
+    var isClosed: Bool { closed }
+    var canReuse: Bool { !closed && !terminated && native.isOpen() }
+    var promptObserved: ((String, String, String?, String) -> Void)?
+    var humanInteractionAllowed: (() -> Bool)?
+    var schedulingNotice: String = "图形调度状态尚未确认"
+    private let promptCoordinator = GeckoPromptCoordinator()
+    private var gpuObserver: NSObjectProtocol?
     var changed: (() -> Void)?
     var popup: ((String, String, Bool) -> GeckoBrowserSession?)?
     var closeRequested: (() -> Void)?
@@ -42,12 +51,25 @@ final class GeckoBrowserSession: NSObject, NavigationDelegate, ProgressDelegate,
             terminated = true; lastError = GeckoAutomationBridge.failure("Gecko native session could not open.")
         }
         native.setActive(!terminated); native.setFocused(false); native.setAddonTabActive(true)
+        gpuObserver = NotificationCenter.default.addObserver(forName: Notification.Name("Minis.Gecko.GPUActivity"), object: nil, queue: .main) { [weak self] note in
+            let state = note.userInfo?["state"] as? String ?? "unknown"
+            Task { @MainActor in
+                guard let self, !self.closed else { return }
+                self.updateSchedulingNotice(state)
+            }
+        }
+        updateSchedulingNotice(MGBGPUActivitySummary())
         foregroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.setForeground(true) }
         }
         backgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.setForeground(false) }
         }
+    }
+    private func updateSchedulingNotice(_ state: String) {
+        let labels = ["foreground-granted":"活跃图形进程的前台申请已获准", "background-released":"图形前台角色已释放", "requesting":"图形前台角色申请中", "not-requested":"尚无活跃图形角色申请"]
+        schedulingNotice = labels[state] ?? "图形调度受限，按普通角色继续"
+        changed?()
     }
     private func accepts(_ candidate: GeckoSession) -> Bool { !closed && !terminated && candidate === native }
     static func allows(_ raw: String) -> Bool {
@@ -57,6 +79,7 @@ final class GeckoBrowserSession: NSObject, NavigationDelegate, ProgressDelegate,
     }
     func setForeground(_ active: Bool) {
         guard !closed else { return }
+        if !active { promptCoordinator.cancel() }
         native.setActive(active && !terminated)
         if !active { native.setFocused(false); view.endEditing(true) }
     }
@@ -68,9 +91,11 @@ final class GeckoBrowserSession: NSObject, NavigationDelegate, ProgressDelegate,
     }
     func navigate(_ raw: String) async throws {
         guard !closed, !terminated, Self.allows(raw) else { throw GeckoAutomationBridge.failure("Invalid or closed browser target.") }
-        try await GeckoAutomationBridge.install()
         complete(.failure(CancellationError())); automation.invalidate("Document navigation changed.")
         let id = UUID(); navigationID = id
+        try await GeckoAutomationBridge.install()
+        try Task.checkCancellation()
+        guard canReuse, navigationID == id else { throw CancellationError() }
         return try await withTaskCancellationHandler(operation: {
             try Task.checkCancellation()
             try await withCheckedThrowingContinuation { continuation in
@@ -89,16 +114,19 @@ final class GeckoBrowserSession: NSObject, NavigationDelegate, ProgressDelegate,
         } })
     }
     func load(_ raw: String) { Task { @MainActor [weak self] in do { try await self?.navigate(raw) } catch { self?.changed?() } } }
-    func stop() { native.stop(); loading = false; complete(.failure(CancellationError())); changed?() }
+    func stop() { navigationID = UUID(); promptCoordinator.cancel(); native.stop(); loading = false; complete(.failure(CancellationError())); changed?() }
     func goBack() { if back { automation.invalidate("History changed."); native.goBack() } }
     func goForward() { if forward { automation.invalidate("History changed."); native.goForward() } }
     func reload() { automation.invalidate("Reload changed."); native.reload() }
     func close() {
-        guard !closed else { return }; closed = true
+        guard !closed else { return }; closed = true; navigationID = UUID()
         complete(.failure(CancellationError())); automation.close(); view.session = nil
         native.stop(); native.setFocused(false); native.setActive(false); native.close()
         if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
         if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
+        if let gpuObserver { NotificationCenter.default.removeObserver(gpuObserver) }
+        promptCoordinator.cancel(); promptCoordinator.discardStagedFiles(); promptObserved = nil; humanInteractionAllowed = nil
+        downloadProgress = nil; downloadComplete = nil
         changed = nil; popup = nil; closeRequested = nil; externalDownload = nil
     }
     func snapshot(fullPage: Bool) async throws -> UIImage {
@@ -142,7 +170,7 @@ final class GeckoBrowserSession: NSObject, NavigationDelegate, ProgressDelegate,
         complete(.failure(lastError!)); changed?(); return nil
     }
     func onPageStart(session: GeckoSession, url: String) {
-        guard accepts(session) else { return }; automation.invalidate("Page document replaced.")
+        guard accepts(session) else { return }; promptCoordinator.cancel(); automation.invalidate("Page document replaced.")
         self.url = url; lastError = nil; loading = true; changed?()
     }
     func onPageStop(session: GeckoSession, success: Bool) {
@@ -152,13 +180,36 @@ final class GeckoBrowserSession: NSObject, NavigationDelegate, ProgressDelegate,
     }
     func onPrompt(session: GeckoSession, request: PromptRequest) async -> PromptResponse? {
         guard accepts(session) else { return nil }
-        switch request {
-        case .alert: return .button(0)
-        case .button: return nil // default cancel, never auto-accept payments/prompts
-        case .beforeUnload: return .beforeUnload(allowed: false)
-        case .folderUpload: return .folderUpload(allowed: false)
-        default: return nil // no password, file or permission fabrication
+        if humanInteractionAllowed?() == true {
+            let response = await promptCoordinator.present(request, in: view) { [weak self] in
+                guard let self else { return false }
+                return self.accepts(session) && self.humanInteractionAllowed?() == true
+            }
+            return accepts(session) ? response : nil
         }
+        switch request {
+        case .alert(let r):
+            promptObserved?("alert", String(r.message.prefix(4096)), nil, "(dismissed)"); return .button(0)
+        case .button(let r):
+            promptObserved?("confirm", String(r.message.prefix(4096)), nil, "false"); return nil
+        case .text(let r):
+            promptObserved?("prompt", String(r.message.prefix(4096)), String(r.value.prefix(4096)), "null"); return nil
+        case .beforeUnload:
+            promptObserved?("alert", "网页请求离开确认，助手没有自动同意。", nil, "false"); return .beforeUnload(allowed: false)
+        case .folderUpload: return .folderUpload(allowed: false)
+        default:
+            // Do not record HTTP-auth password/default credentials or file paths.
+            promptObserved?("alert", "网页请求人工输入或权限，未自动授权。", nil, "cancelled"); return nil
+        }
+    }
+    func onPromptUpdate(session: GeckoSession, request: PromptRequest) {
+        if accepts(session) { promptCoordinator.cancel(id: request.id) } // stale choices are not accepted
+    }
+    func onPromptDismiss(session: GeckoSession, promptId: String) {
+        if accepts(session) { promptCoordinator.cancel(id: promptId) }
+    }
+    func humanPresentationChanged() {
+        if humanInteractionAllowed?() != true { promptCoordinator.cancel() }
     }
     func onReloadCancelled(session: GeckoSession) {
         guard accepts(session) else { return }; loading = false
@@ -169,7 +220,8 @@ final class GeckoBrowserSession: NSObject, NavigationDelegate, ProgressDelegate,
     func onCrash(session: GeckoSession) { failProcess(session) }
     func onKill(session: GeckoSession) { failProcess(session) }
     private func failProcess(_ session: GeckoSession) {
-        guard accepts(session) else { return }; terminated = true; loading = false
+        guard accepts(session) else { return }; terminated = true; loading = false; navigationID = UUID()
+        promptCoordinator.cancel()
         automation.invalidate("Browser content process ended.")
         lastError = GeckoAutomationBridge.failure("Browser process ended; re-navigate explicitly to rebuild.")
         complete(.failure(lastError!)); changed?()

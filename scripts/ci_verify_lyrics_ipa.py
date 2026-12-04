@@ -2,7 +2,10 @@
 """CI-only receipt from the actual zipped IPA; never installs or runs the App."""
 import pathlib,zipfile,tempfile,plistlib,hashlib,struct,math,json,subprocess,sys
 
-from webkit_ipa_profile_406 import check_layout
+from webkit_ipa_profile_406 import check_layout as check_wk_layout
+from gecko_compat_ipa_profile import enabled, check_layout as check_gecko_layout, helper_path, validate_helper_entitlements, verify_engine_receipt
+GECKO = enabled()
+check_layout = check_gecko_layout if GECKO else check_wk_layout
 from cm406_effective_sdk import verify_main_build
 def need(v,m):
  if not v:raise ValueError(m)
@@ -58,7 +61,16 @@ with zipfile.ZipFile(ipa) as z:
   share=check_layout(app)
   share_ent=plistlib.loads(subprocess.run(['codesign','-d','--entitlements',':-',str(share)],check=True,capture_output=True).stdout)
   need(share_ent==plistlib.loads(pathlib.Path('src/ios/ShareExtension/ShareExtension.entitlements').read_bytes()),'Share extension entitlements mismatch')
-  symbols=run('nm','-gU',str(app/info['CFBundleExecutable']));need('_MinisGeckoUIKitMain' not in symbols,'unexpected alternative engine entry')
+  symbols=run('nm','-gU',str(app/info['CFBundleExecutable']))
+  if GECKO:
+   need('_MinisGeckoUIKitMain' in symbols and '_MinisGeckoHasForegroundScene' in symbols,'real Gecko App entry/scene query absent')
+   helper=helper_path(app)
+   helper_ent=plistlib.loads(subprocess.run(['codesign','-d','--entitlements',':-',str(helper)],check=True,capture_output=True).stdout)
+   validate_helper_entitlements(helper_ent,plistlib.loads(pathlib.Path('src/ios/Agent/BrowserUse/Gecko/GeckoHelper.entitlements').read_bytes()))
+   verify_engine_receipt()
+   need('_MGBStartGeckoProcess' in run('nm','-gU',str(app/'Frameworks/GeckoView.framework/GeckoView')),'actual process bridge missing')
+   need('_MinisGeckoInstallChildReceiver' in run('nm','-gU',str(app/'Frameworks/XUL')),'actual engine receiver missing')
+  else:need('_MinisGeckoUIKitMain' not in symbols,'unexpected alternative engine entry')
   for f in sorted(app.rglob('*')):
    if not f.is_file() or f.is_symlink():continue
    with f.open('rb') as stream:magic=stream.read(4)
@@ -73,10 +85,13 @@ with zipfile.ZipFile(ipa) as z:
     for b in row['build']:
      need(b['platform']==2,'non-iOS image');
      if relative==info['CFBundleExecutable']:verify_main_build(b)
+     if GECKO and relative in ['Frameworks/XUL','Frameworks/GeckoView.framework/GeckoView','PlugIns/Reynard Helper.appex/Reynard Helper']:
+      need(b['SDK']=='26.0.0','Gecko owned image SDK differs')
      minimum=tuple(int(v) for v in b['minOS'].split('.'))
      if relative=='Frameworks/RealTimeCutVADCXXLibrary.framework/RealTimeCutVADCXXLibrary':need(minimum==(15,6,0),'unexpected VAD baseline')
      else:need(minimum<=(15,5,0),'incompatible image')
    images.append({'path':relative,'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'slices':rows,'vtool':runs})
   need(any(x['path']==info['CFBundleExecutable'] for x in images),'main not verified')
 result={'ipa':ipa.name,'bytes':ipa.stat().st_size,'sha256':sha,'commit':run('git','rev-parse','HEAD').strip(),'info':{k:info.get(k) for k in ['CFBundleIdentifier','CFBundleExecutable','CFBundleShortVersionString','CFBundleVersion','MinisBuildNumber','MinimumOSVersion']},'CRC':'PASS','codesign_deep_strict':'PASS','entitlements_exact_source':True,'images':images,'tampered_codepages_rejected':neg,'known_VAD_exception':'original prebuilt minOS15.6 retained; iOS15.5 voice/load unverified','device_tested':False}
+if GECKO:result['browser_compatibility']={'engine':'Gecko','isolation_policy':'legacy-extension-v1','restricted_sandbox_applied':False,'live_boundary_verified':False,'gpu_role_verified':False,'jit':False,'wasm':False}
 out.write_text(json.dumps(result,indent=2)+'\n');print('ACTUAL IPA VERIFIED',expected,len(images),'Mach-O',sha,'no install/device')

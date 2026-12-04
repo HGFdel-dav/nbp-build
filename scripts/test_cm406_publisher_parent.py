@@ -37,7 +37,9 @@ def independent_parent():
         if expected!=head:
             raise ValueError('local receipt parent differs from real view HEAD')
         return expected
-    header=git(ROOT,'cat-file','-p',head).split(b'\n\n',1)[0]
+    # Historical407 channel remains frozen; build408 does not acquire publication rights.
+    historical='cd0dcba45a4bbca245e8c4db605d365135bb1676'
+    header=git(ROOT,'cat-file','-p',historical).split(b'\n\n',1)[0]
     parents=[line[7:].decode() for line in header.splitlines() if line.startswith(b'parent ')]
     if len(parents)!=1 or not re.fullmatch('[0-9a-f]{40}',parents[0]):
         raise ValueError('source is not a one-parent approved repair')
@@ -50,6 +52,8 @@ class PublisherParent(unittest.TestCase):
         cls.expected=independent_parent()
 
     def setUp(self):
+        legacy=mock.patch.object(d,'APP_ENV',{**d.APP_ENV,'APP_BUILD':'407','APP_IPA':'Minis-1.16-build407-iOS15.5.ipa'})
+        legacy.start();self.addCleanup(legacy.stop)
         tmp=tempfile.TemporaryDirectory(prefix='cm406-header-test-');self.addCleanup(tmp.cleanup)
         self.repo=Path(tmp.name)
         git(self.repo,'init','--bare','-q')

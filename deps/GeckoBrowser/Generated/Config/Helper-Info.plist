@@ -28,13 +28,13 @@
 			<string>FALSEPREDICATE</string>
 		</dict>
 		<key>NSExtensionContextClass</key>
-		<string>NSExtensionContext</string>
+		<string>MGBChildContext</string>
 		<key>NSExtensionContextHostClass</key>
-		<string>NSExtensionContext</string>
+		<string>MGBHostContext</string>
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.ar.viewer</string>
 		<key>NSExtensionPrincipalClass</key>
-		<string>ReynardHelperMain</string>
+		<string>MGBGeckoHelperMain</string>
 	</dict>
 	<key>XPCService</key>
 	<dict>
@@ -47,5 +47,7 @@
 	</dict>
 	<key>CFBundleDisplayName</key>
 	<string>GeckoBrowserLab Helper</string>
+	<key>MGBContentIsolationPolicy</key>
+	<string>legacy-extension-v1</string>
 </dict>
 </plist>

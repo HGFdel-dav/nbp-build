@@ -34,29 +34,28 @@ def transform(tree):
   s=s.replace(anchor,code+anchor).replace('#import <UIKit/UIApplication.h>',
    '#include <dlfcn.h>\n#include <cstdlib>\n#import <UIKit/UIApplication.h>',1)
   path.write_text(s)
- # The pinned source requires SDK18.4 by configuration. This explicit port
- # lowers the configured SDK floor, not compiler errors/API availability checks.
- # Any APIs absent from 15.5 remain actual compilation failures to fix from CI.
- path=tree/'build/moz.configure/toolchain.configure';s=path.read_text()
- old='    def ios_sdk_min_version():\n        return "18.4"'
- new='    def ios_sdk_min_version():\n        return "15.5"'
- assert old in s or new in s,'upstream SDK minimum contract changed'
- path.write_text(s.replace(old,new,1))
- from gecko_ios15_compat import adapt_cpp_library
- cpp_ports = adapt_cpp_library(tree)
- return {'embedding':'MinisGeckoUIKitMain-v1','configured_sdk_floor_port':'18.4 -> 15.5',
-  'SDK_API_compatibility':'narrow C++ library ports applied; remaining APIs must still compile with SDK15.5',
-  'modified_files':dict({n:sha(tree/n) for n in ['widget/uikit/nsAppShell.mm','build/moz.configure/toolchain.configure']}, **cpp_ports)}
+ # Retain upstream SDK floor18.4 and original C++ library sources. New SDK26.0
+ # supplies declarations; deployment15.5 compatibility still needs actual CI.
+ adapter_dir=DEPS/'Transport/Engine'
+ import importlib.util
+ spec=importlib.util.spec_from_file_location('mgb_engine_adapter',adapter_dir/'adapt_gecko_transport.py')
+ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+ transport=module.adapt(tree,adapter_dir)
+ return {'embedding':'MinisGeckoUIKitMain-v1','configured_sdk_floor_port':'none',
+  'transport':'real context-owner and receiver handoff; no decoder hook',
+  'sandbox_policy':'explicit legacy-extension-v1; restricted not applied; actual boundary unverified',
+  'adapter_inputs':{n:sha(adapter_dir/n) for n in ['adapt_gecko_transport.py','NSExtensionUtils.mm']},
+  'modified_files':dict({'widget/uikit/nsAppShell.mm':sha(tree/'widget/uikit/nsAppShell.mm')},**transport['after'])}
 
 def main():
  p=argparse.ArgumentParser(description=__doc__)
  p.add_argument('--build',action='store_true');p.add_argument('--plan-only',action='store_true')
  p.add_argument('--sdk',type=Path);p.add_argument('--work',type=Path)
  a=p.parse_args()
- plan={'reynard':REYNARD,'firefox':FIREFOX,'sdk':'15.5','target':'aarch64-apple-ios',
+ plan={'reynard':REYNARD,'firefox':FIREFOX,'sdk':'26.0','target':'aarch64-apple-ios',
   'allocator':'--disable-jemalloc (coexists with the current iSH allocator)',
   'local_embedding':'SwiftUI owns UIApplicationMain; Gecko AppShell lifecycle observer remains',
-  'porting_note':'pinned Firefox configure floor is18.4; local15.5 configure adaptation does not prove APIs compile',
+  'porting_note':'stockSDK26.0/min15.5; no SDK or libc++ lowering; explicit legacy isolation without restricted-v1',
   'build_executed':False,'device_validated':False}
  if a.plan_only or not a.build:
   print(json.dumps(plan,indent=2));return 0
@@ -64,7 +63,7 @@ def main():
   raise SystemExit('REFUSED: approved Apple CI only; no local iOS compilation or implicit download')
  assert a.sdk and a.sdk.is_dir() and a.work and a.work.is_absolute(),'explicit SDK/work required'
  info=plistlib.loads((a.sdk/'SDKSettings.plist').read_bytes())
- assert str(info.get('Version',''))=='15.5','SDK15.5 required; no silent upgrade'
+ assert str(info.get('Version',''))=='26.0','stockSDK26.0 required; minOS remains15.5'
  upstream=DEPS/'vendor/reynard';lock=json.loads((DEPS/'UPSTREAM-LOCK.json').read_text())
  assert lock['commit']==REYNARD
  for name,digest in lock['files'].items():assert sha(upstream/name)==digest,name
@@ -83,6 +82,10 @@ def main():
   receipt.write_text(json.dumps(dict(plan,adaptations=adaptations),indent=2)+'\n')
  else:
   previous=json.loads(receipt.read_text());assert previous['firefox']==FIREFOX
+  assert previous.get('sdk')=='26.0' and previous['adaptations'].get('configured_sdk_floor_port')=='none','Refuse legacy405 engine cache'
+  assert previous['adaptations'].get('transport')=='real context-owner and receiver handoff; no decoder hook','Missing new transport provenance'
+  assert previous['adaptations'].get('sandbox_policy')=='explicit legacy-extension-v1; restricted not applied; actual boundary unverified','Refuse previous restricted-only candidate cache'
+  assert previous['adaptations'].get('adapter_inputs')=={n:sha(DEPS/'Transport/Engine'/n) for n in ['adapt_gecko_transport.py','NSExtensionUtils.mm']},'Adapter source changed; fresh engine preparation required'
   for n,v in previous['adaptations']['modified_files'].items():assert sha(tree/n)==v,'prepared source drift: '+n
  config='\n'.join(['mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-minis-gecko',
   'ac_add_options --enable-application=mobile/ios','ac_add_options --target=aarch64-apple-ios',
@@ -118,5 +121,5 @@ def main():
  provenance=dict(plan,build_executed=True,SDK=str(info.get('Version')),embedding='MinisGeckoUIKitMain-v1',
   source_receipt=json.loads(receipt.read_text()),files={str(f.relative_to(engine)):sha(f) for f in engine.rglob('*') if f.is_file()})
  (engine/'PROVENANCE.json').write_text(json.dumps(provenance,indent=2)+'\n')
- print(json.dumps({'status':'ENGINE_COMPILED_NOT_DEVICE_VALIDATED','engine':str(engine),'sdk':'15.5'}));return 0
+ print(json.dumps({'status':'ENGINE_COMPILED_NOT_DEVICE_VALIDATED','engine':str(engine),'sdk':'26.0'}));return 0
 if __name__=='__main__':raise SystemExit(main())

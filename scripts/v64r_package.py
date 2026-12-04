@@ -5,7 +5,10 @@ import plistlib
 import re
 import subprocess
 import sys
-from webkit_ipa_profile_406 import check_layout
+from webkit_ipa_profile_406 import check_layout as check_wk_layout
+from gecko_compat_ipa_profile import enabled, check_layout as check_gecko_layout, validate_helper_entitlements, helper_path, verify_engine_receipt
+GECKO = enabled()
+check_layout = check_gecko_layout if GECKO else check_wk_layout
 
 app = pathlib.Path(sys.argv[1]).resolve()
 source = pathlib.Path('src/ios').resolve()
@@ -22,6 +25,10 @@ info = plistlib.loads((app / 'Info.plist').read_bytes())
 assert version(info['MinimumOSVersion']) <= limit, info['MinimumOSVersion']
 assert info['CFBundleIdentifier'] == 'com.openminis.app'
 check_layout(app)
+if GECKO:
+    verify_engine_receipt()
+    expected = plistlib.loads((source/'Agent/BrowserUse/Gecko/GeckoHelper.entitlements').read_bytes())
+    validate_helper_entitlements(expected, expected)
 main = app / info['CFBundleExecutable']
 images = []
 for p in app.rglob('*'):
@@ -75,6 +82,9 @@ for extension in sorted(app.rglob('*.appex'), key=lambda p: len(p.parts), revers
     candidates = [p for p in source.rglob('*.entitlements') if p.stem.lower() == suffix]
     assert len(candidates) == 1, f'Ambiguous/missing extension entitlements: {extension}: {suffix}'
     sign(extension, candidates[0])
+    if GECKO and extension == helper_path(app):
+        actual = plistlib.loads(subprocess.run(['codesign','-d','--entitlements',':-',str(extension)],check=True,capture_output=True).stdout)
+        validate_helper_entitlements(actual, plistlib.loads(candidates[0].read_bytes()))
 sign(app, source / 'Minis.entitlements')
 run('codesign', '--verify', '--deep', '--strict', str(app))
 ent = subprocess.run(['codesign', '-d', '--entitlements', ':-', str(app)], check=True, capture_output=True).stdout

@@ -3,6 +3,13 @@ framework module GeckoView {
   header "GeckoRuntimeBridge.h"
   header "WebRequestErrorBridge.h"
   header "GeckoEngineImports.h"
+  header "MGBHandshake.h"
+  header "MGBHandshakeCore.h"
+  header "MGBTransportLease.h"
+  header "MGBSystemContext.h"
+  header "MGBGeckoBridge.h"
+  header "MGBIsolationPolicy.h"
+  header "MGBGPUActivity.h"
   export *
   module * { export * }
 }

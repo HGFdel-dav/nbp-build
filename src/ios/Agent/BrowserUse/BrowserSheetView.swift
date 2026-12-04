@@ -65,6 +65,9 @@ struct BrowserSheetView: View {
                 if let manager, !isAgentBusy {
                     BrowserConnectLocationHint(manager: manager)
                 }
+                #if MINIS_GECKO_BROWSER
+                if let manager { GeckoCompatibilityBanner(manager: manager) }
+                #endif
                 if let notice = pool.windowNotice {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "info.circle")
@@ -849,3 +852,20 @@ private struct BrowserConnectLocationHint: View {
         }
     }
 }
+
+#if MINIS_GECKO_BROWSER
+private struct GeckoCompatibilityBanner: View {
+    @ObservedObject var manager: BrowserUseManager
+    var body: some View {
+        if let message = manager.browserCompatibilityNotice {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "info.circle")
+                Text(message).font(.caption).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .background(Color(UIColor.secondarySystemBackground))
+        }
+    }
+}
+#endif

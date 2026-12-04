@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 407,
+  "build": 408,
   "publication_allowed": false,
-  "reason": "407 action-upgrade startup candidate. Generic publication remains disabled; only commit-specific original private-channel approval may publish after full verification. No installation or device validation."
+  "reason": "408 Gecko compatible browser candidate. One separately approved full Gecko+App build and private draft delivery only. No beta-latest update, generic publication, installation or device validation is authorized by this declaration."
 }

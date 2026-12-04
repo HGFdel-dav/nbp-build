@@ -1,80 +1,38 @@
-//
-//  Helper.swift
-//  Reynard
-//
-//  Created by Minh Ton on 25/2/26.
-//
-
-import GeckoView
 import Foundation
+import GeckoView
+import Darwin
 
-@objc private protocol BootstrapPing {
-    func ping()
-}
-
-@MainActor
-private final class ProcessBootstrap {
-    private static var connection: NSXPCConnection?
-    
-    static func start(
-        context: NSExtensionContext,
-        process: GeckoProcessExtension
-    ) throws {
-        guard connection == nil else {
-            throw NSError(
-                domain: "Reynard.ProcessBootstrap",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Gecko child process already started"]
-            )
+@objc(MGBGeckoHelperMain)
+final class MGBGeckoHelperMain: NSObject, NSExtensionRequestHandling, GeckoProcessExtension, MGBContentIsolationPolicyProviding {
+    private var context: MGBChildContext?
+    func beginRequest(with context: NSExtensionContext) {
+        guard let bound = context as? MGBChildContext, self.context == nil else {
+            context.cancelRequest(withError: NSError(domain: "Minis.Gecko", code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "Unexpected or duplicate web process context"]))
+            return
         }
-        guard
-            let input = context.inputItems.first as? NSExtensionItem,
-            let userInfo = input.userInfo,
-            let endpoint = userInfo["ReynardXPCListenerEndpoint"] as? NSXPCListenerEndpoint
-        else {
-            throw NSError(
-                domain: "Reynard.ProcessBootstrap",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Missing NSXPC listener endpoint"]
-            )
+        // 1 = explicitly selected legacy extension policy; not restricted-v1 success.
+        guard MGBSelectedContentIsolationPolicy() == 1 else {
+            context.cancelRequest(withError: NSError(domain: "Minis.Gecko", code: 4,
+                userInfo: [NSLocalizedDescriptionKey: "Helper isolation configuration or signature differs from the reviewed policy"]))
+            return
         }
-        
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        connection.remoteObjectInterface = NSXPCInterface(with: BootstrapPing.self)
-        connection.resume()
-        
-        guard let xpcConnection = XPCConnectionFromNSXPC(connection) else {
-            connection.invalidate()
-            throw NSError(
-                domain: "Reynard.ProcessBootstrap",
-                code: 3,
-                userInfo: [NSLocalizedDescriptionKey: "Failed to bridge NSXPCConnection to libxpc"]
-            )
-        }
-        
-        self.connection = connection
-        GeckoRuntime.childMain(xpcConnection: xpcConnection, process: process)
-        (connection.remoteObjectProxyWithErrorHandler({ _ in }) as? BootstrapPing)?.ping()
-    }
-}
-
-open class BrowserHelper: NSObject, GeckoProcessExtension, NSExtensionRequestHandling {
-    public required override init() {
-        super.init()
-    }
-    
-    open func beginRequest(with context: NSExtensionContext) {
-        Task { @MainActor in
-            do {
-                try ProcessBootstrap.start(context: context, process: self)
-            } catch {
-                context.cancelRequest(withError: error)
-            }
+        self.context = bound
+        bound.startReceiver { data, installed, ended in
+            // This is the REAL Gecko/XUL receiver, not the Foundation test receiver.
+            GeckoRuntime.minisInstallChildReceiver(dataConnection: data, process: self,
+                installed: installed, ended: ended)
         }
     }
-    
-    open func lockdownSandbox(_ revision: String) {}
+    func contentIsolationPolicy(version: Int) -> Int {
+        // Return the exact selected model. This does not claim a new sandbox was
+        // applied, or that runtime access boundaries have already been verified.
+        guard version == 1, context != nil else { return 0 }
+        return MGBSelectedContentIsolationPolicy()
+    }
+    func lockdownSandbox(_ revision: String) {
+        // New ContentChild uses the result-bearing method. A stale engine still
+        // using the original void ABI must not silently continue after no-op.
+        preconditionFailure("Incompatible Gecko sandbox contract: legacy void callback")
+    }
 }
-
-@objc(ReynardHelperMain)
-final class ReynardHelperMain: BrowserHelper {}

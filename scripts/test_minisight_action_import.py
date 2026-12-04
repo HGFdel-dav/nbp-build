@@ -97,6 +97,9 @@ def native(directory):
     end = source.index('/// All full-image I/O', start)
     source = source[:start] + source[end:]
     support = '''\nimport CoreGraphics
+// Diagnostic output is outside this file/catalog harness. Keep the production
+// calls intact and supply only their logging dependency, not upgrade behavior.
+func MSDiagEvent(_ feature: String, _ stage: String, _ result: String, _ fields: [String: Any]) {}
 struct UIImage {
     enum Orientation { case up }
     init(cgImage: CGImage, scale: CGFloat, orientation: Orientation) {}

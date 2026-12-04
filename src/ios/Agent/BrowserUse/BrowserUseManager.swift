@@ -44,8 +44,19 @@ final class BrowserUseManager: NSObject, ObservableObject {
     private let geckoDownloads = GeckoDownloadSink()
     var geckoPopupHandler: ((String, String, Bool) -> GeckoBrowserSession?)?
     var geckoCloseHandler: (() -> Void)?
+    var geckoHumanInteractionAllowed: (() -> Bool)?
+    private var geckoAutomationDepth = 0
+    func geckoHumanPresentationChanged() { geckoPage?.humanPresentationChanged() }
     private var geckoOperationTasks: [UUID: Task<Void, Never>] = [:]
     #endif
+    var browserCompatibilityNotice: String? {
+        #if MINIS_GECKO_BROWSER
+        guard let page = geckoPage else { return nil }
+        return "Gecko兼容版：旧系统隔离，无额外网页限制；JIT/Wasm未启用。\n" + page.schedulingNotice
+        #else
+        return nil
+        #endif
+    }
     var browserSurface: UIView {
         #if MINIS_GECKO_BROWSER
         if let geckoPage { return geckoPage.view }
@@ -356,9 +367,15 @@ final class BrowserUseManager: NSObject, ObservableObject {
             // Local resource preview remains WK with its existing minis:// handler.
             geckoPage?.close(); geckoPage = nil; objectWillChange.send()
         } else if !geckoLocalPreviewActive && input.action != .setUserAgent && input.action != .setViewport {
-            if input.action == .navigate, geckoPage?.terminated == true { geckoPage?.close(); geckoPage = nil }
+            if input.action == .navigate, geckoPage?.canReuse == false { geckoDownloads.close(); geckoPage?.close(); geckoPage = nil }
+            // Never rebuild a dead page in response to a click/JS/submit operation.
+            if input.action != .navigate, geckoPage?.canReuse == false { return .error("Gecko page ended; navigate explicitly before another operation.") }
             let page = useGecko()
-            let result = try await GeckoBrowserActions.execute(input, page: page, sessionID: sessionIdProvider?())
+            if input.action == .navigate { lastRequestedURL = input.url.flatMap(URL.init(string:)) }
+            geckoAutomationDepth += 1; page.humanPresentationChanged()
+            defer { geckoAutomationDepth -= 1 }
+            var result = try await GeckoBrowserActions.execute(input, page: page, sessionID: sessionIdProvider?())
+            if let notice = browserCompatibilityNotice { result.text += "\n" + notice }
             if let data = result.base64Image.flatMap({ Data(base64Encoded: $0) }), let image = UIImage(data: data) { lastScreenshot = image }
             return result
         }
@@ -1944,6 +1961,15 @@ final class BrowserUseManager: NSObject, ObservableObject {
             self.loadError = page.lastError.map { WebLoadError(error: $0, failedURL: URL(string: page.url)) }
             self.objectWillChange.send()
         }
+        page.promptObserved = { [weak self] kind, message, defaultText, response in
+            guard let self else { return }
+            let value: InterceptedDialog.Kind = kind == "confirm" ? .confirm : (kind == "prompt" ? .prompt : .alert)
+            self.recordInterceptedDialog(kind: value, message: message, defaultText: defaultText, defaultResponse: response)
+        }
+        page.humanInteractionAllowed = { [weak self] in
+            guard let self else { return false }
+            return self.geckoAutomationDepth == 0 && self.geckoHumanInteractionAllowed?() == true
+        }
         page.popup = { [weak self] uri, windowID, background in self?.geckoPopupHandler?(uri, windowID, background) }
         page.closeRequested = { [weak self] in self?.geckoCloseHandler?() }
         page.externalDownload = { [weak self, weak page] response in
@@ -2118,7 +2144,11 @@ final class BrowserUseManager: NSObject, ObservableObject {
 
     func reload() {
         #if MINIS_GECKO_BROWSER
-        if let geckoPage { geckoPage.reload(); return }
+        if let geckoPage {
+            if !geckoPage.canReuse { loadURL(lastRequestedURL?.absoluteString ?? geckoPage.url) }
+            else { geckoPage.reload() }
+            return
+        }
         #endif
         webView.reload()
     }
@@ -2138,7 +2168,8 @@ final class BrowserUseManager: NSObject, ObservableObject {
             geckoLocalPreviewActive = false
             let raw = urlString.contains("://") ? urlString : "https://" + urlString
             guard GeckoBrowserSession.allows(raw) else { return }
-            if geckoPage?.terminated == true { geckoPage?.close(); geckoPage = nil }
+            if geckoPage?.canReuse == false { geckoDownloads.close(); geckoPage?.close(); geckoPage = nil }
+            lastRequestedURL = URL(string: raw)
             loadError = nil; useGecko().load(raw); return
         }
         geckoLocalPreviewActive = true; geckoPage?.close(); geckoPage = nil; objectWillChange.send()
@@ -2158,7 +2189,11 @@ final class BrowserUseManager: NSObject, ObservableObject {
     /// [T-ios-webview-error-ui] Retry the last requested URL after a failure.
     func retryFailedLoad() {
         #if MINIS_GECKO_BROWSER
-        if let geckoPage { geckoPage.reload(); return }
+        if let geckoPage {
+            if !geckoPage.canReuse { loadURL(lastRequestedURL?.absoluteString ?? geckoPage.url) }
+            else { geckoPage.reload() }
+            return
+        }
         #endif
         loadError = nil
         if let url = lastRequestedURL {

@@ -14,7 +14,8 @@ assert 'ReportJITStatusForChild(pid.int32Value, false, info)' in entry
 manager=read(B/'BrowserUseManager.swift');actions=read(G/'GeckoBrowserActions.swift')
 assert 'GeckoBrowserActions.execute(input, page: page, sessionID: sessionIdProvider?())' in manager
 assert 'geckoLocalPreviewActive' in manager and 'manager.browserSurface' in read(B/'BrowserWebView.swift')
-assert 'geckoPage?.terminated == true' in manager
+assert 'geckoPage?.canReuse == false' in manager
+assert 'input.action != .navigate' in manager and 'navigate explicitly before another operation' in manager
 for n in ['navigate','screenshot','click','type','getText','scroll','scrollAndCollect','getPageInfo','executeJS',
           'findElements','hover','getReadable','getBackbone','fetch','getCookies','setCookies','waitForDomStable']:
  assert '.'+n in actions,'missing tool action '+n
@@ -36,7 +37,11 @@ assert '9c70d5d48c866afc2e581d6b7ff6de98a1371d99' in engine
 assert '--with-ios-sdk=' in engine and '--disable-jemalloc' in engine
 assert 'dlsym(RTLD_DEFAULT, "MinisGeckoUIKitMain")' in engine
 wf=read(ROOT/'.github/workflows/openminis-app.yml')
-assert 'prepare_gecko_engine.py --build --sdk "$MINIS_IOS_SDK"' in wf
+driver=read(ROOT/'scripts/cm406_driver.py')
+assert "'scripts/prepare_gecko_engine.py','--build','--sdk',stock_sdk" in driver
+assert "'scripts/prepare_gecko_browser.py','--project-only'" in driver
+assert "'MINIS_GECKO_COMPAT_APPROVAL'" in driver
+assert 'prepare_gecko_engine.py --build' not in wf  # manual-only Codemagic branch, no automatic Actions
 assert '-sdk "$MINIS_IOS_SDK"' in wf and 'CODE_SIGNING_ALLOWED=NO' in wf
 for n in ['prepare_gecko_engine.py','prepare_gecko_browser.py','verify_gecko_engine.py']:
  ast.parse(read(ROOT/'scripts'/n),filename=n)

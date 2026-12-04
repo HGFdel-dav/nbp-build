@@ -9,6 +9,10 @@ import cm406_driver as driver
 import cm406_private_delivery as d
 SHA='9'*40
 class ChannelTests(unittest.TestCase):
+    def setUp(self):
+        # The 407 publisher is retained history, not permission for build408.
+        patcher=mock.patch.object(d,'APP_ENV',{**d.APP_ENV,'APP_BUILD':'407','APP_IPA':'Minis-1.16-build407-iOS15.5.ipa'})
+        patcher.start();self.addCleanup(patcher.stop)
     def env(self):return {**d.APP_ENV,'CM_BUILD_ID':'b'*24,'CM_PROJECT_ID':c.APP,'CM_BRANCH':d.BRANCH,'CM_COMMIT':SHA,'CM_REPO_SLUG':d.REPO,'CM_TRIGGER_SOURCE':'api',d.APPROVAL:c.PREFIX+SHA,d.SECRET:'fixture-only'}
     def test_exact_job_guard(self):
         with mock.patch.object(d,'context',return_value=SHA),mock.patch('subprocess.check_output',return_value=('tree '+SHA+'\nparent '+c.BASE+'\nauthor test\n\nfixture').encode()):
@@ -18,7 +22,9 @@ class ChannelTests(unittest.TestCase):
         with mock.patch.object(d,'context',return_value=SHA),mock.patch('subprocess.check_output',return_value=b'parent bad\n\n'):
             with self.assertRaises(ValueError):c.gate(Path('.'),self.env())
     def test_driver_distinguishes_approved_draft_and_channel(self):
-        env=self.env();driver.guard(env,SHA);driver.guard({**env,d.APPROVAL:'static-only:'+SHA},SHA)
+        env={**self.env(),'MINIS_GECKO_COMPAT_BUILD':'1'}
+        with self.assertRaises(ValueError):driver.guard(env,SHA)
+        driver.guard({**env,d.APPROVAL:'static-only:'+SHA},SHA)
         for x in ('publish','',c.PREFIX+'0'*40):
             with self.assertRaises(ValueError):driver.guard({**env,d.APPROVAL:x},SHA)
     def test_channel_frozen_and_untouched_if_any_pin_differs(self):

@@ -4,7 +4,7 @@ No network, compiler, profile access, signing or file deletion. CI can rerun thi
 with already imported deps, without any /var/minis or BrowserLab dependency.
 """
 from pathlib import Path
-import argparse, hashlib, json, os, shutil, subprocess
+import argparse, hashlib, json, os, plistlib, shutil, subprocess
 ROOT=Path(__file__).resolve().parents[1]
 DEST=ROOT/'deps/GeckoBrowser'
 def sha(p):
@@ -20,6 +20,25 @@ def copy_checked(source,dest,root):
  if dest.exists():
   assert sha(dest)==sha(source),'refuse replacing different existing dependency: '+str(dest)
  else:shutil.copy2(source,dest)
+def stage_mgb():
+ src=DEST/'Transport'
+ # Rebuild only the owned generated files; the vendor and current App remain intact.
+ for sub,target in [('Helper/Helper.swift','Stage/Helper/Helper.swift'),('Helper/main.m','Stage/Helper/main.m'),('Runtime/GeckoRuntime+MinisReceiver.swift','Stage/GeckoView/Runtime/GeckoRuntime+MinisReceiver.swift')]:
+  source=src/sub;dest=DEST/'Generated'/target
+  assert source.is_file() and not dest.is_symlink(),target
+  dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(source.read_bytes())
+ helper=DEST/'Generated/Config/Helper-Info.plist'
+ value=plistlib.loads(helper.read_bytes());ext=value['NSExtension']
+ ext['NSExtensionPrincipalClass']='MGBGeckoHelperMain'
+ ext['NSExtensionContextClass']='MGBChildContext'
+ # Exact key verified in public ios-deploy installer error table; target15.5
+ # key bytes were outside previous authorized device reads, so runtime remains unverified.
+ ext['NSExtensionContextHostClass']='MGBHostContext'
+ value['MGBContentIsolationPolicy']='legacy-extension-v1'
+ helper.write_bytes(plistlib.dumps(value,sort_keys=False))
+ # Historical entitlement candidates are not selected by the new target;
+ # keep their files as historical data rather than deleting source evidence.
+
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--prototype-source',type=Path);p.add_argument('--project-only',action='store_true')
 a=p.parse_args()
@@ -40,6 +59,7 @@ if a.prototype_source:
 # removal of child jetsam changes; manifest explicitly retains original hashes.
 lock=json.loads((DEST/'UPSTREAM-LOCK.json').read_text())
 for name,digest in lock['files'].items():assert sha(DEST/'vendor/reynard'/name)==digest,name
+stage_mgb()
 helper=DEST/'Generated/Config/Helper-Info.plist'
 assert helper.is_file() and (DEST/'Generated/Config/GeckoView.modulemap').is_file()
 env=dict(os.environ)
@@ -48,4 +68,4 @@ if a.prototype_source and (a.prototype_source/'.gems').is_dir():
 r=subprocess.run(['ruby',str(ROOT/'scripts/integrate_gecko_project.rb'),str(ROOT)],env=env,check=True,text=True,capture_output=True)
 print(r.stdout,end='')
 print(json.dumps({'status':'IMPORTED_AND_PROJECT_REGISTERED_NOT_COMPILED','vendor_count':len(lock['files']),
- 'SDK':'15.5','engine_binaries':'not downloaded or compiled','network':False,'signed':False}))
+ 'SDK':'26.0','engine_binaries':'not downloaded or compiled','network':False,'signed':False}))

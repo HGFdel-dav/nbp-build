@@ -8,6 +8,17 @@
 static id<UIApplicationDelegate> engineDelegate;
 static NSMutableArray<id> *lifecycleObservers;
 
+// Queried by the framework only in the main App, on the main queue. The Helper
+// does not call UIApplication.sharedApplication or hold foreground scenes.
+__attribute__((visibility("default"))) BOOL MinisGeckoHasForegroundScene(void) {
+    if (!NSThread.isMainThread) return NO;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (scene.activationState == UISceneActivationStateForegroundActive ||
+            scene.activationState == UISceneActivationStateForegroundInactive) return YES;
+    }
+    return NO;
+}
+
 BOOL MinisGeckoPrepareLifecycle(void) {
     if (![NSThread isMainThread]) return NO;
     if (engineDelegate) return YES;

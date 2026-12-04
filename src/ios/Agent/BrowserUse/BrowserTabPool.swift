@@ -377,6 +377,9 @@ final class BrowserTabPool: ObservableObject {
     func setHumanPresentation(_ token: UUID, visible: Bool) {
         if visible { humanPresentations.insert(token); touchActivity() }
         else { humanPresentations.remove(token) }
+        #if MINIS_GECKO_BROWSER
+        for tab in tabs { tab.manager.geckoHumanPresentationChanged() }
+        #endif
     }
     fileprivate var humanReadingWindows: Set<UUID> {
         BrowserHumanWindowPolicy.visibleFamily(selected: selectedTabId, nodes: tabs.map { $0.windowNode }, presented: !humanPresentations.isEmpty)
@@ -385,6 +388,9 @@ final class BrowserTabPool: ObservableObject {
     @Published var selectedTabId: Int = 0 {
         didSet {
             if selectedTabId != oldValue { windowNotice = nil }
+            #if MINIS_GECKO_BROWSER
+            for tab in tabs { tab.manager.geckoHumanPresentationChanged() }
+            #endif
             rebindLoadingObservation()
         }
     }
@@ -1599,6 +1605,11 @@ final class BrowserTabPool: ObservableObject {
     /// Wire a manager's handlers to this pool (window.open, window.close, downloads).
     private func wireManager(_ manager: BrowserUseManager) {
         #if MINIS_GECKO_BROWSER
+        manager.geckoHumanInteractionAllowed = { [weak self, weak manager] in
+            guard let self, let manager, !self.humanPresentations.isEmpty,
+                  let tab = self.tabs.first(where: { $0.manager === manager }) else { return false }
+            return tab.id == self.selectedTabId && !tab.inUse
+        }
         manager.geckoPopupHandler = { [weak self, weak manager] uri, windowID, background in
             guard let self, let manager else { return nil }
             return self.openGeckoPopup(from: manager, uri: uri, windowID: windowID, background: background)

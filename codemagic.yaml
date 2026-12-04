@@ -1,6 +1,6 @@
 workflows:
   openminis-private-manual:
-    name: OpenMinis 407 · manual private action startup fix
+    name: OpenMinis 408 · manual full Gecko compatible browser build
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
@@ -11,6 +11,8 @@ workflows:
         # Historical regression fixtures need ancestors older than Codemagic's default depth of 50.
         CM_CLONE_UNSHALLOW: 'true'
         IOS_DEPLOYMENT_TARGET: '15.5'
+        MINIS_GECKO_COMPAT_BUILD: '1'
+    # MINIS_GECKO_COMPAT_APPROVAL=build:<full commit> must be supplied separately.
     # Deliberately no push/PR/tag/schedule triggering, retry, artifact or publishing section.
     # Supply OPENMINIS_PRIVATE_DELIVERY_APPROVAL=static-only:<full commit> on a manual run only.
     cache:

@@ -7,7 +7,12 @@ root=Path(__file__).resolve().parents[1]/'deps/GeckoBrowser/Engine'
 r=json.loads((root/'PROVENANCE.json').read_text())
 assert r['firefox']=='9c70d5d48c866afc2e581d6b7ff6de98a1371d99'
 assert r['reynard']=='337bc70141cbe52f2a6d57ff50f051f12041a53e'
-assert r['SDK']=='15.5' and r['embedding']=='MinisGeckoUIKitMain-v1' and r['build_executed']
+assert r['SDK']=='26.0' and r['embedding']=='MinisGeckoUIKitMain-v1' and r['build_executed']
+a=r['source_receipt']['adaptations']
+assert a['configured_sdk_floor_port']=='none'
+assert a['transport']=='real context-owner and receiver handoff; no decoder hook'
+assert a['sandbox_policy']=='explicit legacy-extension-v1; restricted not applied; actual boundary unverified'
+assert a.get('adapter_inputs')=={n:hashlib.sha256((root.parent/'Transport/Engine'/n).read_bytes()).hexdigest() for n in ['adapt_gecko_transport.py','NSExtensionUtils.mm']},'engine built from another adapter'
 for name,want in r['files'].items():
  p=root/name
  assert not p.is_symlink() and root.resolve() in p.resolve().parents

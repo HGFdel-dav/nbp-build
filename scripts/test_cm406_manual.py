@@ -16,8 +16,8 @@ class Contracts(unittest.TestCase):
         y=yaml.safe_load((ROOT/'codemagic.yaml').read_text()); self.assertEqual(set(y),{'workflows'});self.assertEqual(list(y['workflows']),['openminis-private-manual']); w=next(iter(y['workflows'].values()));self.assertEqual(set(w),{'name','instance_type','max_build_duration','environment','scripts','cache'});self.assertEqual(w['instance_type'],'mac_mini_m2');self.assertEqual(w['max_build_duration'],60);self.assertEqual(w['environment']['xcode'],'26.0'); self.assertEqual(len(w['scripts']),1);self.assertEqual(w['scripts'][0]['script'].count('cm406_driver.py'),1)
         self.assertFalse(any('DerivedData' in x or 'IPA' in x or '.ipa' in x for x in w['cache']['cache_paths']));gh=yaml.load((ROOT/'.github/workflows/openminis-app.yml').read_text(),Loader=yaml.BaseLoader);self.assertEqual(set(gh['on']),{'workflow_dispatch'})
     def test_non_manual_wrong_target_and_no_delivery_refused(self):
-        good={'CM_REPO_SLUG':'Niubiprass/OpenMinis','CM_BRANCH':d.BRANCH,'CM_COMMIT':SHA,'CM_TRIGGER_SOURCE':'api',d.TOKEN:'test-value',d.APPROVE:'static-only:'+SHA};d.guard(good,SHA)
-        for changes in [{'CM_TRIGGER_SOURCE':'webhook'},{'CM_TRIGGER_SOURCE':'schedule'},{'CM_BRANCH':'main'},{'CM_REPO_SLUG':'another/repo'},{'CM_PULL_REQUEST':'true'},{'CM_TAG':'v1'},{'CM_COMMIT':'8'*40},{d.APPROVE:''},{d.TOKEN:''}]:
+        good={'CM_REPO_SLUG':'Niubiprass/OpenMinis','CM_BRANCH':d.BRANCH,'CM_COMMIT':SHA,'CM_TRIGGER_SOURCE':'api','MINIS_GECKO_COMPAT_BUILD':'1',d.TOKEN:'test-value',d.APPROVE:'static-only:'+SHA};d.guard(good,SHA)
+        for changes in [{'CM_TRIGGER_SOURCE':'webhook'},{'CM_TRIGGER_SOURCE':'schedule'},{'CM_BRANCH':'main'},{'CM_REPO_SLUG':'another/repo'},{'CM_PULL_REQUEST':'true'},{'CM_TAG':'v1'},{'CM_COMMIT':'8'*40},{d.APPROVE:''},{d.TOKEN:''},{'MINIS_GECKO_COMPAT_BUILD':'0'},{'MINIS_GECKO_COMPAT_BUILD':''},{d.APPROVE:'publish-407-beta-latest:'+SHA}]:
             with self.subTest(changes=list(changes)),self.assertRaises(ValueError):d.guard({**good,**changes},SHA)
     def test_pack_guard_requires_real_success(self):
         package=next(s['run'] for s in shape()['build'] if s['name']==d.PACKAGE); self.assertIn('"failure" != success',d.package_body(package,False));self.assertIn('"success" != success',d.package_body(package,True));self.assertIn('ci_verify_lyrics_ipa.py',package)
@@ -30,11 +30,16 @@ class Contracts(unittest.TestCase):
             p=Path(temp);(p/'sdk/sub').mkdir(parents=True);(p/'sdk/plain').write_bytes(b'plain\x00');(p/'sdk/sub/run').write_text('run');(p/'sdk/sub/run').chmod(0o755);(p/'sdk/link').symlink_to('plain');
             for c in [('init','-q'),('add','sdk')]:subprocess.run(['git','-C',str(p),*c],env={'HOME':temp,'PATH':os.environ['PATH'],'GIT_CONFIG_NOSYSTEM':'1'},check=True)
             tree=subprocess.check_output(['git','-C',str(p),'write-tree'],text=True).strip();oid=subprocess.check_output(['git','-C',str(p),'rev-parse',tree+':sdk'],text=True).strip();self.assertEqual(sdk_tree(p/'sdk').hex(),oid);(p/'sdk/sub/run').chmod(0o644);self.assertNotEqual(sdk_tree(p/'sdk').hex(),oid)
-    def simulate(self,cache_result=0,fail=None):
+    def simulate(self,cache_result=0,fail=None,gecko=False):
         actual=shape(); events=[];old=Path.cwd();secrets=('Z_FAKE_406', 'static-only:'+SHA)
         with tempfile.TemporaryDirectory() as td,contextlib.ExitStack() as st:
             root=Path(td);p=root/'src/ios/Configs';p.mkdir(parents=True);(p/'ProviderCustomization.xcconfig.example').write_text('test');(root/'scripts').mkdir();(root/'scripts/cm406_xcrun.sh').write_text(':');os.chdir(td);st.callback(os.chdir,old)
-            st.enter_context(mock.patch.dict(os.environ,{'PATH':'/usr/bin:/bin','HOME':td,'CM_BUILD_DIR':td,'CM_TRIGGER_SOURCE':'api','CM_COMMIT':SHA,'CM_REPO_SLUG':d.REPO,'CM_BRANCH':d.BRANCH,d.TOKEN:secrets[0],d.APPROVE:secrets[1]},clear=True));st.enter_context(mock.patch.object(d.platform,'system',return_value='Darwin'));st.enter_context(mock.patch.object(d.platform,'machine',return_value='arm64'))
+            st.enter_context(mock.patch.dict(os.environ,{'PATH':'/usr/bin:/bin','HOME':td,'CM_BUILD_DIR':td,'CM_TRIGGER_SOURCE':'api','CM_COMMIT':SHA,'CM_REPO_SLUG':d.REPO,'CM_BRANCH':d.BRANCH,'MINIS_GECKO_COMPAT_BUILD':'1',d.TOKEN:secrets[0],d.APPROVE:secrets[1]},clear=True));st.enter_context(mock.patch.object(d.platform,'system',return_value='Darwin'));st.enter_context(mock.patch.object(d.platform,'machine',return_value='arm64'))
+            def input_gate(root,head):
+                if fail=='exact-inputs':raise ValueError('simulated exact input mismatch')
+                return 0
+            st.enter_context(mock.patch('verify_gecko_build_inputs_20261205.verify',side_effect=input_gate))  # Actual Git verifier has separate real-tree tests.
+            st.enter_context(mock.patch('gecko_compat_ipa_profile.enabled',return_value=gecko))
             for k,v in [('git',SHA),('read',None),('save',None)]:st.enter_context(mock.patch.object(d.base,k,return_value=v))
             for k,v in [('read_steps',actual),('device_sdk',root/'sdk'),('go_bin','/tmp/fake-go')]:st.enter_context(mock.patch.object(d,k,return_value=v))
             # SDK selection itself is tested against native-tool/metadata fixtures separately.
@@ -59,7 +64,7 @@ class Contracts(unittest.TestCase):
                 if 'scripts/cm406_nio155.py' in a:
                     self.assertIn(a[-1],('restore-upstream','verify-upstream'));self.assertEqual(env['MINIS_IOS_SDK'],'/stock/iPhoneOS26.0.sdk')
                 self.assertNotIn('scripts/cm406_xcode_sdk.py',a)
-                if 'scripts/app_release_validation.py' in a:Path(env['GITHUB_ENV']).write_text('APP_MODE=build\nAPP_BUILD=407\nAPP_IPA=Minis-1.16-build407-iOS15.5.ipa\nAPP_PUBLISH_ALLOWED=0\n')
+                if 'scripts/app_release_validation.py' in a:Path(env['GITHUB_ENV']).write_text('APP_MODE=build\nAPP_BUILD=408\nAPP_IPA=Minis-1.16-build408-iOS15.5.ipa\nAPP_PUBLISH_ALLOWED=0\n')
                 if fail and fail in a:raise ValueError('simulated step failure')
                 return mock.Mock(returncode=cache_result if a[-1]=='restore' else 0)
             def shell(body,env):
@@ -76,6 +81,8 @@ class Contracts(unittest.TestCase):
                 with self.assertRaises(ValueError):d.main()
             else:d.main()
         return [s[-1] for s in events]
+    def test_exact_input_failure_stops_before_any_network_or_build(self):
+        self.assertEqual(self.simulate(fail='exact-inputs'),[])
     def test_hot_skips_brew_and_all_five_native_builds(self):
         e=self.simulate();self.assertIn('restore',e);self.assertNotIn('store',e);self.assertFalse(any(s.startswith('deps/') for s in e));self.assertEqual(e.count(d.COMPILE),1);self.assertEqual(e.count('upload'),1)
     def test_nio_checks_precede_work_and_surround_compile(self):

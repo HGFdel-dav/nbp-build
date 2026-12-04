@@ -52,7 +52,8 @@ def guard(e,head):
     need(e.get('CM_TRIGGER_SOURCE')=='api' and e.get('CM_BRANCH')==BRANCH and e.get('CM_REPO_SLUG','').lower()==REPO,'only manual runs on the exact repository and branch are allowed')
     need(e.get('CM_PULL_REQUEST','false').lower()=='false' and not e.get('CM_TAG'),'PR or tag not allowed')
     need(re.fullmatch('[a-f0-9]{40}',head) and head==e.get('CM_COMMIT'),'checkout differs from selected commit')
-    need(e.get(APPROVE) in ('static-only:'+head,'publish-407-beta-latest:'+head),'manual approval for this exact operation/commit is missing')
+    need(e.get(APPROVE)=='static-only:'+head,'408 is build-verify-only; exact static-only commit approval is required')
+    need(e.get('MINIS_GECKO_COMPAT_BUILD')=='1','build408 requires the full Gecko compatible browser, not a silent WK-only fallback')
     need(bool(e.get(TOKEN)),'private-only delivery is not configured; no build started')
 
 @contextlib.contextmanager
@@ -77,9 +78,16 @@ def main():
     need(platform.system()=='Darwin' and platform.machine()=='arm64','only hosted Apple silicon; no local build')
     need(Path.cwd().resolve()==Path(os.environ.get('CM_BUILD_DIR','/')).resolve(),'not in provider checkout')
     head=base.git('rev-parse','HEAD');guard(os.environ,head)
+    from verify_gecko_build_inputs_20261205 import verify as verify_inputs
+    verify_inputs(Path.cwd(),head)
     private={k:os.environ.pop(k) for k in [TOKEN,APPROVE]};env=dict(os.environ)
-    channel = private[APPROVE]=='publish-407-beta-latest:'+head
-    delivery = 'scripts/cm406_channel.py' if channel else 'scripts/cm406_private_delivery.py'
+    from gecko_compat_ipa_profile import enabled as gecko_enabled
+    gecko=gecko_enabled()
+    if gecko:
+        need(env.get('MINIS_GECKO_COMPAT_APPROVAL')=='build:'+head,'separate exact-commit Gecko build approval missing')
+        need(private[APPROVE]=='static-only:'+head,'compatible browser has no automatic publish approval')
+    channel = False  # Build408 has no updater publication authorization.
+    delivery = 'scripts/cm406_private_delivery.py'
     env.update(HOMEBREW_NO_AUTO_UPDATE='1',HOMEBREW_NO_ANALYTICS='1',PYTHONUNBUFFERED='1',GIT_TERMINAL_PROMPT='0',GOTOOLCHAIN='local',IOS_DEPLOYMENT_TARGET='15.5');env.pop('SDKROOT',None);env.pop('IPHONEOS_DEPLOYMENT_TARGET',None)
     need(subprocess.check_output(['/usr/bin/xcodebuild','-version'],env=env,text=True).splitlines()==['Xcode 26.0.1','Build version 17A400'],'unexpected Xcode image')
     for flag,want in [('-productVersion','15.7'),('-buildVersion','24G222')]:
@@ -89,7 +97,7 @@ def main():
         work=Path(tmp); env.update(RUNNER_TEMP=tmp,GITHUB_WORKSPACE=str(Path.cwd()),GITHUB_ENV=str(work/'vars'),RUNNER_OS='macOS',CI='true');decl=Path(env['GITHUB_ENV'])
         with clock('private-destination-preflight'):
             run(sys.executable,'scripts/app_release_validation.py',env=env)
-            vals=dict(l.split('=',1) for l in decl.read_text().splitlines());need(vals=={'APP_MODE':'build','APP_BUILD':'407','APP_IPA':'Minis-1.16-build407-iOS15.5.ipa','APP_PUBLISH_ALLOWED':'0'},'invalid testing-only release declaration');env.update(vals)
+            vals=dict(l.split('=',1) for l in decl.read_text().splitlines());need(vals=={'APP_MODE':'build','APP_BUILD':'408','APP_IPA':'Minis-1.16-build408-iOS15.5.ipa','APP_PUBLISH_ALLOWED':'0'},'invalid testing-only release declaration');env.update(vals)
             if channel and not shutil.which('gh',path=env['PATH']):run('brew','install','gh',env=env)
             run(sys.executable,delivery,'check',env={**env,**private})
         with clock('verify-historical-sources'):
@@ -122,6 +130,11 @@ def main():
             pre=next(s['run'] for s in jobs['preflight-linux'] if s['name'].startswith('Cheap Linux'));shell(pre,env)
             for name in (UPDATE,MUSIC,BROWSER):shell(steps[name],env)
             b=base.read(marker);env.update(CI_TEST_MODE='smart' if b else 'full',CI_DIFF_BASE=b or '');print('Verified source baseline:',b or 'none; full suite',flush=True);shell(gate,env);source_ok=True
+            if gecko:
+                run(sys.executable,'scripts/test_gecko_build_inputs_20261205.py',env=env)
+                run(sys.executable,'scripts/test_gecko_full_build_20261204.py',env=env)
+                run(sys.executable,'scripts/test_gecko_compat_20261204.py','--require-native',env=env)
+                run(sys.executable,'scripts/test_gecko_browser_20261202.py',env=env)
         with clock('go-toolchain'):
             env['PATH']=go_bin(cache,work,env)+os.pathsep+env['PATH']
         with clock('native-dependencies'):
@@ -138,6 +151,19 @@ def main():
                     with clock('native:'+Path(f).stem):run('/bin/bash',f,env=buildenv)
                 run(sys.executable,'scripts/cm406_deps.py','store',env=env)
             else:need(rr.returncode==0,'dependency cache checkout failed; no build or auto-retry')
+        if gecko:
+            with clock('gecko-real-engine-and-project'):
+                # System absolute xcrun avoids the old15.5 regression shim.
+                stock_sdk=Path(subprocess.check_output(['/usr/bin/xcrun','--sdk','iphoneos','--show-sdk-path'],env=env,text=True).strip())
+                engine_env={**env,'MINIS_GECKO_CI_BUILD_APPROVED':'1'}
+                engine_env['PATH']=os.pathsep.join(p for p in env['PATH'].split(os.pathsep) if p!=str(shim))
+                run(sys.executable,'scripts/prepare_gecko_engine.py','--build','--sdk',stock_sdk,'--work',work/'gecko-source',env=engine_env)
+                # Source-only project registration uses a pinned generator, not a prebuilt project stub.
+                gems=work/'gecko-project-gems'
+                run('gem','install','xcodeproj','--version','1.27.0','--no-document','--install-dir',gems,env=engine_env)
+                engine_env.update(GEM_HOME=str(gems),GEM_PATH=str(gems))
+                run(sys.executable,'scripts/prepare_gecko_browser.py','--project-only',env=engine_env)
+                run(sys.executable,'scripts/verify_gecko_engine.py',env=engine_env)
         with clock('app-compile'):
             need(source_ok,'mandatory checks incomplete')
             run(sys.executable,'scripts/cm406_nio155.py','verify-upstream',env={**env,**compile_overrides})
