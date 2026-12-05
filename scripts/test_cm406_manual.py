@@ -64,7 +64,7 @@ class Contracts(unittest.TestCase):
                 if 'scripts/cm406_nio155.py' in a:
                     self.assertIn(a[-1],('restore-upstream','verify-upstream'));self.assertEqual(env['MINIS_IOS_SDK'],'/stock/iPhoneOS26.0.sdk')
                 self.assertNotIn('scripts/cm406_xcode_sdk.py',a)
-                if 'scripts/app_release_validation.py' in a:Path(env['GITHUB_ENV']).write_text('APP_MODE=build\nAPP_BUILD=408\nAPP_IPA=Minis-1.16-build408-iOS15.5.ipa\nAPP_PUBLISH_ALLOWED=0\n')
+                if 'scripts/app_release_validation.py' in a:Path(env['GITHUB_ENV']).write_text('APP_MODE=build\nAPP_BUILD=409\nAPP_IPA=Minis-1.16-build409-iOS15.5.ipa\nAPP_PUBLISH_ALLOWED=0\n')
                 if fail and fail in a:raise ValueError('simulated step failure')
                 return mock.Mock(returncode=cache_result if a[-1]=='restore' else 0)
             def shell(body,env):

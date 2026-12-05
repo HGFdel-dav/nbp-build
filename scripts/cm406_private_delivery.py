@@ -32,11 +32,11 @@ BASE = '/repos/' + REPO
 RELEASES = BASE + '/releases'
 SECRET = 'OPENMINIS_PRIVATE_ARTIFACT_TOKEN'
 APPROVAL = 'OPENMINIS_PRIVATE_DELIVERY_APPROVAL'
-IPA = 'Minis-1.16-build408-iOS15.5.ipa'
+IPA = 'Minis-1.16-build409-iOS15.5.ipa'
 SUMS = 'SHA256SUMS'
 RECEIPT = 'ipa-verification.json'
 NAMES = (IPA, SUMS, RECEIPT)
-APP_ENV = dict(APP_MODE='build', APP_BUILD='408', APP_IPA=IPA, APP_PUBLISH_ALLOWED='0')
+APP_ENV = dict(APP_MODE='build', APP_BUILD='409', APP_IPA=IPA, APP_PUBLISH_ALLOWED='0')
 CHUNK = 256 * 1024
 JSON_LIMIT = 8 * 1024 * 1024
 
@@ -56,6 +56,15 @@ def integer(n):
 
 def matches(pattern, text):
     return isinstance(text, str) and re.fullmatch(pattern, text) is not None
+
+
+def supported_personal_access_token(token):
+    # Syntax safety only, NOT proof of grants. GitHub authenticates the one
+    # explicitly supplied PAT; private_head still checks repository/role/ref.
+    # Classic and fine-grained PATs share the same Bearer transport. Never trim
+    # whitespace, read fallback credentials, or infer permission from a prefix.
+    return (isinstance(token, str) and 0 < len(token) <= 4096
+            and matches(r'(?:github_pat_[A-Za-z0-9_]+|ghp_[A-Za-z0-9]+)', token))
 
 
 def decode(raw):
@@ -119,9 +128,9 @@ def context(root, env, uploading):
     need(isinstance(mode, dict) and set(mode) == {'schema', 'mode', 'build', 'publication_allowed', 'reason'}
          and isinstance(mode['reason'], str) and mode['reason'] and type(mode['schema']) is int and mode['schema'] == 1
          and mode['mode'] == 'build-verify-only' and mode['publication_allowed'] is False
-         and type(mode['build']) is int and mode['build'] == 408, 'not validation-only 408')
+         and type(mode['build']) is int and mode['build'] == 409, 'not validation-only 409')
     need(isinstance(cfg, dict) and set(cfg) == {'version', 'build', 'notes'} and type(cfg['build']) is int
-         and cfg['build'] == 408 and cfg['version'] == '1.16' and isinstance(cfg['notes'], str)
+         and cfg['build'] == 409 and cfg['version'] == '1.16' and isinstance(cfg['notes'], str)
          and 0 < len(cfg['notes'].encode()) <= 32768, 'wrong configured build/version')
     for key, expected in APP_ENV.items():
         need((not uploading and key not in env) or env.get(key) == expected, 'wrong/missing ' + key)
@@ -185,7 +194,7 @@ def verify_package(f, e, commit, ipa):
     info = e['info']
     need(info['CFBundleIdentifier'] == 'com.openminis.app' and info['CFBundleExecutable'] == 'Minis'
          and info['CFBundleShortVersionString'] == '1.16' and str(info['CFBundleVersion']) == '160652'
-         and str(info['MinisBuildNumber']) == '408' and info['MinimumOSVersion'] == '15.5',
+         and str(info['MinisBuildNumber']) == '409' and info['MinimumOSVersion'] == '15.5',
          'receipt bundle/version mismatch')
     need(isinstance(e['images'], list), 'invalid Mach-O evidence')
     images = {im['path']: im for im in e['images']}
@@ -264,7 +273,7 @@ class GitHub:
     """Small non-redirecting HTTP transport. Never interpret a returned URL."""
     def __init__(self, token):
         need(token, 'missing ' + SECRET)
-        need(matches(r'github_pat_[A-Za-z0-9_]+', token), 'expected dedicated fine-grained token')
+        need(supported_personal_access_token(token), 'expected explicit supported personal access token')
         self.token = token
 
     def request(self, method, path, body=None, length=None, mime=None):
