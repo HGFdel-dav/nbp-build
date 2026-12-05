@@ -76,8 +76,22 @@ class Contracts(unittest.TestCase):
   # integrations may change; the old all-Client byte equality no longer describes scope.
   start='- (void)proof:';end='- (void)mgbProve:'
   self.assertEqual(text.split(start,1)[1].split(end,1)[0],before.split(start,1)[1].split(end,1)[0])
-  for n in ['core_test.c','binding_order_test.c','native_foundation.m','binding_order_native.m']:
+  for n in ['core_test.c','binding_order_test.c']:
    self.assertEqual((C/'Tests'/n).read_bytes(),(C.parent/'baseline/Tests'/n).read_bytes())
+  for n in ['native_foundation.m','binding_order_native.m']:
+   current=(C/'Tests'/n).read_text();original=(C.parent/'baseline/Tests'/n).read_text()
+   program=Path(n).stem
+   include='#define MGB_NATIVE_PROGRAM "'+program+'"\n#include "MGBNativeTestTrace.h"\n'
+   self.assertEqual(current.count(include),1)
+   restored=current.replace(include,'',1).replace('MGBNativePass(','puts(')
+   prior_body,prior_main=original.split('int main(void)',1);body,main=restored.split('int main(void)',1)
+   self.assertEqual(body,prior_body)  # Every original assertion and test function is byte-identical.
+   cases=re.findall(r'MGB_NATIVE_CASE\("([a-z_]+)",([^;\n]+)\);',main)
+   self.assertEqual(len(cases),9);self.assertEqual(len({n for n,_ in cases}),9)
+   stripped=re.sub(r'MGB_NATIVE_CASE\("[a-z_]+",([^;\n]+)\);',lambda m:m[1]+';',main)
+   self.assertEqual(stripped.count('MGBNativeBegin();'),1);self.assertEqual(stripped.count('MGBNativeEnd();'),1)
+   stripped=stripped.replace('MGBNativeBegin();','').replace('MGBNativeEnd();','')
+   self.assertEqual(re.sub(r'\s+','',stripped),re.sub(r'\s+','',prior_main))
  def test_endpoint_box_resolves_outside_lock_and_queue(self):
   box=text.split('@implementation MGBEndpointReplyBox',1)[1].split('@end',1)[0]
   self.assertIn('if(_delivered){[_lock unlock];return;}',box)

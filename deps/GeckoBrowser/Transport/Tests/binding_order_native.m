@@ -1,5 +1,7 @@
 // Native Apple Foundation fixture. Real same-process anonymous XPC; NOT iOS extension wiring.
 #import "MGBHandshake.h"
+#define MGB_NATIVE_PROGRAM "binding_order_native"
+#include "MGBNativeTestTrace.h"
 #import <Foundation/Foundation.h>
 #include <assert.h>
 @protocol MGBOrderAux <MGBAuxiliaryHost>
@@ -96,7 +98,7 @@ static void fullOrder(BOOL requestFirst) {
  if(requestFirst){assert(cd.count==0 && hd.count==0);assert([h bindTrustedAuxiliaryConnection:f.delegate.accepted]);}
  OWait(cd.signal);OWait(hd.signal);assert(cd.status==MGBOK && hd.status==MGBOK && cd.count==1 && hd.count==1);
  [client cancel];[h cancel];[f warmup];[f close];
- puts(requestFirst?"PASS order_real_xpc_request_before_owner_bind":"PASS order_real_xpc_bind_before_request_after_resume");
+ MGBNativePass(requestFirst?"PASS order_real_xpc_request_before_owner_bind":"PASS order_real_xpc_bind_before_request_after_resume");
 }
 static void cancelPending(BOOL timeout) {
  MGBOrderReceipt *hd=[MGBOrderReceipt new],*reply=[MGBOrderReceipt new];MGBHost *h=OHost(hd);
@@ -105,14 +107,14 @@ static void cancelPending(BOOL timeout) {
  OWait(reply.signal);OWait(hd.signal);NSInteger wanted=timeout?MGBExpired:MGBCancelled;
  assert(reply.status==wanted && hd.status==wanted && !reply.endpoint);
  assert(![h bindTrustedAuxiliaryConnection:f.delegate.accepted]);[h cancel];assert(reply.count==1 && hd.count==1);
- [f warmup];[f close];puts(timeout?"PASS order_pending_original_deadline":"PASS order_cancel_pending_no_late_bind");
+ [f warmup];[f close];MGBNativePass(timeout?"PASS order_pending_original_deadline":"PASS order_cancel_pending_no_late_bind");
 }
 static void duplicatePending(void) {
  MGBOrderReceipt *hd=[MGBOrderReceipt new],*first=[MGBOrderReceipt new],*second=[MGBOrderReceipt new];MGBHost *h=OHost(hd);
  MGBOrderFixture *f=[[MGBOrderFixture alloc] initWithHost:h];[f send:first nonceOverride:nil];[f send:second nonceOverride:nil];
  OWait(second.signal);assert(second.status==MGBWrongStage && !second.endpoint && first.count==0);
  assert([h bindTrustedAuxiliaryConnection:f.delegate.accepted]);OWait(first.signal);assert(first.status==MGBOK && first.endpoint);
- [h cancel];OWait(hd.signal);assert(first.count==1 && second.count==1);[f warmup];[f close];puts("PASS order_duplicate_does_not_replace_pending");
+ [h cancel];OWait(hd.signal);assert(first.count==1 && second.count==1);[f warmup];[f close];MGBNativePass("PASS order_duplicate_does_not_replace_pending");
 }
 static void differentConnection(void) {
  MGBOrderReceipt *hd=[MGBOrderReceipt new],*reply=[MGBOrderReceipt new];MGBHost *h=OHost(hd);
@@ -123,7 +125,7 @@ static void differentConnection(void) {
  // All peer fields equal: only actual connection-object identity can reject this.
  assert(![h bindTrustedAuxiliaryConnection:b]);OWait(reply.signal);OWait(hd.signal);
  assert(reply.status==MGBWrongIdentity && hd.status==MGBWrongIdentity && !reply.endpoint);
- assert(![h bindTrustedAuxiliaryConnection:a]);[f warmup];[other warmup];[f close];[other close];puts("PASS order_same_pid_different_connection_rejected");
+ assert(![h bindTrustedAuxiliaryConnection:a]);[f warmup];[other warmup];[f close];[other close];MGBNativePass("PASS order_same_pid_different_connection_rejected");
 }
 static void badCredentialsBeforeBinding(void) {
  MGBOrderReceipt *hd=[MGBOrderReceipt new],*bad=[MGBOrderReceipt new],*good=[MGBOrderReceipt new];MGBHost *h=OHost(hd);
@@ -131,13 +133,13 @@ static void badCredentialsBeforeBinding(void) {
  NSMutableData *wrong=[n mutableCopy];((uint8_t *)wrong.mutableBytes)[0]^=1;
  [f send:bad nonceOverride:wrong];OWait(bad.signal);assert(bad.status==MGBWrongIdentity && !bad.endpoint);
  [f send:good nonceOverride:nil];assert(good.count==0);assert([h bindTrustedAuxiliaryConnection:f.delegate.accepted]);
- OWait(good.signal);assert(good.status==MGBOK && good.endpoint);[h cancel];OWait(hd.signal);[f close];puts("PASS order_wrong_credentials_cannot_occupy_wait_slot");
+ OWait(good.signal);assert(good.status==MGBOK && good.endpoint);[h cancel];OWait(hd.signal);[f close];MGBNativePass("PASS order_wrong_credentials_cannot_occupy_wait_slot");
 }
 static void releasePendingOwner(void) {
  MGBOrderReceipt *hd=[MGBOrderReceipt new],*reply=[MGBOrderReceipt new];MGBOrderFixture *f=nil;__weak MGBHost *weak=nil;
  @autoreleasepool {MGBHost *h=OHost(hd);weak=h;f=[[MGBOrderFixture alloc] initWithHost:h];[f send:reply nonceOverride:nil];assert(reply.count==0);h=nil;}
  OWait(reply.signal);OWait(hd.signal);assert(!weak && !reply.endpoint && reply.status==MGBCancelled && hd.status==MGBCancelled);
- [f warmup];[f close];puts("PASS order_release_pending_owner_drains_reply");
+ [f warmup];[f close];MGBNativePass("PASS order_release_pending_owner_drains_reply");
 }
 static void bindCancelRace(void) {
  for(unsigned i=0;i<8;i++)@autoreleasepool {
@@ -150,8 +152,16 @@ static void bindCancelRace(void) {
   assert(reply.status==MGBOK || reply.status==MGBCancelled);if(reply.status!=MGBOK)assert(!reply.endpoint);
   assert(![h bindTrustedAuxiliaryConnection:f.delegate.accepted]);[f warmup];[f close];
  }
- puts("PASS order_bind_cancel_race_single_reply");
+ MGBNativePass("PASS order_bind_cancel_race_single_reply");
 }
-int main(void){@autoreleasepool{
- fullOrder(NO);fullOrder(YES);cancelPending(NO);cancelPending(YES);duplicatePending();differentConnection();badCredentialsBeforeBinding();releasePendingOwner();bindCancelRace();
- }return 0;}
+int main(void){MGBNativeBegin();@autoreleasepool{
+ MGB_NATIVE_CASE("order_real_xpc_bind_before_request_after_resume",fullOrder(NO));
+ MGB_NATIVE_CASE("order_real_xpc_request_before_owner_bind",fullOrder(YES));
+ MGB_NATIVE_CASE("order_cancel_pending_no_late_bind",cancelPending(NO));
+ MGB_NATIVE_CASE("order_pending_original_deadline",cancelPending(YES));
+ MGB_NATIVE_CASE("order_duplicate_does_not_replace_pending",duplicatePending());
+ MGB_NATIVE_CASE("order_same_pid_different_connection_rejected",differentConnection());
+ MGB_NATIVE_CASE("order_wrong_credentials_cannot_occupy_wait_slot",badCredentialsBeforeBinding());
+ MGB_NATIVE_CASE("order_release_pending_owner_drains_reply",releasePendingOwner());
+ MGB_NATIVE_CASE("order_bind_cancel_race_single_reply",bindCancelRace());
+ }MGBNativeEnd();return 0;}

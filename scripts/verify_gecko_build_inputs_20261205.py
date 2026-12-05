@@ -1,8 +1,8 @@
-"""Verify exact build411 source tree before network/build work. Never grants approval."""
+"""Verify exact build412 source tree before network/build work. Never grants approval."""
 from pathlib import Path
 import json,os,re,stat,subprocess,sys
-MANIFEST='scripts/gecko-build-inputs-411.json'
-BASE='38024a9b11e057bacc654cd8f4420b96b1536d8f'
+MANIFEST='scripts/gecko-build-inputs-412.json'
+BASE='918f952f40a78197226738f15f852acba5fda2a0'
 SAFE={'PATH':os.defpath,'GIT_NO_LAZY_FETCH':'1','GIT_ALLOW_PROTOCOL':'','GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':os.devnull,'GIT_TERMINAL_PROMPT':'0'}
 class InputRefusal(ValueError):
  """Only constant, non-secret reasons raised by this checker."""
@@ -93,13 +93,13 @@ def verify(root,head):
  root=Path(root);need(re.fullmatch('[0-9a-f]{40}',head),'invalid selected commit')
  need(git(root,'rev-parse','HEAD').decode().strip()==head,'build source HEAD mismatch')
  header=git(root,'cat-file','-p',head).split(b'\n\n',1)[0]
- need([v for v in header.splitlines() if v.startswith(b'parent ')]==[b'parent '+BASE.encode()],'build411 must be a one-parent child of reviewed410')
+ need([v for v in header.splitlines() if v.startswith(b'parent ')]==[b'parent '+BASE.encode()],'build412 must be a one-parent child of reviewed411')
  path=root/MANIFEST;need(path.is_file() and not path.is_symlink(),'build input manifest missing')
  def unique(pairs):
   obj=dict(pairs);need(len(obj)==len(pairs),'duplicate manifest key');return obj
  value=json.loads(path.read_text(),object_pairs_hook=unique)
  need(type(value) is dict,'build input declaration must be an object')
- need(set(value)=={'schema','base','build','files','excluded_manifest_path'} and type(value['schema']) is int and value['schema']==1 and type(value['build']) is int and value['build']==411 and value['base']==BASE and value['excluded_manifest_path']==MANIFEST,'invalid build input declaration')
+ need(set(value)=={'schema','base','build','files','excluded_manifest_path'} and type(value['schema']) is int and value['schema']==1 and type(value['build']) is int and value['build']==412 and value['base']==BASE and value['excluded_manifest_path']==MANIFEST,'invalid build input declaration')
  actual=entries(git(root,'ls-tree','-r','-z',head))
  need(actual.get(MANIFEST,{}).get('mode')=='100644','input manifest must be tracked regular source')
  del actual[MANIFEST]
@@ -111,12 +111,12 @@ def verify(root,head):
  if untracked:report_paths('untracked-source',untracked,actual)
  need(not untracked,'unreviewed untracked source before full build')
  for p in root.glob('deps/GeckoBrowser/Engine/*'):raise ValueError('preexisting Gecko engine output is not an approved fresh build')
- print('EXACT_BUILD411_INPUTS_OK files='+str(len(actual))+'; not a build or runtime proof',flush=True)
+ print('EXACT_BUILD412_INPUTS_OK files='+str(len(actual))+'; not a build or runtime proof',flush=True)
  return len(actual)
 if __name__=='__main__':
  import sys
  try:verify(Path(__file__).resolve().parents[1],os.environ.get('CM_COMMIT',''))
  except InputRefusal as error:
-  print('EXACT_BUILD411_INPUTS_REFUSED: '+str(error),file=sys.stderr);raise SystemExit(1)
+  print('EXACT_BUILD412_INPUTS_REFUSED: '+str(error),file=sys.stderr);raise SystemExit(1)
  except (OSError,ValueError,subprocess.CalledProcessError):
-  print('EXACT_BUILD411_INPUTS_REFUSED: source/parent/manifest/checkout mismatch',file=sys.stderr);raise SystemExit(1)
+  print('EXACT_BUILD412_INPUTS_REFUSED: source/parent/manifest/checkout mismatch',file=sys.stderr);raise SystemExit(1)
