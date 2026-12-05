@@ -61,6 +61,9 @@ Podfile.lock
 .build/
 .swiftpm/
 Package.resolved
+# Fixed Xcode dependency cache; structure checked by verify_gecko_build_inputs.
+# Not an exemption for nested caches, product source or reviewed dependency bytes.
+/SPMCache/
 
 # macOS
 .DS_Store
