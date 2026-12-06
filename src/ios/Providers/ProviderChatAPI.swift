@@ -11,13 +11,14 @@ enum ProviderChatAPIMode: String, Codable, CaseIterable, Sendable {
 }
 
 enum ProviderChatAPIError: LocalizedError {
-    case unavailable, unverified, correctionFailed, scopeChanged
+    case unavailable, unverified, correctionFailed, requestScopeChanged, scopeChanged
     var errorDescription: String? {
         switch self {
         case .unavailable: return "此配置暂不支持自动识别，原来的接口方式没有改变。"
         case .unverified: return "没有收到有效的模型回复，未保存接口模式；不会继续尝试其它入口。"
         case .correctionFailed: return "按站点明确要求纠正接口后仍未成功，已停止，不会反复换接口或换 Key。"
-        case .scopeChanged: return "配置或 Key 已改变，本次识别结果未保存，请使用当前配置重新识别。"
+        case .requestScopeChanged: return "本次请求的配置或 Key 已变化，已停止；未自动重发。"
+        case .scopeChanged: return "配置或 Key 已变化，未保存本次接口模式记忆；原有设置未改。"
         }
     }
 }
@@ -226,18 +227,26 @@ enum ProviderChatAPI {
         }
         guard let scope=configuration(instance:instance,provider:provider) else{return provider}
         let initial=ProviderChatAPIHistory.shared.cached(scope) ?? hint ?? .chatCompletions
-        let context=ProviderChatAPIContext(instance:instance,scope:scope,
-                configuration:instanceConfiguration(instance),credentialFingerprint:fingerprint(key),
-                modelId:provider.model.id,initial:initial) {
-            guard let current=ProviderConfigStore.shared.instance(for:instance.id),
+        let credentialKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches: @MainActor () -> Bool = {
+            guard !Task.isCancelled,
+                  let current=ProviderConfigStore.shared.instance(for:instance.id),
                   instanceConfiguration(current)==instanceConfiguration(instance),current.isEnabled else{return false}
             if let entry,ProviderConfigStore.shared.entry(for:entry.id) != entry {return false}
-            let manager=ProviderMultiKeyManager.shared
-            if await manager.isActiveAsync(for:instance.id) {
-                let ring=await manager.keysAsync(for:instance.id)
-                return ring.contains{$0.key==key && $0.isEnabled && $0.status != .disabled}
-            }
-            return (await manager.primaryKeyAsync(for:instance.id) ?? "")==key
+            return true
+        }
+        let context=ProviderChatAPIContext(instance:instance,scope:scope,
+                configuration:instanceConfiguration(instance),credentialFingerprint:fingerprint(credentialKey),
+                modelId:provider.model.id,initial:initial) {
+            guard matches() else{return false}
+            let revision = ProviderConfigStore.shared.authRevision
+            let manager = ProviderMultiKeyManager.shared
+            guard let credentials = await manager.currentCredentialSnapshotAsync(for:instance.id) else{return false}
+            // Validate the same selected credential, then reject a membership
+            // edit that landed after the worker finished but before this resume.
+            return !credentialKey.isEmpty && credentials.keys.contains(credentialKey) && matches()
+                && ProviderConfigStore.shared.authRevision == revision
+                && manager.isCurrentCredentialSnapshot(credentials, for:instance.id)
         }
         provider.chatAPIContext=context
         provider.forceResponsesAPI = initial == .responses
@@ -250,17 +259,16 @@ enum ProviderChatAPI {
                    (instance.chatAPIFormatMode == nil && instance.providerType == .openAIResponses)
                 ? "Responses API" : "Chat Completions"
         }
-        let manager=ProviderMultiKeyManager.shared
-        let credentials:Set<String>
-        if await manager.isActiveAsync(for:instance.id) {
-            credentials=Set((await manager.keysAsync(for:instance.id))
-                .filter{$0.isEnabled && $0.status != .disabled}.map{fingerprint($0.key)})
-        } else {
-            credentials=Set([fingerprint(await manager.primaryKeyAsync(for:instance.id) ?? "")])
-        }
-        guard ProviderConfigStore.shared.instance(for:instance.id)==instance else{return "自动"}
+        guard !Task.isCancelled else{return "自动"}
+        let revision = ProviderConfigStore.shared.authRevision
+        let manager = ProviderMultiKeyManager.shared
+        guard let snapshot = await manager.currentCredentialSnapshotAsync(for:instance.id) else{return "自动"}
+        let credentials=Set(snapshot.keys.map{fingerprint($0)})
+        guard !Task.isCancelled, ProviderConfigStore.shared.authRevision == revision,
+              ProviderConfigStore.shared.instance(for:instance.id)==instance else{return "自动"}
         let formats=ProviderChatAPIHistory.shared.formats(instanceId:instance.id,
                          configuration:instanceConfiguration(instance),credentials:credentials)
+        guard manager.isCurrentCredentialSnapshot(snapshot, for:instance.id) else{return "自动"}
         if formats.count>1 {return "自动（按模型适配）"}
         if formats.first == .responses {return "自动（已识别：Responses）"}
         if formats.first == .chatCompletions {return "自动（已识别：普通聊天）"}

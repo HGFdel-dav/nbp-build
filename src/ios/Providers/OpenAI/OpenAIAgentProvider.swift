@@ -93,7 +93,7 @@ final class OpenAIAgentProvider: AgentProvider {
                 let initialScope = context.scope(responses: initialResponses)
                 do {
                     try Task.checkCancellation()
-                    guard await context.validate() else { throw ProviderChatAPIError.scopeChanged }
+                    guard await context.validate() else { throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged) }
                     if await run.enabled(), let trigger = ProviderTurnHistory.shared.row(initialScope)?.trigger,
                        ProviderTurnRun.count(history) >= trigger, run.takeProactive(initialScope), run.takeRecovery(),
                        let reduced = await run.performCompaction(context.entryId), ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) {
@@ -103,7 +103,7 @@ final class OpenAIAgentProvider: AgentProvider {
                         var exposed = false, content = false, completed = false, sawTool = false, abnormalStop = false
                         do {
                             try Task.checkCancellation()
-                            guard await context.validate() else { throw ProviderChatAPIError.scopeChanged }
+                            guard await context.validate() else { throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged) }
                             if retried, !(await run.enabled()) { lifecycle.cancel("scope_invalidated"); throw failure ?? ProviderTurnLimitRejection(limit: nil) }
                             let stream: AsyncThrowingStream<AgentStreamEvent, Error>
                             if let failure {
@@ -238,7 +238,7 @@ final class OpenAIAgentProvider: AgentProvider {
                 }
                 do {
                     try Task.checkCancellation()
-                    guard await context.validate() else{throw ProviderChatAPIError.scopeChanged}
+                    guard await context.validate() else{throw ProviderChatAPIError.requestScopeChanged}
                     let upstream:AsyncThrowingStream<AgentStreamEvent,Error>
                     do { upstream=try await open(format) }
                     catch let rejection as ProviderChatEndpointRejection {
@@ -252,7 +252,7 @@ final class OpenAIAgentProvider: AgentProvider {
                             throw ProviderChatAPIError.correctionFailed
                         }
                         try Task.checkCancellation()
-                        guard await context.validate() else{throw ProviderChatAPIError.scopeChanged}
+                        guard await context.validate() else{throw ProviderChatAPIError.requestScopeChanged}
                         format = rejection.target;corrected=true
                         do {upstream=try await open(format)}
                         catch is CancellationError {throw CancellationError()}

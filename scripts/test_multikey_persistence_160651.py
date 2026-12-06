@@ -13,7 +13,7 @@ class Persistence(unittest.TestCase):
         for name, domain in (("func setEnabled(", ".enabled"),
                              ("func setStrategy(", ".strategy")):
             i = MODEL.index(name)
-            j = MODEL.index("    }", i)
+            j = MODEL.index("\n    }", i)
             body = MODEL[i:j]
             self.assertIn(f"bump(instanceId, {domain})", body, name)
             self.assertIn("schedulePersistence(for: instanceId)", body, name)

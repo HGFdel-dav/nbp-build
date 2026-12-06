@@ -427,6 +427,9 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
     private let lock = NSLock()
     private let storageLock = NSLock()
     private var keySnapshots: [String: [ProviderAPIKey]] = [:]
+    // Synchronous request-identity epoch, separate from persisted dirty
+    // versions (which also track counters/cooldowns and may be cleared).
+    private var credentialRevisions: [String: UUID] = [:]
     private var mainSnapshots: [String: MainState] = [:]
     private var cursorSnapshots: [String: Int] = [:]
     private var enabledSnapshots: [String: Bool] = [:]
@@ -674,6 +677,70 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
             ProviderKeychainHelper.loadAPIKey(instanceId: instanceId)
         }.value
     }
+    // Identity of credentials that may own an in-flight request, not a new
+    // selection. Keep the main key even with a non-empty/fully parked ring:
+    // lease(for:) can legitimately select or fall back to it in those cases.
+    // Cooldown is selection policy; it must not invalidate another request
+    // already using the same credential. Explicit disable/removal still does.
+    private func currentCredentialKeys(for instanceId: String) -> Set<String> {
+        let main = ProviderKeychainHelper.loadAPIKey(instanceId: instanceId)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var result = Set<String>()
+        if !main.isEmpty { result.insert(main) }
+        guard storedEnabled(for: instanceId) else { return result }
+        let ring = keys(for: instanceId)
+        for entry in ring where entry.isEnabled && entry.status != .disabled {
+            let key = entry.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty { result.insert(key) }
+        }
+        return result
+    }
+
+    struct CredentialSnapshot: Sendable {
+        let instanceId: String
+        let keys: Set<String>
+        fileprivate let revision: UUID
+    }
+
+    // Pure credential membership only; caller may hold the memory lock.
+    // Names, order, duplicates, counters and temporary parking are not revocation.
+    private func credentialMembers(_ keys: [ProviderAPIKey]) -> Set<String> {
+        Set(keys.filter { $0.isEnabled && $0.status != .disabled }
+            .map { $0.key.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty })
+    }
+
+    private func credentialRevision(for instanceId: String) -> UUID {
+        lock.lock(); defer { lock.unlock() }
+        if let revision = credentialRevisions[instanceId] { return revision }
+        let revision = UUID(); credentialRevisions[instanceId] = revision
+        return revision
+    }
+
+    func isCurrentCredentialSnapshot(_ snapshot: CredentialSnapshot, for instanceId: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return snapshot.instanceId == instanceId && credentialRevisions[instanceId] == snapshot.revision
+    }
+
+    private func currentCredentialSnapshot(for instanceId: String) -> CredentialSnapshot? {
+        let revision = credentialRevision(for: instanceId)
+        let keys = currentCredentialKeys(for: instanceId)
+        let snapshot = CredentialSnapshot(instanceId: instanceId, keys: keys, revision: revision)
+        // A change during the storage read invalidates even A -> B -> A.
+        return isCurrentCredentialSnapshot(snapshot, for: instanceId) ? snapshot : nil
+    }
+
+    func currentCredentialSnapshotAsync(for instanceId: String) async -> CredentialSnapshot? {
+        guard !Task.isCancelled else { return nil }
+        let snapshot = await Task.detached(priority: .userInitiated) {
+            self.currentCredentialSnapshot(for: instanceId)
+        }.value
+        guard !Task.isCancelled else { return nil }
+        // The consumer must synchronously recheck after its await too: an edit
+        // can land between this return and resuming the MainActor caller.
+        return snapshot
+    }
+
     func effectiveKeyAsync(for instanceId: String) async -> String? {
         await Task.detached(priority: .userInitiated) { self.effectiveKey(for: instanceId) }.value
     }
@@ -755,6 +822,9 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
 
     func save(_ keys: [ProviderAPIKey], for instanceId: String) {
         lock.lock()
+        if keySnapshots[instanceId].map({ credentialMembers($0) != credentialMembers(keys) }) ?? true {
+            credentialRevisions[instanceId] = UUID()
+        }
         keySnapshots[instanceId] = keys
         bump(instanceId, .ring)
         lock.unlock()
@@ -764,6 +834,9 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
 
     func setEnabled(_ on: Bool, for instanceId: String) {
         lock.lock()
+        if enabledSnapshots[instanceId] != on {
+            credentialRevisions[instanceId] = UUID()
+        }
         enabledSnapshots[instanceId] = on
         bump(instanceId, .enabled)
         lock.unlock()
@@ -788,7 +861,11 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
         if !keysReady(for: instanceId) { _ = keys(for: instanceId) }
         lock.lock()
         guard var list = keySnapshots[instanceId] else { lock.unlock(); return }
+        let members = credentialMembers(list)
         change(&list) // pure field edits only; never I/O or a manager callback
+        if credentialMembers(list) != members {
+            credentialRevisions[instanceId] = UUID()
+        }
         keySnapshots[instanceId] = list
         bump(instanceId, .ring)
         lock.unlock()

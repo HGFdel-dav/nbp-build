@@ -139,6 +139,7 @@ GROUPS = {
         'V64R_REQUIRE_SWIFT=1 python3 scripts/test_provider_list_20261115.py',
         'V64R_REQUIRE_SWIFT=1 python3 scripts/test_provider_pages_perf_20261201.py',
         'python3 scripts/test_chat_api_source_contract_20261127.py',
+        'V64R_REQUIRE_SWIFT=1 python3 scripts/test_multikey_scope_20261207.py',
         'V64R_REQUIRE_SWIFT=1 python3 scripts/test_api_format_inline_20261201.py',
         'V64R_REQUIRE_SWIFT=1 python3 scripts/test_claude_code_mask_20261201.py',
         'V64R_REQUIRE_SWIFT=1 python3 scripts/test_model_catalog_160651.py',

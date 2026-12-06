@@ -370,16 +370,13 @@ enum ProviderTurnCompaction {
             if let entry, ProviderConfigStore.shared.entry(for: entry.id) != entry { return false }
             return true
         }
+        let credentialKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         provider.turnCompactionContext = ProviderTurnContext(seed: scopedSeed, entryId: entry?.id, confirm: matches) {
-            guard matches() else { return false }
+            guard !Task.isCancelled, matches() else { return false }
             let manager = ProviderMultiKeyManager.shared
-            let credentialMatches: Bool
-            if await manager.isActiveAsync(for: instance.id) {
-                credentialMatches = (await manager.keysAsync(for: instance.id)).contains { $0.key == key && $0.isEnabled && $0.status != .disabled }
-            } else {
-                credentialMatches = (await manager.primaryKeyAsync(for: instance.id) ?? "") == key
-            }
-            return credentialMatches && matches() && !Task.isCancelled
+            guard let credentials = await manager.currentCredentialSnapshotAsync(for: instance.id) else { return false }
+            return !credentialKey.isEmpty && credentials.keys.contains(credentialKey) && matches() && !Task.isCancelled
+                && manager.isCurrentCredentialSnapshot(credentials, for: instance.id)
         }
     }
 }
