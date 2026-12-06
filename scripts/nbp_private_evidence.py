@@ -199,9 +199,9 @@ def context(path):
 
 # Complete physical lines are buffered before emitting anything. Long lines,
 # malformed UTF-8/binary input and unterminated PEM blocks fail BEFORE any HTTP.
-# Sensitive records and all later continuation lines remain suppressed to EOF.
-# This deliberately sacrifices log detail rather than guessing whether a blank
-# separator terminates a wrapped credential and leaking an unmarked tail.
+# Any secret-looking record suppresses all later free-form text to EOF. A
+# tightly validated failure summary is extracted separately for the private
+# receipt; it never releases the original line or later log content.
 SENSITIVE = re.compile(r'(?i)(?:gh[pousr]_|github_pat_|eyJ|'
     r'authorization|proxy.authorization|cookie|password|passwd|'
     r'credential|secret|token|api[_ -]?key|private[_ -]?key|'
@@ -209,6 +209,36 @@ SENSITIVE = re.compile(r'(?i)(?:gh[pousr]_|github_pat_|eyJ|'
     r'(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,})')
 PEM_BEGIN = re.compile(r'-----BEGIN (?:[A-Z0-9 ]* )?PRIVATE KEY-----')
 PEM_END = re.compile(r'-----END (?:[A-Z0-9 ]* )?PRIVATE KEY-----')
+SUMMARY_STAGES = frozenset(('preflight', 'total', 'private-destination-preflight',
+    'verify-historical-sources', 'prepare-host-and-source', 'fixed-device-sdk',
+    'native-regression-sdk-headers', 'stock-app-sdk', 'effective-minis-release-sdk',
+    'restore-pinned-nio-upstream', 'early-ios15-ui-checks', 'portable-and-native-checks',
+    'go-toolchain', 'native-dependencies', 'native:build_lame', 'native:build_ffmpeg',
+    'native:build_ish', 'native:prepare_alpine_rootfs', 'native:build_rclone_ios',
+    'gecko-real-engine-and-project', 'app-compile', 'ipa-package-and-verify', 'private-delivery'))
+FAILURE_LINE = re.compile(r'^NBP_FAILURE no_retry=true stage=([a-z0-9:_-]{1,80}) '
+    r'kind=(command_failed|os_error|validation_refused|cancelled|process_exit|unexpected_error)'
+    r'(?: exit_code=(-?[0-9]{1,3}))?(?: errno=([0-9]{1,4}))?$')
+
+
+
+def parse_failure_summary(text):
+    match = FAILURE_LINE.fullmatch(text)
+    if not match or match[1] not in SUMMARY_STAGES:
+        return None
+    stage, kind, exit_code, error_number = match.groups()
+    if kind in ('command_failed', 'process_exit'):
+        if exit_code is None or error_number is not None or not -255 <= int(exit_code) <= 255 or int(exit_code) == 0:
+            return None
+    elif kind == 'os_error':
+        if exit_code is not None or error_number is None or not 1 <= int(error_number) <= 4095:
+            return None
+    elif exit_code is not None or error_number is not None:
+        return None
+    return dict(stage=stage, kind=kind,
+                exit_code=int(exit_code) if exit_code is not None else None,
+                errno=int(error_number) if error_number is not None else None)
+
 
 
 def redact(source, target, token):
@@ -218,15 +248,16 @@ def redact(source, target, token):
     pending = b''
     sensitive_record = False
     pem = False
+    failure = None
     # A split marker must never be mistaken for unrelated log lines. Keep a
-    # bounded rolling *normalized* marker tail (not token-length overlap), and
-    # reject before HTTP if a protected prefix crosses any physical boundary.
+    # bounded rolling normalized marker tail, and reject if a protected prefix
+    # crosses a physical line boundary rather than risk exposing half a secret.
     folded_tail = ''
     protected = re.compile(r'(?i)gh[pousr]_|github_pat_|eyJ|authorization|'
                            r'private[_-]?key|password|credential|secret|token|://')
 
     def line(raw):
-        nonlocal sensitive_record, pem, folded_tail
+        nonlocal sensitive_record, pem, folded_tail, failure
         need(len(raw) <= LINE_CAP)
         try:
             text = raw.decode('utf-8')
@@ -238,16 +269,20 @@ def redact(source, target, token):
         boundary = len(folded_tail)
         need(not any(m.start() < boundary < m.end() for m in protected.finditer(combined)))
         folded_tail = (folded_tail + folded)[-64:]
-        if PEM_BEGIN.search(text):
+        body = text.rstrip('\r\n')
+        if PEM_BEGIN.search(body):
             need(not pem)
             pem = True
-        end = bool(PEM_END.search(text))
+        end = bool(PEM_END.search(body))
         if end:
             need(pem)
-        marked = token in text or SENSITIVE.search(text) is not None or pem
+        marked = token in text or SENSITIVE.search(body) is not None or pem
         if marked:
             sensitive_record = True
-        out = b'[REDACTED]\n' if sensitive_record else raw
+        summary = parse_failure_summary(body)
+        if summary is not None:
+            failure = summary
+        out = raw if not sensitive_record else b'[REDACTED]\n'
         if end:
             pem = False
         need(target.tell() + len(out) <= CAP)
@@ -269,6 +304,7 @@ def redact(source, target, token):
     need(not pem and total == before[2] and snapshot(os.fstat(source.fileno())) == before)
     target.flush()
     os.fsync(target.fileno())
+    return failure
 
 
 class FileBody:
@@ -492,10 +528,11 @@ def deliver(env, api_factory=GitHub):
             redacted_created = True
             with os.fdopen(fd, 'w+b') as cleaned:
                 with regular(rt['log_path']) as raw:
-                    redact(raw, cleaned, token)
+                    failure_summary = redact(raw, cleaned, token)
                 log = FileBody(cleaned)
                 receipt = MemoryBody(encode(dict(record, build_status=rt['build_status'],
                     proof='private_sanitized_diagnostic_only', build_verified=False, device_tested=False,
+                    failure_summary=failure_summary,
                     log=dict(name='build.log', bytes=log.size, sha256=log.sha))))
                 files = {'build.log': log, 'receipt.json': receipt}
                 guard()

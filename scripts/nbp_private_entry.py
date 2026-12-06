@@ -12,12 +12,27 @@ def main():
  context.authorize(Path.cwd(),os.environ,context.cfg['source']['commit'])
  # Import after validating the trusted, immutable private checkout context.
  import cm406_driver
- cm406_driver.main(ci=context)
+ try:
+  cm406_driver.main(ci=context)
+ except KeyboardInterrupt as exc:
+  print(cm406_driver.failure_line(exc),file=sys.stderr,flush=True)
+  raise SystemExit(130) from None
+ except SystemExit as exc:
+  print(cm406_driver.failure_line(exc),file=sys.stderr,flush=True)
+  raise SystemExit(exc.code if type(exc.code) is int and 1<=exc.code<=255 else 1) from None
+ except BaseException as exc:
+  print(cm406_driver.failure_line(exc),file=sys.stderr,flush=True)
+  raise SystemExit(1) from None
  context.complete()
 
 if __name__=='__main__':
  try:main()
- except (KeyboardInterrupt,SystemExit):raise
+ except KeyboardInterrupt:
+  print('NBP_FAILURE no_retry=true stage=preflight kind=cancelled',file=sys.stderr,flush=True)
+  raise SystemExit(130) from None
+ except SystemExit as exc:
+  if exc.code==0:raise SystemExit(1) from None
+  raise
  except BaseException:
-  # The supervising launcher owns private diagnostics and its own generic output.
-  print('PRIVATE_BUILD_REFUSED',file=sys.stderr);raise SystemExit(1)
+  print('NBP_FAILURE no_retry=true stage=preflight kind=unexpected_error',file=sys.stderr,flush=True)
+  raise SystemExit(1) from None

@@ -20,9 +20,30 @@ class EntryTests(Fixture):
  def test_full_entry_requires_driver_then_exclusive_receipt(self):
   self.invoke();value=json.loads((self.root/'result.json').read_text());self.assertEqual(value['source_commit'],SHA);self.assertEqual(value['control_commit'],CONTROL_SHA)
  def test_driver_failure_cancellation_never_writes_success(self):
-  for ex in (ValueError('fixture'),KeyboardInterrupt(),SystemExit(9)):
-   with self.subTest(error=type(ex).__name__),self.assertRaises(type(ex)):self.invoke(ex)
+  for ex,code in ((ValueError('fixture'),1),(KeyboardInterrupt(),130),(SystemExit(9),9)):
+   with self.subTest(error=type(ex).__name__),self.assertRaises(SystemExit) as raised:self.invoke(ex)
+   self.assertEqual(raised.exception.code,code)
    self.assertFalse((self.root/'result.json').exists())
+ def test_entry_failure_logs_fixed_summary_not_exception_text(self):
+  import subprocess
+  err=io.StringIO();exc=subprocess.CalledProcessError(17,['/private/secret/token'])
+  patches=(mock.patch.object(d,'main',side_effect=exc),mock.patch.object(d,'FAILED_STAGE','app-compile'),
+   mock.patch.object(entry.platform,'system',return_value='Darwin'),mock.patch.object(entry.platform,'machine',return_value='arm64'),
+   mock.patch.dict(os.environ,self.env,clear=True),mock.patch.object(entry.Path,'cwd',return_value=self.source))
+  with contextlib.ExitStack() as stack:
+   for patch in patches:stack.enter_context(patch)
+   with contextlib.redirect_stderr(err),self.assertRaises(SystemExit) as raised:entry.main()
+  self.assertEqual(raised.exception.code,1)
+  self.assertEqual(err.getvalue(),'NBP_FAILURE no_retry=true stage=app-compile kind=command_failed exit_code=17\n')
+  self.assertNotIn('/private/secret',err.getvalue())
+ def test_entry_cancel_and_zero_exit_do_not_claim_success(self):
+  cases=((KeyboardInterrupt(),130,'kind=cancelled'),(SystemExit(0),1,'kind=unexpected_error'),(SystemExit(9),9,'kind=process_exit exit_code=9'))
+  for exc,code,tail in cases:
+   err=io.StringIO();patches=(mock.patch.object(d,'main',side_effect=exc),mock.patch.object(entry.platform,'system',return_value='Darwin'),mock.patch.object(entry.platform,'machine',return_value='arm64'),mock.patch.dict(os.environ,self.env,clear=True),mock.patch.object(entry.Path,'cwd',return_value=self.source))
+   with contextlib.ExitStack() as stack:
+    for patch in patches:stack.enter_context(patch)
+    with self.subTest(code=code),contextlib.redirect_stderr(err),self.assertRaises(SystemExit) as raised:entry.main()
+   self.assertEqual(raised.exception.code,code);self.assertIn(tail,err.getvalue())
  def test_wrong_context_blocks_driver(self):
   self.env['GITHUB_EVENT_NAME']='push'
   with mock.patch.object(entry.platform,'system',return_value='Darwin'),mock.patch.object(entry.platform,'machine',return_value='arm64'),mock.patch.dict(os.environ,self.env,clear=True),mock.patch.object(entry.Path,'cwd',return_value=self.source),mock.patch.object(d,'main') as run,self.assertRaises(ci.Refusal):entry.main()
@@ -124,5 +145,21 @@ class FirstProcessCredentialBoundary(unittest.TestCase):
   with tempfile.TemporaryDirectory() as td,mock.patch.dict(os.environ,{d.TOKEN:'not-real-private-canary',d.APPROVE:'not-real-grant','NBP_SOURCE_TOKEN':'not-real-source','PATH':os.defpath},clear=True),mock.patch.object(d.platform,'system',return_value='Darwin'),mock.patch.object(d.platform,'machine',return_value='arm64'),mock.patch.object(d.base,'git',side_effect=AssertionError('must not inherit environment')),mock.patch.object(ci.subprocess,'run',side_effect=inspect_child),self.assertRaises(ApprovedStop):
    d.main(ci=Adapter())
   self.assertEqual(observed,[True])
+
+class FailureSummaryTests(unittest.TestCase):
+ def test_nested_failure_records_innermost_stage_and_numeric_exit_only(self):
+  import subprocess
+  d.FAILED_STAGE=None;out=io.StringIO();exc=subprocess.CalledProcessError(17,['/private/secret/build-command'])
+  with contextlib.redirect_stdout(out),self.assertRaises(subprocess.CalledProcessError):
+   with d.clock('total'):
+    with d.clock('app-compile'):raise exc
+  line=d.failure_line(exc)
+  self.assertEqual(line,'NBP_FAILURE no_retry=true stage=app-compile kind=command_failed exit_code=17')
+  self.assertNotIn('/private/secret',line);self.assertNotIn('build-command',line)
+  self.assertNotIn('/private/secret',out.getvalue())
+ def test_exit_zero_is_not_a_failure_summary(self):
+  import subprocess
+  self.assertIn('kind=unexpected_error',d.failure_line(subprocess.CalledProcessError(0,['/private/command'])))
+  self.assertIn('kind=unexpected_error',d.failure_line(SystemExit(0)))
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -202,12 +202,37 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(receipt['build_verified'])
         self.assertFalse(receipt['device_tested'])
         self.assertEqual(receipt['build_status'], 'failed')
+        self.assertIsNone(receipt['failure_summary'])
         self.assertEqual(receipt['log']['sha256'], hashlib.sha256(self.server.payloads['build.log']).hexdigest())
         for payload in self.server.payloads.values():
             for value in (e.CONTROL.encode(), str(e.CONTROL_ID).encode(), str(self.root).encode(), TOKEN.encode()):
                 self.assertNotIn(value, payload)
         self.assertFalse((self.root / 'evidence-redacted.log').exists())
         self.assertEqual(len(self.server.posts), 3)
+
+    def test_failure_summary_survives_while_free_text_stays_hidden(self):
+        raw = (b'START gecko-real-engine-and-project\n'
+               b'Fetching https://example.invalid/private/source\n'
+               b'ordinary compile failure detail\n'
+               b'BUILD_TIMING gecko-real-engine-and-project: 12.3 failed\n'
+               b'NBP_FAILURE no_retry=true stage=gecko-real-engine-and-project kind=command_failed exit_code=17\n')
+        self.write(self.log, raw)
+        self.assertEqual(self.run_cli(), 0)
+        cleaned = self.server.payloads['build.log']
+        self.assertIn(b'START gecko-real-engine-and-project', cleaned)
+        self.assertNotIn(b'https://example.invalid', cleaned)
+        self.assertNotIn(b'ordinary compile failure detail', cleaned)
+        self.assertNotIn(b'BUILD_TIMING gecko-real-engine-and-project: 12.3 failed', cleaned)
+        self.assertNotIn(b'NBP_FAILURE no_retry=true stage=gecko-real-engine-and-project kind=command_failed exit_code=17', cleaned)
+        receipt = json.loads(self.server.payloads['receipt.json'])
+        self.assertEqual(receipt['failure_summary'], dict(stage='gecko-real-engine-and-project',
+            kind='command_failed', exit_code=17, errno=None))
+
+    def test_failure_summary_rejects_unknown_stage_and_extra_text(self):
+        self.assertIsNone(e.parse_failure_summary('NBP_FAILURE no_retry=true stage=private/path kind=command_failed exit_code=17'))
+        self.assertIsNone(e.parse_failure_summary('NBP_FAILURE no_retry=true stage=app-compile kind=command_failed exit_code=17 /private/secret'))
+        self.assertIsNone(e.parse_failure_summary('NBP_FAILURE no_retry=true stage=app-compile kind=command_failed exit_code=0'))
+        self.assertIsNone(e.parse_failure_summary('NBP_FAILURE no_retry=true stage=app-compile kind=os_error errno=99999'))
 
     def test_no_network_is_default_in_tests(self):
         with self.assertRaises(AssertionError):
@@ -616,11 +641,26 @@ class EvidenceTests(unittest.TestCase):
         self.refused(0)
         self.assertFalse(self.server.calls)
 
-    def test_blank_lines_cannot_release_secret_continuation(self):
-        self.write(self.log, b'safe prefix\nghp_ABC\n\nTAIL_CANARY\n')
+    def test_safe_stage_before_secret_and_summary_after_secret(self):
+        self.write(self.log, b'safe prefix\nSTART app-compile\nghp_ABC\nordinary error detail\nBUILD_TIMING app-compile: 12.3 failed\nNBP_FAILURE no_retry=true stage=app-compile kind=command_failed exit_code=17\n')
         self.assertEqual(self.run_cli(), 0)
-        self.assertNotIn(b'TAIL_CANARY', self.server.payloads['build.log'])
-        self.assertIn(b'safe prefix', self.server.payloads['build.log'])
+        cleaned = self.server.payloads['build.log']
+        self.assertIn(b'START app-compile', cleaned)
+        self.assertNotIn(b'ghp_ABC', cleaned)
+        self.assertNotIn(b'ordinary error detail', cleaned)
+        self.assertNotIn(b'BUILD_TIMING app-compile: 12.3 failed', cleaned)
+        self.assertNotIn(b'NBP_FAILURE no_retry=true stage=app-compile kind=command_failed exit_code=17', cleaned)
+        receipt = json.loads(self.server.payloads['receipt.json'])
+        self.assertEqual(receipt['failure_summary'], dict(stage='app-compile', kind='command_failed', exit_code=17, errno=None))
+
+    def test_header_continuation_and_later_free_text_remain_redacted(self):
+        self.write(self.log, b'safe prefix\nAuthorization: Bearer AUTH_CANARY\n folded AUTH_TAIL\n\nERROR: compiler failed\n')
+        self.assertEqual(self.run_cli(), 0)
+        cleaned = self.server.payloads['build.log']
+        self.assertNotIn(b'AUTH_CANARY', cleaned)
+        self.assertNotIn(b'AUTH_TAIL', cleaned)
+        self.assertNotIn(b'ERROR: compiler failed', cleaned)
+        self.assertIn(b'safe prefix', cleaned)
 
     def test_temp_cleanup_failure_has_no_success_receipt(self):
         original = e.os.unlink

@@ -10,6 +10,34 @@ MUSIC='Fail fast on native music monitor runtime'; BROWSER='Verify system browse
 def need(cond,msg):
     if not cond:raise ValueError(msg)
 
+FAILED_STAGE=None
+SUMMARY_STAGES={'preflight','total','private-destination-preflight','verify-historical-sources',
+    'prepare-host-and-source','fixed-device-sdk','native-regression-sdk-headers','stock-app-sdk',
+    'effective-minis-release-sdk','restore-pinned-nio-upstream','early-ios15-ui-checks',
+    'portable-and-native-checks','go-toolchain','native-dependencies','native:build_lame',
+    'native:build_ffmpeg','native:build_ish','native:prepare_alpine_rootfs','native:build_rclone_ios',
+    'gecko-real-engine-and-project','app-compile','ipa-package-and-verify','private-delivery'}
+
+def failure_line(ex):
+    stage=FAILED_STAGE if FAILED_STAGE in SUMMARY_STAGES else 'preflight'
+    detail=''
+    if isinstance(ex,subprocess.CalledProcessError):
+        code=ex.returncode
+        if type(code) is int and 1<=code<=255:
+            kind='command_failed';detail=' exit_code='+str(code)
+        else:kind='unexpected_error'
+    elif isinstance(ex,OSError):
+        number=ex.errno
+        if type(number) is int and 1<=number<=4095:
+            kind='os_error';detail=' errno='+str(number)
+        else:kind='unexpected_error'
+    elif isinstance(ex,ValueError):kind='validation_refused'
+    elif isinstance(ex,KeyboardInterrupt) or type(ex).__name__=='Cancelled':kind='cancelled'
+    elif isinstance(ex,SystemExit) and type(ex.code) is int and 1<=ex.code<=255:
+        kind='process_exit';detail=' exit_code='+str(ex.code)
+    else:kind='unexpected_error'
+    return 'NBP_FAILURE no_retry=true stage='+stage+' kind='+kind+detail
+
 # Reviewed gitlinks for this 406 checkout (the three nested entries are from
 # e6521d9c:deps). A '-' is NOT generally a pass: Git uses it for any uninitialized module.
 LINUX_MODULE='deps/ish/deps/linux'
@@ -58,8 +86,15 @@ def guard(e,head):
 
 @contextlib.contextmanager
 def clock(name):
+    global FAILED_STAGE
     start=time.monotonic();out='failed';print('START '+name,flush=True)
-    try:yield;out='ok'
+    try:
+        yield
+    except BaseException:
+        if FAILED_STAGE is None:FAILED_STAGE=name
+        out='failed'
+        raise
+    else:out='ok'
     finally:print(f'BUILD_TIMING {name}: {time.monotonic()-start:.1f}s {out}',flush=True)
 
 def run(*args,env,check=True):return subprocess.run([str(x) for x in args],env=env,check=check)
@@ -75,6 +110,8 @@ def package_body(template,source_ok):
     return template.replace(key,'success' if source_ok else 'failure')
 
 def main(ci=None):
+    global FAILED_STAGE
+    FAILED_STAGE=None
     need(platform.system()=='Darwin' and platform.machine()=='arm64','only hosted Apple silicon; no local build')
     if ci is None:
         need(Path.cwd().resolve()==Path(os.environ.get('CM_BUILD_DIR','/')).resolve(),'not in provider checkout')
@@ -199,5 +236,5 @@ if __name__=='__main__':
     try:
         with clock('total'):main()
     except (OSError,ValueError,subprocess.CalledProcessError) as ex:
-        # A process argument can contain user data; do not dump environments/commands.
-        print('Stopped; no automatic retry:',str(ex) if isinstance(ex,ValueError) else type(ex).__name__,file=sys.stderr);sys.exit(1)
+        # Emit only a fixed phase, exception class and numeric OS/process code.
+        print(failure_line(ex),file=sys.stderr,flush=True);sys.exit(1)
