@@ -59,7 +59,7 @@ def main():
   'build_executed':False,'device_validated':False}
  if a.plan_only or not a.build:
   print(json.dumps(plan,indent=2));return 0
- if platform.system()!='Darwin' or os.environ.get('CI')!='true' or os.environ.get('MINIS_GECKO_CI_BUILD_APPROVED')!='1':
+ if platform.system()!='Darwin' or platform.machine()!='arm64' or os.environ.get('CI')!='true' or os.environ.get('MINIS_GECKO_CI_BUILD_APPROVED')!='1':
   raise SystemExit('REFUSED: approved Apple CI only; no local iOS compilation or implicit download')
  assert a.sdk and a.sdk.is_dir() and a.work and a.work.is_absolute(),'explicit SDK/work required'
  info=plistlib.loads((a.sdk/'SDKSettings.plist').read_bytes())
@@ -100,10 +100,10 @@ def main():
  # target SDK/deployment stay explicit in .mozconfig, never the host environment.
  for key in ['SDKROOT','IPHONEOS_DEPLOYMENT_TARGET','CFLAGS','CXXFLAGS','LDFLAGS']:
   env.pop(key,None)
- run(['rustup','target','add','aarch64-apple-ios'],env=env)
+ from gecko_host_tools import configured_build, mach_run
  try:
-  run([sys.executable,'mach','build'],cwd=tree,env=env)
- except subprocess.CalledProcessError:
+  configured_build(work,tree,env,mach_run)
+ except BaseException:
   # Preserve the compiler/configure evidence even though this private source
   # workspace is under RUNNER_TEMP and the App product has not been built.
   evidence=ROOT/'ci-evidence/gecko-engine';evidence.mkdir(parents=True,exist_ok=True)

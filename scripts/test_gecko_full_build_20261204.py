@@ -26,7 +26,7 @@ class CompatibleBuildTests(unittest.TestCase):
     fn=kw['side_effect']
     def run(*argv,env,check=True):
      paths=tuple(map(str,argv));events.append(paths)
-     new=any(n in paths for n in ['scripts/prepare_gecko_engine.py','scripts/prepare_gecko_browser.py','scripts/verify_gecko_engine.py','scripts/test_gecko_compat_20261204.py','scripts/test_gecko_browser_20261202.py','scripts/test_cm406_private_delivery.py','scripts/test_cm406_pat_compat_20261205.py','scripts/test_gecko_cache_boundary_20261205.py','scripts/test_gecko_full_build_20261204.py']) or (paths and paths[0]=='gem')
+     new=any(n in paths for n in ['scripts/prepare_gecko_engine.py','scripts/prepare_gecko_browser.py','scripts/verify_gecko_engine.py','scripts/test_gecko_compat_20261204.py','scripts/test_gecko_browser_20261202.py','scripts/test_cm406_private_delivery.py','scripts/test_cm406_pat_compat_20261205.py','scripts/test_gecko_cache_boundary_20261205.py','scripts/test_gecko_full_build_20261204.py','scripts/test_gecko_host_tools.py']) or (paths and paths[0]=='gem')
      if new:
       self.assertNotIn(d.TOKEN,env);self.assertNotIn(d.APPROVE,env)
       if 'scripts/test_gecko_full_build_20261204.py' in paths:
@@ -54,20 +54,21 @@ class CompatibleBuildTests(unittest.TestCase):
   return events
  def test_approved_full_build_has_one_engine_and_original_package(self):
   e=self.simulate();flat=[x for row in e for x in row]
-  for n in ['scripts/test_gecko_compat_20261204.py','scripts/prepare_gecko_engine.py','scripts/prepare_gecko_browser.py','scripts/verify_gecko_engine.py','scripts/test_cm406_private_delivery.py','scripts/test_cm406_pat_compat_20261205.py','scripts/test_gecko_cache_boundary_20261205.py','scripts/test_gecko_full_build_20261204.py']:self.assertEqual(flat.count(n),1)
+  for n in ['scripts/test_gecko_compat_20261204.py','scripts/prepare_gecko_engine.py','scripts/prepare_gecko_browser.py','scripts/verify_gecko_engine.py','scripts/test_cm406_private_delivery.py','scripts/test_cm406_pat_compat_20261205.py','scripts/test_gecko_cache_boundary_20261205.py','scripts/test_gecko_full_build_20261204.py','scripts/test_gecko_host_tools.py']:self.assertEqual(flat.count(n),1)
   self.assertEqual(flat.count('upload'),1)
  def test_missing_exact_approval_stops_before_build(self):self.assertEqual(self.simulate(approved=False),[])
  def test_no_new_implicit_publish_grant(self):self.assertEqual(self.simulate(publish=True),[])
  def test_actual_new_stage_failure_never_uploads(self):
-  for phase in ['scripts/test_gecko_compat_20261204.py','scripts/prepare_gecko_engine.py','scripts/prepare_gecko_browser.py','scripts/verify_gecko_engine.py','scripts/test_cm406_private_delivery.py','scripts/test_cm406_pat_compat_20261205.py','scripts/test_gecko_cache_boundary_20261205.py','scripts/test_gecko_full_build_20261204.py']:
+  for phase in ['scripts/test_gecko_compat_20261204.py','scripts/prepare_gecko_engine.py','scripts/prepare_gecko_browser.py','scripts/verify_gecko_engine.py','scripts/test_cm406_private_delivery.py','scripts/test_cm406_pat_compat_20261205.py','scripts/test_gecko_cache_boundary_20261205.py','scripts/test_gecko_full_build_20261204.py','scripts/test_gecko_host_tools.py']:
    with self.subTest(phase=phase):
     e=self.simulate(fail=phase);self.assertFalse(any('upload' in row or 'publish' in row for row in e))
  def test_full_build_test_cancel_stops_without_engine_or_upload(self):
-  phase='scripts/test_gecko_full_build_20261204.py'
-  with self.assertRaises(KeyboardInterrupt):self.simulate(cancel=phase)
-  flat=[x for row in self.last_events for x in row]
-  self.assertEqual(flat.count(phase),1)
-  for later in ('scripts/prepare_gecko_engine.py',d.COMPILE,'upload','publish'):self.assertNotIn(later,flat)
+  for phase in ('scripts/test_gecko_full_build_20261204.py','scripts/test_gecko_host_tools.py'):
+   with self.subTest(phase=phase):
+    with self.assertRaises(KeyboardInterrupt):self.simulate(cancel=phase)
+    flat=[x for row in self.last_events for x in row]
+    self.assertEqual(flat.count(phase),1)
+    for later in ('scripts/prepare_gecko_engine.py',d.COMPILE,'upload','publish'):self.assertNotIn(later,flat)
  def test_full_build_test_failure_stops_before_engine(self):
   phase='scripts/test_gecko_full_build_20261204.py';events=self.simulate(fail=phase)
   flat=[x for row in events for x in row];self.assertEqual(flat.count(phase),1)

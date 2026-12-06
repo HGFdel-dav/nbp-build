@@ -12,7 +12,7 @@ class ExactInputs(unittest.TestCase):
   rows={}
   for name,(mode,data) in files.items():
    f=self.root/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(data);f.chmod(int(mode[-3:],8));rows[name]={'mode':mode,'kind':'blob','git_blob':self.git('hash-object','-w','--stdin',data=data).decode().strip()}
-  self.manifest={'schema':1,'base':v.BASE,'build':412,'files':rows,'excluded_manifest_path':v.MANIFEST}
+  self.manifest={'schema':1,'base':v.BASE,'build':413,'files':rows,'excluded_manifest_path':v.MANIFEST}
   f=self.root/v.MANIFEST;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(json.dumps(self.manifest));self.git('add','.');self.tree=self.git('write-tree').decode().strip();self.advance(parent or v.BASE)
  def advance(self,parent):
   raw=('tree '+self.tree+'\nparent '+parent+'\nauthor Fixture <offline@example.invalid> 1 +0000\ncommitter Fixture <offline@example.invalid> 1 +0000\n\nnot a product commit\n').encode()

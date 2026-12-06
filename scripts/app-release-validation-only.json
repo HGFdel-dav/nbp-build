@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 412,
+  "build": 413,
   "publication_allowed": false,
-  "reason": "412 Gecko compatible browser candidate. One separately approved full Gecko+App build and private draft delivery only. No beta-latest update, generic publication, installation or device validation is authorized by this declaration."
+  "reason": "413 Gecko compatible browser candidate. One separately approved full Gecko+App build and private draft delivery only. No beta-latest update, generic publication, installation or device validation is authorized by this declaration."
 }
