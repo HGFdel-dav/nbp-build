@@ -39,7 +39,7 @@ class FakeCommands:
 
 class Base(unittest.TestCase):
  def setUp(self):
-  self.tmp=tempfile.TemporaryDirectory(prefix='gecko-host-offline-');self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
+  self.tmp=tempfile.TemporaryDirectory(prefix='gecko-host-offline-');self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name).resolve(strict=True)
   self.home=self.root/'home';self.home.mkdir();self.work=self.root/'work';self.work.mkdir();self.tree=self.root/'firefox';self.tree.mkdir()
   self.config=self.work/'minis.mozconfig';self.config.write_text('test iOS config\n')
   self.env={'HOME':str(self.home),'PATH':'/usr/bin:/bin','CI':'true','MINIS_GECKO_CI_BUILD_APPROVED':'1','MOZCONFIG':str(self.config)}
@@ -311,5 +311,106 @@ else:raise SystemExit(89)
   self.assertEqual(sel['mode'],'reused_exact_complete');self.assertEqual(len(commands.events),12)
   self.assertTrue(all(x['exit']==0 for x in commands.events));self.assertEqual(sel['env']['RUSTC'],str(root/'bin/rustc'))
   for key in ('CARGO_HOME','RUSTUP_HOME'):self.assertTrue(Path(sel['env'][key]).is_relative_to(self.work/'host-tools'))
+
+class PathAliases(Base):
+ """Real disposable symlinks, not spelling substitution or mocked Path.resolve."""
+ def alias_root(self):
+  alias=self.root/'alias';alias.symlink_to(self.root,target_is_directory=True)
+  self.assertTrue(alias.is_symlink());self.assertTrue(alias.samefile(self.root))
+  return alias
+ def assert_private_state(self,selection,work):
+  # Assert the trusted canonical parent first. Resolving both sides of an
+  # untrusted symlink alone could otherwise bless an escaped private home.
+  trusted=Path(work).resolve(strict=True)/'host-tools'
+  state=selection['state'];self.assertEqual(state,trusted)
+  self.assertFalse(state.is_symlink());self.assertEqual(state.resolve(strict=True),trusted)
+  for key,leaf in (('CARGO_HOME','cargo'),('RUSTUP_HOME','rustup'),('MOZBUILD_STATE_PATH','mozbuild')):
+   with self.subTest(key=key):
+    p=Path(selection['env'][key]);self.assertTrue(p.is_absolute())
+    self.assertEqual(p,trusted/leaf);self.assertTrue(p.is_relative_to(trusted))
+    # mozbuild is deliberately absent until configured_build, unlike homes.
+    self.assertEqual(p.resolve(strict=leaf!='mozbuild'),trusted/leaf)
+ def test_original_four_cases_under_real_directory_alias(self):
+  physical=self.root/'physical-tmp';physical.mkdir();alias=self.root/'tmp-alias'
+  alias.symlink_to(physical,target_is_directory=True)
+  self.assertNotEqual(str(alias),str(physical));self.assertTrue(alias.samefile(physical))
+  original=tempfile.TemporaryDirectory
+  def create(*args,**kwargs):
+   self.assertNotIn('dir',kwargs)
+   return original(*args,dir=alias,**kwargs)
+  cases=[Preparation('test_complete_existing_nonpath_tool_reused_without_install'),
+         Preparation('test_installer_path_pins_and_private_environment'),
+         Additional('test_reuse_all_new_state_private'),
+         RealFakeTool('test_real_subprocess_probe_preserves_exact_arguments_and_private_state')]
+  output=io.StringIO()
+  with mock.patch.object(tempfile,'TemporaryDirectory',side_effect=create):
+   result=unittest.TextTestRunner(stream=output,verbosity=2).run(unittest.TestSuite(cases))
+  self.assertEqual(result.testsRun,4);self.assertEqual(result.skipped,[])
+  self.assertTrue(result.wasSuccessful(),output.getvalue())
+ def test_reuse_alias_input_keeps_canonical_tools_and_private_state(self):
+  up,cargo,rh,root=self.existing();alias=self.alias_root();c=FakeCommands(self.home)
+  env={**self.env,'HOME':str(alias/'home'),'MOZCONFIG':str(alias/'work/minis.mozconfig')}
+  sel=h.prepare_rust(alias/'work',env,c)
+  self.assertEqual(sel['mode'],'reused_exact_complete');self.assert_no_later(c)
+  self.assertEqual(sel['root'],root.resolve(strict=True))
+  for name in ('rustc','cargo','rustdoc'):
+   self.assertEqual(sel['paths'][name],root/'bin'/name)
+   self.assertTrue(sel['paths'][name].samefile(alias/'home/.rustup/toolchains'/h.TOOLCHAIN/'bin'/name))
+  self.assert_private_state(sel,self.work)
+ def test_install_alias_input_records_only_canonical_private_homes(self):
+  alias=self.alias_root();c=FakeCommands(self.home);real_digest=h.digest
+  def dl(path,dest,expected,limit):dest.write_bytes(b'fake installer or manifest')
+  with mock.patch.object(h,'candidates',return_value=[]),mock.patch.object(h,'download',side_effect=dl),mock.patch.object(h,'digest',side_effect=lambda p:h.INSTALLER_SHA if Path(p).name=='rustup-init' else real_digest(p)):
+   sel=h.prepare_rust(alias/'work',self.env,c)
+  self.assertEqual(sel['mode'],'prepared_task_private');self.assert_private_state(sel,self.work)
+  calls=[x for x in c.calls if x[0] in ('install_manager','install_toolchain')]
+  self.assertEqual(len(calls),2)
+  for stage,args,env in calls:
+   for key,leaf in (('CARGO_HOME','cargo'),('RUSTUP_HOME','rustup')):
+    self.assertEqual(Path(env[key]),self.work/'host-tools'/leaf)
+  self.assertFalse((self.home/'.cargo').exists());self.assertFalse((self.home/'.rustup').exists())
+ def test_probe_rejects_real_outside_and_same_prefix_tool_roots(self):
+  up,cargo,rh,root=self.existing()
+  for outside in (self.root/'outside/toolchain',rh/'toolchains-extra'/h.TOOLCHAIN):
+   with self.subTest(outside=outside.name):
+    tooltree(outside);self.assertFalse(outside.resolve(strict=True).is_relative_to(rh/'toolchains'))
+    bad={'resolve_'+n:str(outside/'bin'/n)+'\n' for n in ('rustc','cargo','rustdoc')}
+    c=FakeCommands(self.home,bad=bad)
+    self.assertIsNone(h.probe(str(up),cargo,rh,h.clean_env(self.env),c,self.work))
+    self.assertFalse(any(s in ('rustc_identity','install_manager','install_toolchain') for s,a,e in c.calls))
+ def test_probe_rejects_toolchain_symlink_outside_selected_home(self):
+  import shutil
+  up,cargo,rh,root=self.existing();outside=tooltree(self.root/'outside/toolchain')
+  shutil.rmtree(root);root.symlink_to(outside,target_is_directory=True)
+  self.assertTrue(root.samefile(outside));self.assertFalse(root.resolve().is_relative_to(rh/'toolchains'))
+  c=FakeCommands(self.home)
+  self.assertIsNone(h.probe(str(up),cargo,rh,h.clean_env(self.env),c,self.work))
+  self.assert_no_later(c)
+ def test_probe_rejects_cargo_symlink_to_another_toolchain(self):
+  up,cargo,rh,root=self.existing();other=tooltree(rh/'toolchains/B')
+  link=root/'bin/cargo';link.unlink();link.symlink_to(other/'bin/cargo')
+  self.assertTrue(link.samefile(other/'bin/cargo'))
+  c=FakeCommands(self.home)
+  self.assertIsNone(h.probe(str(up),cargo,rh,h.clean_env(self.env),c,self.work));self.assert_no_later(c)
+ def test_private_state_assertion_rejects_outside_and_symlinked_homes(self):
+  self.existing();sel=self.prep();self.assert_private_state(sel,self.work)
+  outside=self.root/'outside';outside.mkdir()
+  for path in (outside,self.work/'host-tools-extra/cargo'):
+   hostile={**sel,'env':{**sel['env'],'CARGO_HOME':str(path)}}
+   # Use a plain TestCase assertion context: helper subTests must not swallow
+   # the intentional AssertionError as a nested failure in this test result.
+   with mock.patch.object(self,'subTest',return_value=contextlib.nullcontext()):
+    with self.assertRaises(AssertionError):self.assert_private_state(hostile,self.work)
+  home=Path(sel['env']['CARGO_HOME']);home.rmdir();home.symlink_to(outside,target_is_directory=True)
+  self.assertTrue(home.samefile(outside))
+  with mock.patch.object(self,'subTest',return_value=contextlib.nullcontext()):
+   with self.assertRaises(AssertionError):self.assert_private_state(sel,self.work)
+ def test_preexisting_state_symlink_is_rejected_without_process_or_download(self):
+  outside=self.root/'outside';outside.mkdir();state=self.work/'host-tools';state.symlink_to(outside,target_is_directory=True)
+  c=FakeCommands(self.home)
+  with mock.patch.object(h.subprocess,'Popen',side_effect=AssertionError('must not launch')) as launch,mock.patch.object(h,'download',side_effect=AssertionError('must not download')) as download:
+   with self.assertRaisesRegex(h.Stop,'^host_preparation_already_attempted$'):self.prep(c)
+  launch.assert_not_called();download.assert_not_called()
+  self.assertEqual(c.calls,[]);self.assertEqual(list(outside.iterdir()),[])
 
 if __name__=='__main__':unittest.main(verbosity=2)

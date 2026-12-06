@@ -32,11 +32,11 @@ BASE = '/repos/' + REPO
 RELEASES = BASE + '/releases'
 SECRET = 'OPENMINIS_PRIVATE_ARTIFACT_TOKEN'
 APPROVAL = 'OPENMINIS_PRIVATE_DELIVERY_APPROVAL'
-IPA = 'Minis-1.16-build413-iOS15.5.ipa'
+IPA = 'Minis-1.16-build415-iOS15.5.ipa'
 SUMS = 'SHA256SUMS'
 RECEIPT = 'ipa-verification.json'
 NAMES = (IPA, SUMS, RECEIPT)
-APP_ENV = dict(APP_MODE='build', APP_BUILD='413', APP_IPA=IPA, APP_PUBLISH_ALLOWED='0')
+APP_ENV = dict(APP_MODE='build', APP_BUILD='415', APP_IPA=IPA, APP_PUBLISH_ALLOWED='0')
 CHUNK = 256 * 1024
 JSON_LIMIT = 8 * 1024 * 1024
 
@@ -114,23 +114,30 @@ def small(path, limit):
 
 
 def context(root, env, uploading):
-    need(env.get('CM_TRIGGER_SOURCE') == 'api' and env.get('CM_REPO_SLUG', '').lower() == REPO.lower(),
-         'not the manual workflow for this repository')
-    need(env.get('CM_BRANCH') == BRANCH and not env.get('CM_TAG'), 'wrong CM branch or tag')
-    # CM_PULL_REQUEST can be "false" or unset for non-PR builds.
-    need(env.get('CM_PULL_REQUEST', 'false').lower() == 'false' and not env.get('CM_PULL_REQUEST_NUMBER'),
-         'pull requests are not delivery builds')
-    sha = env.get('CM_COMMIT')
-    need(matches('[a-f0-9]{40}', sha) and sha == head(root), 'CM_COMMIT differs from HEAD')
+    if env.get('NBP_CONTEXT_FILE'):
+        from nbp_ci_context import load
+        selected=load(root,env)
+        sha=selected['source']['commit']
+        need(sha==head(root),'private source HEAD changed')
+        need(env.get(APPROVAL)==selected['delivery_approval'],'private delivery approval differs')
+    else:
+        need(env.get('CM_TRIGGER_SOURCE') == 'api' and env.get('CM_REPO_SLUG', '').lower() == REPO.lower(),
+             'not the manual workflow for this repository')
+        need(env.get('CM_BRANCH') == BRANCH and not env.get('CM_TAG'), 'wrong CM branch or tag')
+        # CM_PULL_REQUEST can be "false" or unset for non-PR builds.
+        need(env.get('CM_PULL_REQUEST', 'false').lower() == 'false' and not env.get('CM_PULL_REQUEST_NUMBER'),
+             'pull requests are not delivery builds')
+        sha = env.get('CM_COMMIT')
+        need(matches('[a-f0-9]{40}', sha) and sha == head(root), 'CM_COMMIT differs from HEAD')
     need(env.get('CI_TEST_MODE', 'smart') in ('smart', 'full'), 'invalid CI_TEST_MODE')
     mode = decode(small(root / 'scripts/app-release-validation-only.json', 65536))
     cfg = decode(small(root / 'scripts/app-release.json', 65536))
     need(isinstance(mode, dict) and set(mode) == {'schema', 'mode', 'build', 'publication_allowed', 'reason'}
          and isinstance(mode['reason'], str) and mode['reason'] and type(mode['schema']) is int and mode['schema'] == 1
          and mode['mode'] == 'build-verify-only' and mode['publication_allowed'] is False
-         and type(mode['build']) is int and mode['build'] == 413, 'not validation-only 413')
+         and type(mode['build']) is int and mode['build'] == 415, 'not validation-only 415')
     need(isinstance(cfg, dict) and set(cfg) == {'version', 'build', 'notes'} and type(cfg['build']) is int
-         and cfg['build'] == 413 and cfg['version'] == '1.16' and isinstance(cfg['notes'], str)
+         and cfg['build'] == 415 and cfg['version'] == '1.16' and isinstance(cfg['notes'], str)
          and 0 < len(cfg['notes'].encode()) <= 32768, 'wrong configured build/version')
     for key, expected in APP_ENV.items():
         need((not uploading and key not in env) or env.get(key) == expected, 'wrong/missing ' + key)
@@ -194,7 +201,7 @@ def verify_package(f, e, commit, ipa):
     info = e['info']
     need(info['CFBundleIdentifier'] == 'com.openminis.app' and info['CFBundleExecutable'] == 'Minis'
          and info['CFBundleShortVersionString'] == '1.16' and str(info['CFBundleVersion']) == '160652'
-         and str(info['MinisBuildNumber']) == '413' and info['MinimumOSVersion'] == '15.5',
+         and str(info['MinisBuildNumber']) == '415' and info['MinimumOSVersion'] == '15.5',
          'receipt bundle/version mismatch')
     need(isinstance(e['images'], list), 'invalid Mach-O evidence')
     images = {im['path']: im for im in e['images']}
