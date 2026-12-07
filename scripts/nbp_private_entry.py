@@ -5,11 +5,15 @@ No retry, public artifact, updater publication, or default approval.
 from pathlib import Path
 import os,platform,sys
 import nbp_ci_context as ci
+from nbp_early_diagnostic import phase
 
 def main():
- ci.need(platform.system()=='Darwin' and platform.machine()=='arm64','host_not_approved')
- context=ci.from_environment(Path.cwd(),os.environ)
- context.authorize(Path.cwd(),os.environ,context.cfg['source']['commit'])
+ with phase('entry.host'):
+  ci.need(platform.system()=='Darwin' and platform.machine()=='arm64','host_not_approved')
+ with phase('entry.context'):
+  context=ci.from_environment(Path.cwd(),os.environ)
+ with phase('entry.authorize'):
+  context.authorize(Path.cwd(),os.environ,context.cfg['source']['commit'])
  # Import after validating the trusted, immutable private checkout context.
  import cm406_driver
  try:

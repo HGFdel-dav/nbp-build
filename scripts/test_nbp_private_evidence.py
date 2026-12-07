@@ -85,7 +85,8 @@ class Server:
                 p = self.created_payload
                 self.release = dict(id=900, url='https://api.github.com' + e.RELEASES + '/900',
                     draft=p['draft'], prerelease=p['prerelease'], published_at=None,
-                    tag_name=p['tag_name'], name=p['name'], target_commitish=p['target_commitish'], assets=[])
+                    tag_name=p['tag_name'], name=p['name'], target_commitish=p['target_commitish'],
+                    body=p['body'], upload_url='https://uploads.github.com'+e.RELEASES+'/900/assets{?name,label}', assets=[])
                 result = Response(201, copy.deepcopy(self.release))
             else:
                 name = path.split('?name=')[1]

@@ -5,6 +5,8 @@ COMMANDS.update({
     'c154':'python3 scripts/test_nbp_diagnostic_runner.py',
     'c155':'python3 scripts/test_nbp_diagnostic_evidence.py',
     'c156':'python3 scripts/test_nbp_diagnostic_process.py',
+    'c157':'python3 scripts/test_nbp_early_diagnostic.py',
+    'c158':'python3 scripts/test_nbp_evidence_note.py',
 })
 COMMAND_IDS = frozenset(COMMANDS)
 COMMAND_TO_ID = {value:key for key,value in COMMANDS.items()}

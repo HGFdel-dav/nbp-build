@@ -241,7 +241,7 @@ def parse_failure_summary(text):
 
 
 
-def redact(source, target, token):
+def redact(source, target, token, early_trace=None):
     before = snapshot(os.fstat(source.fileno()))
     need(before[2] <= CAP)
     total = 0
@@ -270,6 +270,8 @@ def redact(source, target, token):
         need(not any(m.start() < boundary < m.end() for m in protected.finditer(combined)))
         folded_tail = (folded_tail + folded)[-64:]
         body = text.rstrip('\r\n')
+        if early_trace is not None:
+            early_trace.feed(body)
         if PEM_BEGIN.search(body):
             need(not pem)
             pem = True
@@ -527,8 +529,11 @@ def deliver(env, api_factory=GitHub):
                          0o600, dir_fd=rootfd)
             redacted_created = True
             with os.fdopen(fd, 'w+b') as cleaned:
+                from nbp_early_diagnostic import EarlyTrace
+                early_trace = EarlyTrace()
                 with regular(rt['log_path']) as raw:
-                    failure_summary = redact(raw, cleaned, token)
+                    failure_summary = redact(raw, cleaned, token, early_trace)
+                early_summary = early_trace.summary()
                 from nbp_diagnostic_journal import load_summary
                 diagnostics = load_summary(c)
                 diagnostics['coverage_scope'] = 'recorded_events_only'
@@ -540,21 +545,24 @@ def deliver(env, api_factory=GitHub):
                 log = FileBody(cleaned)
                 receipt = MemoryBody(encode(dict(record, build_status=rt['build_status'],
                     proof='private_sanitized_diagnostic_only', build_verified=False, device_tested=False,
-                    failure_summary=failure_summary, diagnostics=diagnostics,
+                    failure_summary=failure_summary, diagnostics=diagnostics, early_diagnostics=early_summary,
                     log=dict(name='build.log', bytes=log.size, sha256=log.sha))))
                 files = {'build.log': log, 'receipt.json': receipt}
                 guard()
                 unique(api, tag)
                 guard()
+                from nbp_evidence_note import render
+                initial_body = render(rt['build_status'], failure_summary, early_summary)
                 payload = encode(dict(tag_name=tag, name=tag, target_commitish=sha, draft=True,
                     prerelease=True, make_latest='false', generate_release_notes=False,
-                    body='Private sanitized diagnostics only. Not build or device verification.'))
+                    body=initial_body))
                 new_record(rootfd, 'evidence-intent-01.json', dict(record, phase='create_draft', tag=tag))
                 obj = api.request('POST', RELEASES, payload, len(payload), 'application/json')
                 need(type(obj) is dict and positive(obj.get('id')))
                 rid = obj['id']
                 sent = {}
                 draft(obj, rid, tag, sha, sent, files)
+                need(obj.get('body') == initial_body)
                 release = RELEASES + '/' + str(rid)
                 for index, name in enumerate(NAMES, 2):
                     guard()

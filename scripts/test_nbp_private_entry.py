@@ -11,7 +11,14 @@ import nbp_private_entry as entry
 import test_cm406_manual as old
 from test_nbp_ci_context import Fixture,SHA,CONTROL_SHA
 
-class EntryTests(Fixture):
+class CapturedPhaseFixture:
+ def _callTestMethod(self, method):
+  # Fixture phases are test data, not the outer build's startup observations.
+  # Keep production parsing strict; nested explicit captures still assert content.
+  with contextlib.redirect_stderr(io.StringIO()):
+   return super()._callTestMethod(method)
+
+class EntryTests(CapturedPhaseFixture,Fixture):
  def invoke(self,fail=None):
   from types import SimpleNamespace
   cfg=copy.deepcopy(self.cfg);ctx=ci.Context(cfg)
@@ -34,7 +41,13 @@ class EntryTests(Fixture):
    for patch in patches:stack.enter_context(patch)
    with contextlib.redirect_stderr(err),self.assertRaises(SystemExit) as raised:entry.main()
   self.assertEqual(raised.exception.code,1)
-  self.assertEqual(err.getvalue(),'NBP_FAILURE no_retry=true stage=app-compile kind=command_failed exit_code=17\n')
+  lines=err.getvalue().splitlines();markers=[line for line in lines if line.startswith('NBP_EARLY ')]
+  from nbp_early_diagnostic import EarlyTrace
+  trace=EarlyTrace()
+  for line in markers:trace.feed(line)
+  self.assertEqual(trace.summary()['coverage'],'partial');self.assertEqual(trace.summary()['completed'],3)
+  self.assertEqual(len(markers),6)
+  self.assertEqual([line for line in lines if not line.startswith('NBP_EARLY ')],['NBP_FAILURE no_retry=true stage=app-compile kind=command_failed exit_code=17'])
   self.assertNotIn('/private/secret',err.getvalue())
  def test_entry_cancel_and_zero_exit_do_not_claim_success(self):
   cases=((KeyboardInterrupt(),130,'kind=cancelled'),(SystemExit(0),1,'kind=unexpected_error'),(SystemExit(9),9,'kind=process_exit exit_code=9'))
@@ -65,7 +78,7 @@ class EntryTests(Fixture):
   with self.assertRaises(delivery.Stop):delivery.private_head(api,SHA)
   self.assertEqual(api.request.call_count,1)
 
-class ActualDriverAdapter(unittest.TestCase):
+class ActualDriverAdapter(CapturedPhaseFixture,unittest.TestCase):
  def simulate(self,fail=None,cancel=False,bad_auth=False):
   events=[];self.events=events;original_main=d.main;original_patch_object=mock.patch.object
   test=self
@@ -82,7 +95,7 @@ class ActualDriverAdapter(unittest.TestCase):
     if k.startswith('CM_'):os.environ.pop(k)
    os.environ.update(GITHUB_ACTIONS='true',GITHUB_REPOSITORY=ci.CONTROL,GITHUB_SHA=CONTROL_SHA,GITHUB_WORKFLOW_SHA=CONTROL_SHA,NBP_CONTEXT_FILE=str(Path(os.environ['HOME'])/'fixture-context'),MINIS_GECKO_COMPAT_APPROVAL='build:'+old.SHA)
    return original_main(ci=adapter)
-  new_tests=('scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py','scripts/test_nbp_diagnostic_journal.py','scripts/test_nbp_diagnostic_runner.py','scripts/test_nbp_diagnostic_evidence.py','scripts/test_nbp_diagnostic_process.py')
+  new_tests=('scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py','scripts/test_nbp_diagnostic_journal.py','scripts/test_nbp_diagnostic_runner.py','scripts/test_nbp_diagnostic_evidence.py','scripts/test_nbp_diagnostic_process.py','scripts/test_nbp_early_diagnostic.py','scripts/test_nbp_evidence_note.py')
   new_stages=(*new_tests,'scripts/prepare_gecko_engine.py','scripts/prepare_gecko_browser.py','scripts/verify_gecko_engine.py')
   def patched(target,attribute,*args,**kw):
    if target is d and attribute=='run' and 'side_effect' in kw:
@@ -123,7 +136,7 @@ class ActualDriverAdapter(unittest.TestCase):
   self.assertEqual(self.simulate(fail='diagnostic-init'),[('authorize',),('diagnostic-init',)])
  def test_new_context_refusal_has_no_steps(self):self.assertEqual(self.simulate(bad_auth=True),[('authorize',)])
  def test_new_mandatory_test_failure_and_cancel_stop_engine_delivery(self):
-  for n in ('scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py','scripts/test_nbp_diagnostic_journal.py','scripts/test_nbp_diagnostic_runner.py','scripts/test_nbp_diagnostic_evidence.py','scripts/test_nbp_diagnostic_process.py'):
+  for n in ('scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py','scripts/test_nbp_diagnostic_journal.py','scripts/test_nbp_diagnostic_runner.py','scripts/test_nbp_diagnostic_evidence.py','scripts/test_nbp_diagnostic_process.py','scripts/test_nbp_early_diagnostic.py','scripts/test_nbp_evidence_note.py'):
    for cancel in (False,True):
     with self.subTest(test=n,cancel=cancel):
      flat=[x for row in self.simulate(fail=n,cancel=cancel) for x in row]
@@ -133,7 +146,7 @@ class ActualDriverAdapter(unittest.TestCase):
    flat=[x for row in self.simulate(fail='scripts/prepare_gecko_engine.py',cancel=cancel) for x in row]
    self.assertNotIn('upload',flat);self.assertNotIn('scripts/prepare_gecko_browser.py',flat)
 
-class FirstProcessCredentialBoundary(unittest.TestCase):
+class FirstProcessCredentialBoundary(CapturedPhaseFixture,unittest.TestCase):
  def test_first_HEAD_child_receives_no_write_or_other_credentials(self):
   import subprocess,sys,tempfile
   original_run=subprocess.run;observed=[]
@@ -155,7 +168,7 @@ class FirstProcessCredentialBoundary(unittest.TestCase):
    d.main(ci=Adapter())
   self.assertEqual(observed,[True])
 
-class FailureSummaryTests(unittest.TestCase):
+class FailureSummaryTests(CapturedPhaseFixture,unittest.TestCase):
  def test_nested_failure_records_innermost_stage_and_numeric_exit_only(self):
   import subprocess
   d.FAILED_STAGE=None;out=io.StringIO();exc=subprocess.CalledProcessError(17,['/private/secret/build-command'])
