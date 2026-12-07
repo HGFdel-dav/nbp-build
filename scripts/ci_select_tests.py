@@ -248,7 +248,11 @@ def main():
     if args.linux_preflight:
         for script in LINUX_PREFLIGHT:
             print(f'=== LINUX PREFLIGHT: {script} ===', flush=True)
-            subprocess.run([sys.executable, script], cwd=str(ROOT), check=True)
+            if os.environ.get('NBP_CONTEXT_FILE'):
+                from nbp_diagnostic_runner import run_process
+                run_process([sys.executable, script], env=os.environ, cwd=str(ROOT), check=True)
+            else:
+                subprocess.run([sys.executable, script], cwd=str(ROOT), check=True)
         print(f'LINUX PREFLIGHT PASS ({len(LINUX_PREFLIGHT)} scripts)', flush=True)
         return 0
 
@@ -272,7 +276,11 @@ def main():
         failed = []
         for cmd in plan['commands']:
             print(f'>>> {cmd}', flush=True)
-            result = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', cmd], cwd=str(ROOT))
+            if os.environ.get('NBP_CONTEXT_FILE'):
+                from nbp_diagnostic_runner import run_selected
+                result = run_selected(cmd, env=os.environ, cwd=str(ROOT))
+            else:
+                result = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', cmd], cwd=str(ROOT))
             if result.returncode != 0:
                 failed.append({'command': cmd, 'exit': result.returncode})
         if failed:

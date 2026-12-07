@@ -357,12 +357,16 @@ class NativeBehavior(unittest.TestCase):
         source = folder / (name + '-' + language + '.swift')
         binary = source.with_suffix('')
         source.write_text(text)
+        from nbp_diagnostic_runner import native_phase
+        variant = 'good-' + language if name == 'good' else name
         built = subprocess.run([compiler, '-swift-version', language, '-parse-as-library', str(source), '-o', str(binary)],
                                capture_output=True, text=True, timeout=120)
+        native_phase('compile', variant, built.returncode, 'passed' if built.returncode == 0 else 'failed')
         self.assertEqual(built.returncode, 0, 'A compile failure is NOT behavioral rejection:\n' + built.stderr)
         print(f'NATIVE_BUILD swift={language} case={name} exit=0', flush=True)
         if built.stderr: print(built.stderr, flush=True)
         result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120)
+        native_phase('execute', variant, result.returncode)
         if reason is None:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('multikey-scope-production-ok assertions=', result.stdout)
@@ -372,6 +376,7 @@ class NativeBehavior(unittest.TestCase):
             self.assertEqual(failure_labels(result.stdout + '\n' + result.stderr), [reason],
                              'Wrong failure label: ' + result.stdout + result.stderr)
             print(f'NATIVE_REJECT swift={language} case={name} exit={result.returncode} reason={reason}', flush=True)
+        native_phase('assert', variant, result.returncode, 'passed' if reason is None else 'expected-rejection')
 
 
 if __name__ == '__main__':

@@ -529,10 +529,18 @@ def deliver(env, api_factory=GitHub):
             with os.fdopen(fd, 'w+b') as cleaned:
                 with regular(rt['log_path']) as raw:
                     failure_summary = redact(raw, cleaned, token)
+                from nbp_diagnostic_journal import load_summary
+                diagnostics = load_summary(c)
+                diagnostics['coverage_scope'] = 'recorded_events_only'
+                diagnostics['testcase_coverage'] = 'unavailable'
+                diagnostics['native_phase_coverage'] = 'partial'
+                from nbp_diagnostic_registry import COMMAND_TO_ID
+                diagnostics['native_phase_commands'] = [COMMAND_TO_ID[
+                    'V64R_REQUIRE_SWIFT=1 python3 scripts/test_multikey_scope_20261207.py']]
                 log = FileBody(cleaned)
                 receipt = MemoryBody(encode(dict(record, build_status=rt['build_status'],
                     proof='private_sanitized_diagnostic_only', build_verified=False, device_tested=False,
-                    failure_summary=failure_summary,
+                    failure_summary=failure_summary, diagnostics=diagnostics,
                     log=dict(name='build.log', bytes=log.size, sha256=log.sha))))
                 files = {'build.log': log, 'receipt.json': receipt}
                 guard()

@@ -70,6 +70,7 @@ class ActualDriverAdapter(unittest.TestCase):
   events=[];self.events=events;original_main=d.main;original_patch_object=mock.patch.object
   test=self
   class Adapter:
+   cfg={'fixture':'authorized-context-placeholder'}
    def work(self):return Path(os.environ['HOME'])
    def authorize(self,root,env,head):
     events.append(('authorize',));test.assertFalse(any(k.startswith('CM_') for k in env));test.assertEqual(head,old.SHA)
@@ -81,7 +82,7 @@ class ActualDriverAdapter(unittest.TestCase):
     if k.startswith('CM_'):os.environ.pop(k)
    os.environ.update(GITHUB_ACTIONS='true',GITHUB_REPOSITORY=ci.CONTROL,GITHUB_SHA=CONTROL_SHA,GITHUB_WORKFLOW_SHA=CONTROL_SHA,NBP_CONTEXT_FILE=str(Path(os.environ['HOME'])/'fixture-context'),MINIS_GECKO_COMPAT_APPROVAL='build:'+old.SHA)
    return original_main(ci=adapter)
-  new_tests=('scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py')
+  new_tests=('scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py','scripts/test_nbp_diagnostic_journal.py','scripts/test_nbp_diagnostic_runner.py','scripts/test_nbp_diagnostic_evidence.py','scripts/test_nbp_diagnostic_process.py')
   new_stages=(*new_tests,'scripts/prepare_gecko_engine.py','scripts/prepare_gecko_browser.py','scripts/verify_gecko_engine.py')
   def patched(target,attribute,*args,**kw):
    if target is d and attribute=='run' and 'side_effect' in kw:
@@ -102,7 +103,10 @@ class ActualDriverAdapter(unittest.TestCase):
     fn=kw['side_effect']
     kw['side_effect']=lambda args,**opts:'/stock/iPhoneOS26.0.sdk\n' if args==['/usr/bin/xcrun','--sdk','iphoneos','--show-sdk-path'] else fn(args,**opts)
    return original_patch_object(target,attribute,*args,**kw)
-  with original_patch_object(d,'main',side_effect=enter),original_patch_object(ci,'git',return_value=old.SHA),mock.patch('unittest.mock.patch.object',side_effect=patched):
+  def initialize(cfg):
+   test.assertIs(cfg,adapter.cfg);events.append(('diagnostic-init',))
+   if fail=='diagnostic-init':raise ValueError('fixture diagnostic initialization refusal')
+  with original_patch_object(d,'main',side_effect=enter),original_patch_object(ci,'git',return_value=old.SHA),mock.patch('nbp_diagnostic_journal.initialize',side_effect=initialize),mock.patch('unittest.mock.patch.object',side_effect=patched):
    case=old.Contracts('test_hot_skips_brew_and_all_five_native_builds')
    if fail or bad_auth:
     with self.assertRaises(KeyboardInterrupt if cancel else ValueError):case.simulate(gecko=True)
@@ -112,9 +116,14 @@ class ActualDriverAdapter(unittest.TestCase):
   e=self.simulate();flat=[x for row in e for x in row]
   for n in ('scripts/test_gecko_host_tools.py','scripts/test_gecko_full_build_20261204.py','scripts/test_gecko_compat_20261204.py','scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py','scripts/prepare_gecko_engine.py','scripts/verify_gecko_engine.py','upload'):self.assertEqual(flat.count(n),1,n)
   self.assertNotIn('publish',flat);self.assertLess(flat.index('github-host'),flat.index('check'))
+ def test_diagnostic_initialization_precedes_all_work_and_refusal_stops(self):
+  e=self.simulate();self.assertEqual(e.count(('diagnostic-init',)),1)
+  self.assertLess(e.index(('authorize',)),e.index(('diagnostic-init',)))
+  self.assertLess(e.index(('diagnostic-init',)),e.index(('github-host',)))
+  self.assertEqual(self.simulate(fail='diagnostic-init'),[('authorize',),('diagnostic-init',)])
  def test_new_context_refusal_has_no_steps(self):self.assertEqual(self.simulate(bad_auth=True),[('authorize',)])
  def test_new_mandatory_test_failure_and_cancel_stop_engine_delivery(self):
-  for n in ('scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py'):
+  for n in ('scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py','scripts/test_nbp_diagnostic_journal.py','scripts/test_nbp_diagnostic_runner.py','scripts/test_nbp_diagnostic_evidence.py','scripts/test_nbp_diagnostic_process.py'):
    for cancel in (False,True):
     with self.subTest(test=n,cancel=cancel):
      flat=[x for row in self.simulate(fail=n,cancel=cancel) for x in row]
