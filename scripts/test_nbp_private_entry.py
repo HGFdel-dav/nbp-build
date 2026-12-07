@@ -141,6 +141,26 @@ class ActualDriverAdapter(CapturedPhaseFixture,unittest.TestCase):
     with self.subTest(test=n,cancel=cancel):
      flat=[x for row in self.simulate(fail=n,cancel=cancel) for x in row]
      self.assertEqual(flat.count(n),1);self.assertNotIn('scripts/prepare_gecko_engine.py',flat);self.assertNotIn('upload',flat)
+ def test_independent_pin_preflight_failure_cancel_and_order(self):
+  name='scripts/test_cm406_submodules.py'
+  events=self.simulate();flat=[x for row in events for x in row]
+  self.assertEqual(flat.count(name),1);self.assertEqual(flat.count('--require-checkout'),1)
+  self.assertLess(flat.index(name),flat.index('--recursive'))
+  for cancel in (False,True):
+   events=self.simulate(fail=name,cancel=cancel);flat=[x for row in events for x in row]
+   self.assertEqual(flat.count(name),1)
+   self.assertNotIn('--recursive',flat);self.assertNotIn('upload',flat)
+   self.assertNotIn('scripts/prepare_gecko_engine.py',flat)
+ def test_independent_dependency_preflight_precedes_submodule_download_and_cancel_stops(self):
+  events=self.simulate();flat=[x for row in events for x in row]
+  self.assertEqual(flat.count('scripts/test_cm406_submodules.py'),1)
+  self.assertIn('--require-checkout',flat)
+  self.assertLess(flat.index('scripts/test_cm406_submodules.py'),flat.index('--recursive'))
+  for cancel in (False,True):
+   observed=[x for row in self.simulate(fail='scripts/test_cm406_submodules.py',cancel=cancel) for x in row]
+   self.assertNotIn('--recursive',observed)
+   self.assertNotIn('scripts/prepare_gecko_engine.py',observed)
+   self.assertNotIn('upload',observed)
  def test_engine_failure_and_cancel_never_deliver(self):
   for cancel in (False,True):
    flat=[x for row in self.simulate(fail='scripts/prepare_gecko_engine.py',cancel=cancel) for x in row]

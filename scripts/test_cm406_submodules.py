@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Read-only 406 build checks; one test clones local toy repos, never GitHub/Codemagic."""
-import contextlib, io, os, subprocess, tempfile, unittest
+import contextlib, hashlib, io, os, re, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 import cm406_driver as d
@@ -31,6 +31,40 @@ def offline(root):
             'GIT_CONFIG_GLOBAL':str(cfg),'GIT_ALLOW_PROTOCOL':'file','GIT_TERMINAL_PROMPT':'0',
             'GIT_AUTHOR_NAME':'fixture','GIT_AUTHOR_EMAIL':'fixture@example.invalid',
             'GIT_COMMITTER_NAME':'fixture','GIT_COMMITTER_EMAIL':'fixture@example.invalid'}
+
+def checkout_pin_records(raw):
+    # HEAD tree, not worktree contents or a status generated from MODULE_PINS.
+    if type(raw) is not bytes or not 0 < len(raw) <= 2048:
+        raise ValueError('checkout_pin_record_shape')
+    records={}
+    try:
+        for line in raw.split(b'\0'):
+            if not line:continue
+            meta,name=line.split(b'\t',1);mode,kind,oid=meta.decode('ascii').split()
+            path=name.decode('ascii')
+            if (path not in ('deps/ish','deps/proot') or path in records
+                    or mode!='160000' or kind!='commit' or not re.fullmatch('[0-9a-f]{40}',oid)):
+                raise ValueError('checkout_pin_record_shape')
+            records[path]=oid
+    except (ValueError,UnicodeError):raise ValueError('checkout_pin_record_shape') from None
+    if set(records)!={'deps/ish','deps/proot'}:raise ValueError('checkout_pin_record_shape')
+    if records!={name:PINS[name] for name in records}:
+        raise ValueError('checkout_gitlink_differs_from_independent_fixture')
+    if d.MODULE_PINS!=PINS:
+        raise ValueError('driver_lock_differs_from_independent_fixture')
+    policy_oid=hashlib.sha1(b'blob '+str(len(POLICY)).encode()+b'\0'+POLICY).hexdigest()
+    if d.ISH_MODULES_BLOB!=policy_oid:raise ValueError('driver_policy_differs_from_independent_fixture')
+    return records
+
+def verify_checkout_pins(root):
+    env={'PATH':os.defpath,'GIT_CONFIG_NOSYSTEM':'1',
+         'GIT_CONFIG_GLOBAL':'/nonexistent-nbp-pin-audit-config','GIT_NO_LAZY_FETCH':'1',
+         'GIT_TERMINAL_PROMPT':'0','GIT_ALLOW_PROTOCOL':''}
+    result=subprocess.run(['git','--no-pager','-c','core.hooksPath=/nonexistent-nbp-pin-hooks',
+                          'ls-tree','-z','HEAD','--','deps/ish','deps/proot'],
+                         cwd=root,env=env,capture_output=True,timeout=20)
+    if result.returncode!=0:raise ValueError('checkout_git_identity_unavailable')
+    return checkout_pin_records(result.stdout)
 
 def rows(flags=None):
     markers={L:'-',**(flags or {})}
@@ -72,6 +106,59 @@ class PinnedCheckout(unittest.TestCase):
         for extra in (['-bad'], [], [rows()[-1]], ['-'+PINS[L]+' deps/ish/deps/linux-extra']):
             with self.subTest(extra=extra),self.assertRaises(ValueError):self.verify(rows()+extra if extra else [])
 
+    def test_independent_pins_and_policy_are_not_the_driver_table(self):
+        self.assertIsNot(PINS,d.MODULE_PINS)
+        self.assertEqual(PINS,d.MODULE_PINS)
+        self.assertEqual(hashlib.sha1(b'blob '+str(len(POLICY)).encode()+b'\0'+POLICY).hexdigest(),d.ISH_MODULES_BLOB)
+
+    def test_numeric_build_edits_in_hash_are_rejected(self):
+        # Same correct input remains independent while the EXPECTATION is corrupted.
+        for digits in ('417','418','419'):
+            broken=dict(PINS);broken['deps/proot']=PINS['deps/proot'].replace('416',digits)
+            self.assertNotEqual(broken,PINS)
+            with self.subTest(build=digits),patch.object(d,'MODULE_PINS',broken):
+                with self.assertRaisesRegex(ValueError,'wrong locked submodule revision: deps/proot'):
+                    self.verify(rows({L:' '}))
+
+    def test_real_HEAD_gitlinks_and_independent_expectation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);env=offline(root)
+            def git(*args,data=None):
+                result=subprocess.run(['git','-C',str(root),*args],env=env,input=data,capture_output=True,timeout=20)
+                self.assertEqual(result.returncode,0,result.stderr[-300:]);return result.stdout
+            git('init','-q','--template=')
+            for name in ('deps/ish','deps/proot'):
+                git('update-index','--add','--cacheinfo','160000',PINS[name],name)
+            git('-c','commit.gpgsign=false','commit','-qm','offline actual gitlink fixture')
+            self.assertEqual(verify_checkout_pins(root),{n:PINS[n] for n in ('deps/ish','deps/proot')})
+            broken=dict(PINS);broken['deps/proot']=PINS['deps/proot'].replace('416','418')
+            with patch.object(d,'MODULE_PINS',broken),self.assertRaisesRegex(ValueError,'driver_lock_differs'):
+                verify_checkout_pins(root)
+            git('update-index','--cacheinfo','160000',broken['deps/proot'],'deps/proot')
+            git('-c','commit.gpgsign=false','commit','-qm','deliberately wrong dependency pointer')
+            # Even when wrong tree and wrong production agree, independent pins refuse.
+            with patch.object(d,'MODULE_PINS',broken),self.assertRaisesRegex(ValueError,'checkout_gitlink_differs'):
+                verify_checkout_pins(root)
+
+    def test_gitlink_shape_duplicates_missing_and_kind_refused(self):
+        raw=b''.join(('160000 commit '+PINS[n]+'\t'+n).encode()+b'\0' for n in ('deps/ish','deps/proot'))
+        self.assertEqual(len(checkout_pin_records(raw)),2)
+        for bad in (raw+raw,raw.split(b'\0')[0]+b'\0',raw.replace(b'160000',b'100644',1),
+                    raw.replace(b' commit ',b' blob ',1),raw+b'bad\0',b'',raw.decode('ascii')):
+            with self.subTest(shape=type(bad).__name__),self.assertRaises(ValueError):checkout_pin_records(bad)
+        with patch.object(d,'ISH_MODULES_BLOB','0'*40),self.assertRaisesRegex(ValueError,'policy_differs'):
+            checkout_pin_records(raw)
+
+    def test_tree_query_has_no_inherited_credentials_and_failure_stops(self):
+        with patch.dict(os.environ,{'GITHUB_TOKEN':'offline-canary','TOKEN':'offline-canary'},clear=True), \
+                patch.object(subprocess,'run',return_value=subprocess.CompletedProcess([],1)) as run:
+            with self.assertRaisesRegex(ValueError,'git_identity_unavailable'):verify_checkout_pins('.')
+            self.assertEqual(run.call_count,1)
+            self.assertFalse(any('TOKEN' in k for k in run.call_args.kwargs['env']))
+            self.assertEqual(run.call_args.kwargs['env']['GIT_ALLOW_PROTOCOL'],'')
+        with patch.object(subprocess,'run',side_effect=KeyboardInterrupt),self.assertRaises(KeyboardInterrupt):
+            verify_checkout_pins('.')
+
     def test_real_git_shallow_recursive_checkout(self):
         # Entirely local file remotes: exercise the exact two git commands that the
         # hosted machine used. Only fixture object IDs change, never the checker logic.
@@ -104,4 +191,14 @@ class PinnedCheckout(unittest.TestCase):
                 git(checkout,'submodule','deinit','-f','--','deps/proot')
                 with self.assertRaisesRegex(ValueError,r'deps/proot'):d.verify_submodules(env)
 
-if __name__=='__main__':unittest.main(verbosity=2)
+if __name__=='__main__':
+    if '--require-checkout' in sys.argv:
+        if sys.argv.count('--require-checkout')!=1:raise SystemExit(2)
+        sys.argv.remove('--require-checkout')
+        try:verify_checkout_pins(Path(__file__).resolve().parents[1])
+        except KeyboardInterrupt:raise SystemExit(130) from None
+        except Exception:
+            print('INDEPENDENT_CHECKOUT_PINS_REFUSED',file=sys.stderr)
+            raise SystemExit(1) from None
+        print('INDEPENDENT_CHECKOUT_PINS_OK; not native or build proof',flush=True)
+    unittest.main(verbosity=2)

@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import mock
 import yaml
 import cm406_driver as d
+from test_cm406_submodules import PINS as INDEPENDENT_PINS
 import cm406_test_base as baseline
 from cm406_tools import sdk_tree
 ROOT=Path(__file__).resolve().parents[1];SHA='7'*40
@@ -52,8 +53,8 @@ class Contracts(unittest.TestCase):
                 if args[0]=='/usr/bin/sw_vers':return {'-productVersion':'15.7','-buildVersion':'24G222'}[args[1]]
                 if args[0]=='/usr/bin/xcodebuild':return 'Xcode 26.0.1\nBuild version 17A400'
                 if args==['git','submodule','status','--recursive']:
-                    # Simulate a fully checked-out tree; exact skipped cases use real Git separately.
-                    return '\n'.join(' '+oid+' '+path for path,oid in d.MODULE_PINS.items())
+                    # Independent reviewed Git metadata, never the table under test.
+                    return '\n'.join(' '+oid+' '+path for path,oid in INDEPENDENT_PINS.items())
                 if args[0]=='brew':return '/tmp/fakebrew'
                 self.fail('unexpected host probe: '+args[0])
             st.enter_context(mock.patch('cm406_tools.brew_identity',return_value='tool-hash'));st.enter_context(mock.patch.object(d.subprocess,'check_output',side_effect=host_output))
@@ -64,7 +65,7 @@ class Contracts(unittest.TestCase):
                 if 'scripts/cm406_nio155.py' in a:
                     self.assertIn(a[-1],('restore-upstream','verify-upstream'));self.assertEqual(env['MINIS_IOS_SDK'],'/stock/iPhoneOS26.0.sdk')
                 self.assertNotIn('scripts/cm406_xcode_sdk.py',a)
-                if 'scripts/app_release_validation.py' in a:Path(env['GITHUB_ENV']).write_text('APP_MODE=build\nAPP_BUILD=418\nAPP_IPA=Minis-1.16-build418-iOS15.5.ipa\nAPP_PUBLISH_ALLOWED=0\n')
+                if 'scripts/app_release_validation.py' in a:Path(env['GITHUB_ENV']).write_text('APP_MODE=build\nAPP_BUILD=419\nAPP_IPA=Minis-1.16-build419-iOS15.5.ipa\nAPP_PUBLISH_ALLOWED=0\n')
                 if fail and fail in a:raise ValueError('simulated step failure')
                 return mock.Mock(returncode=cache_result if a[-1]=='restore' else 0)
             def shell(body,env):
@@ -81,6 +82,15 @@ class Contracts(unittest.TestCase):
                 with self.assertRaises(ValueError):d.main()
             else:d.main()
         return [s[-1] for s in events]
+    def test_new_pin_preflight_failure_stops_before_download_or_build(self):
+        events=self.simulate(fail='scripts/test_cm406_submodules.py')
+        self.assertIn('--require-checkout',events)
+        self.assertNotIn('--recursive',events)
+        self.assertNotIn(d.COMPILE,events);self.assertNotIn('upload',events)
+        with mock.patch.object(d,'MODULE_PINS',{**INDEPENDENT_PINS,'deps/proot':'0'*40}):
+            with self.assertRaisesRegex(ValueError,'wrong locked submodule revision: deps/proot'):
+                self.simulate()
+
     def test_exact_input_failure_stops_before_any_network_or_build(self):
         self.assertEqual(self.simulate(fail='exact-inputs'),[])
     def test_hot_skips_brew_and_all_five_native_builds(self):

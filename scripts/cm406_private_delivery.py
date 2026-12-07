@@ -32,11 +32,11 @@ BASE = '/repos/' + REPO
 RELEASES = BASE + '/releases'
 SECRET = 'OPENMINIS_PRIVATE_ARTIFACT_TOKEN'
 APPROVAL = 'OPENMINIS_PRIVATE_DELIVERY_APPROVAL'
-IPA = 'Minis-1.16-build418-iOS15.5.ipa'
+IPA = 'Minis-1.16-build419-iOS15.5.ipa'
 SUMS = 'SHA256SUMS'
 RECEIPT = 'ipa-verification.json'
 NAMES = (IPA, SUMS, RECEIPT)
-APP_ENV = dict(APP_MODE='build', APP_BUILD='418', APP_IPA=IPA, APP_PUBLISH_ALLOWED='0')
+APP_ENV = dict(APP_MODE='build', APP_BUILD='419', APP_IPA=IPA, APP_PUBLISH_ALLOWED='0')
 CHUNK = 256 * 1024
 JSON_LIMIT = 8 * 1024 * 1024
 
@@ -135,9 +135,9 @@ def context(root, env, uploading):
     need(isinstance(mode, dict) and set(mode) == {'schema', 'mode', 'build', 'publication_allowed', 'reason'}
          and isinstance(mode['reason'], str) and mode['reason'] and type(mode['schema']) is int and mode['schema'] == 1
          and mode['mode'] == 'build-verify-only' and mode['publication_allowed'] is False
-         and type(mode['build']) is int and mode['build'] == 418, 'not validation-only 418')
+         and type(mode['build']) is int and mode['build'] == 419, 'not validation-only 419')
     need(isinstance(cfg, dict) and set(cfg) == {'version', 'build', 'notes'} and type(cfg['build']) is int
-         and cfg['build'] == 418 and cfg['version'] == '1.16' and isinstance(cfg['notes'], str)
+         and cfg['build'] == 419 and cfg['version'] == '1.16' and isinstance(cfg['notes'], str)
          and 0 < len(cfg['notes'].encode()) <= 32768, 'wrong configured build/version')
     for key, expected in APP_ENV.items():
         need((not uploading and key not in env) or env.get(key) == expected, 'wrong/missing ' + key)
@@ -201,7 +201,7 @@ def verify_package(f, e, commit, ipa):
     info = e['info']
     need(info['CFBundleIdentifier'] == 'com.openminis.app' and info['CFBundleExecutable'] == 'Minis'
          and info['CFBundleShortVersionString'] == '1.16' and str(info['CFBundleVersion']) == '160652'
-         and str(info['MinisBuildNumber']) == '418' and info['MinimumOSVersion'] == '15.5',
+         and str(info['MinisBuildNumber']) == '419' and info['MinimumOSVersion'] == '15.5',
          'receipt bundle/version mismatch')
     need(isinstance(e['images'], list), 'invalid Mach-O evidence')
     images = {im['path']: im for im in e['images']}
