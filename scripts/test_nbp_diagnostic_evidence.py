@@ -13,13 +13,8 @@ class DiagnosticEvidenceTests(unittest.TestCase):
     run_cli=old.EvidenceTests.run_cli
     def setUp(self):
         old.EvidenceTests.setUp(self)
-        # Real private context is canonical; mirror that without weakening file checks.
-        self.root=self.root.resolve();self.context=self.context.resolve();self.log=self.log.resolve()
-        rt=self.cfg['runtime']
-        for key in ('private_root','source_root','log_path','isolated_home'):
-            rt[key]=str(Path(rt[key]).resolve())
-        rt['control_files']={k:str(Path(v).resolve()) for k,v in rt['control_files'].items()}
-        self.env['NBP_CONTEXT_FILE']=str(self.context);self.save()
+        # The shared EvidenceTests fixture has already canonicalized these paths.
+        self.save()
         self.cid=COMMAND_TO_ID['python3 scripts/test_gecko_host_tools.py']
     def begin(self):
         j.initialize(self.cfg)

@@ -136,7 +136,9 @@ class EvidenceTests(unittest.TestCase):
             self.addCleanup(p.stop)
         self.temp = tempfile.TemporaryDirectory(prefix='nbp-evidence-offline-')
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        # Resolve the temporary base before deriving any fixture paths. On macOS,
+        # tempfile may put its directory below /tmp, which can be a symlink.
+        self.root = Path(self.temp.name).resolve()
         self.root.chmod(0o700)
         (self.root / 'source').mkdir(mode=0o700)
         (self.root / 'home').mkdir(mode=0o700)

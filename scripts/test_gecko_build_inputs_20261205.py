@@ -12,7 +12,7 @@ class ExactInputs(unittest.TestCase):
   rows={}
   for name,(mode,data) in files.items():
    f=self.root/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(data);f.chmod(int(mode[-3:],8));rows[name]={'mode':mode,'kind':'blob','git_blob':self.git('hash-object','-w','--stdin',data=data).decode().strip()}
-  self.manifest={'schema':1,'base':v.BASE,'build':419,'files':rows,'excluded_manifest_path':v.MANIFEST}
+  self.manifest={'schema':1,'base':v.BASE,'build':420,'files':rows,'excluded_manifest_path':v.MANIFEST}
   f=self.root/v.MANIFEST;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(json.dumps(self.manifest));self.git('add','.');self.tree=self.git('write-tree').decode().strip();self.advance(parent or v.BASE)
  def advance(self,parent):
   raw=('tree '+self.tree+'\nparent '+parent+'\nauthor Fixture <offline@example.invalid> 1 +0000\ncommitter Fixture <offline@example.invalid> 1 +0000\n\nnot a product commit\n').encode()
@@ -48,9 +48,9 @@ class ExactInputs(unittest.TestCase):
   with self.assertRaises(ValueError):self.verify()
  def commit_manifest(self):
   (self.root/v.MANIFEST).write_text(json.dumps(self.manifest));self.git('add','.');self.tree=self.git('write-tree').decode().strip();self.advance(v.BASE)
- def test_419_identity_is_pinned_to_actual_pushed_logfix_parent(self):
-  self.assertEqual(v.BASE,'cbfbe1f416774d137c4a85220969be9afb8026a2')
-  self.assertEqual(v.MANIFEST,'scripts/gecko-build-inputs-419.json')
+ def test_420_identity_is_pinned_to_actual_pushed_logfix_parent(self):
+  self.assertEqual(v.BASE,'af9f95cf1fbb2942162da5378d69639ba365c405')
+  self.assertEqual(v.MANIFEST,'scripts/gecko-build-inputs-420.json')
  def test_previous_413_and_415_parents_are_refused(self):
   for parent in ('709fb9ade21e786df07b6e5bfe7ca25041f96f77','08a3c8399985cff2c0c58ce8d45286bc8819c0f7'):
    with self.subTest(parent=parent):
@@ -74,6 +74,11 @@ class ExactInputs(unittest.TestCase):
   with self.assertRaisesRegex(v.InputRefusal,'one-parent'):self.verify()
   self.manifest['build']=418;self.commit_manifest()
   with self.assertRaisesRegex(v.InputRefusal,'invalid build input declaration'):self.verify()
+ def test_previous_419_manifest_and_parent_refused(self):
+  self.advance('cbfbe1f416774d137c4a85220969be9afb8026a2')
+  with self.assertRaisesRegex(v.InputRefusal,'one-parent'):self.verify()
+  self.manifest['build']=419;self.commit_manifest()
+  with self.assertRaisesRegex(v.InputRefusal,'invalid build input declaration'):self.verify()
  def test_previous_build_415_manifest_refused(self):
   self.manifest['build']=415;self.commit_manifest()
   with self.assertRaisesRegex(v.InputRefusal,'invalid build input declaration'):self.verify()
@@ -84,7 +89,7 @@ class ExactInputs(unittest.TestCase):
   self.manifest['excluded_manifest_path']='scripts/gecko-build-inputs-415.json';self.commit_manifest()
   with self.assertRaisesRegex(v.InputRefusal,'invalid build input declaration'):self.verify()
  def test_build_type_not_coerced(self):
-  for value in ('419',True,419.0,None):
+  for value in ('420',True,420.0,None):
    with self.subTest(value=value):
     self.manifest['build']=value;self.commit_manifest()
     with self.assertRaisesRegex(v.InputRefusal,'invalid build input declaration'):self.verify()

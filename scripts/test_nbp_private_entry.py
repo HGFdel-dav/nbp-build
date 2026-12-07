@@ -95,7 +95,7 @@ class ActualDriverAdapter(CapturedPhaseFixture,unittest.TestCase):
     if k.startswith('CM_'):os.environ.pop(k)
    os.environ.update(GITHUB_ACTIONS='true',GITHUB_REPOSITORY=ci.CONTROL,GITHUB_SHA=CONTROL_SHA,GITHUB_WORKFLOW_SHA=CONTROL_SHA,NBP_CONTEXT_FILE=str(Path(os.environ['HOME'])/'fixture-context'),MINIS_GECKO_COMPAT_APPROVAL='build:'+old.SHA)
    return original_main(ci=adapter)
-  new_tests=('scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py','scripts/test_nbp_diagnostic_journal.py','scripts/test_nbp_diagnostic_runner.py','scripts/test_nbp_diagnostic_evidence.py','scripts/test_nbp_diagnostic_process.py','scripts/test_nbp_early_diagnostic.py','scripts/test_nbp_evidence_note.py')
+  new_tests=('scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py','scripts/test_nbp_diagnostic_journal.py','scripts/test_nbp_diagnostic_runner.py','scripts/test_nbp_diagnostic_evidence.py','scripts/test_nbp_diagnostic_process.py','scripts/test_nbp_early_diagnostic.py','scripts/test_nbp_evidence_note.py','scripts/test_nbp_evidence_paths.py','scripts/test_nbp_delivery_status.py','scripts/test_nbp_delivery_retention.py')
   new_stages=(*new_tests,'scripts/prepare_gecko_engine.py','scripts/prepare_gecko_browser.py','scripts/verify_gecko_engine.py')
   def patched(target,attribute,*args,**kw):
    if target is d and attribute=='run' and 'side_effect' in kw:
@@ -136,7 +136,7 @@ class ActualDriverAdapter(CapturedPhaseFixture,unittest.TestCase):
   self.assertEqual(self.simulate(fail='diagnostic-init'),[('authorize',),('diagnostic-init',)])
  def test_new_context_refusal_has_no_steps(self):self.assertEqual(self.simulate(bad_auth=True),[('authorize',)])
  def test_new_mandatory_test_failure_and_cancel_stop_engine_delivery(self):
-  for n in ('scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py','scripts/test_nbp_diagnostic_journal.py','scripts/test_nbp_diagnostic_runner.py','scripts/test_nbp_diagnostic_evidence.py','scripts/test_nbp_diagnostic_process.py','scripts/test_nbp_early_diagnostic.py','scripts/test_nbp_evidence_note.py'):
+  for n in ('scripts/test_nbp_ci_context.py','scripts/test_nbp_private_entry.py','scripts/test_nbp_private_evidence.py','scripts/test_nbp_diagnostic_journal.py','scripts/test_nbp_diagnostic_runner.py','scripts/test_nbp_diagnostic_evidence.py','scripts/test_nbp_diagnostic_process.py','scripts/test_nbp_early_diagnostic.py','scripts/test_nbp_evidence_note.py','scripts/test_nbp_evidence_paths.py','scripts/test_nbp_delivery_status.py','scripts/test_nbp_delivery_retention.py'):
    for cancel in (False,True):
     with self.subTest(test=n,cancel=cancel):
      flat=[x for row in self.simulate(fail=n,cancel=cancel) for x in row]

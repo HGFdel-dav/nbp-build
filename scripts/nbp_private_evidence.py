@@ -24,6 +24,7 @@ RELEASES = BASE + '/releases'
 HEAD = BASE + '/git/ref/heads/' + BRANCH
 TAG_REF = BASE + '/git/ref/tags/'
 PREFIX = 'nbp-private-log-'
+FAILURE_PREFIX = 'nbp-private-evidence-failure-'
 PAGE = RELEASES + '?per_page=100&page='
 NAMES = ('build.log', 'receipt.json')
 SECRET = 'NBP_EVIDENCE_TOKEN'
@@ -35,6 +36,7 @@ MAX_PAGES = 500
 CONTROL_KEYS = {'GITHUB_ENV', 'GITHUB_OUTPUT', 'GITHUB_STATE', 'GITHUB_STEP_SUMMARY', 'GITHUB_PATH'}
 ABSENT = object()
 FIXED_ERROR = 'PRIVATE_EVIDENCE_UNCONFIRMED'
+_signal_cancelled = False
 
 
 class Refused(Exception):
@@ -355,11 +357,14 @@ class Page(list):
 class GitHub:
     """No proxy/netrc/environment credential lookup, redirects or retries."""
     def __init__(self, token, tag, connection_factory=None):
-        need(pat(token) and match(re.escape(PREFIX) + r'[a-f0-9]{40}-[0-9]{1,30}-1', tag))
+        need(pat(token) and match('(?:' + re.escape(PREFIX) + '|' + re.escape(FAILURE_PREFIX) + r')[a-f0-9]{40}-[0-9]{1,30}-1', tag))
         self.token, self.tag = token, tag
+        self.trace = None
         self.connection_factory = connection_factory or http.client.HTTPSConnection
 
     def request(self, method, path, body=None, length=None, mime=None):
+        if self.trace is not None:
+            self.trace.http = None
         tagref = path == TAG_REF + self.tag
         page = match(re.escape(PAGE) + r'[1-9][0-9]{0,2}', path)
         assets_page = match(re.escape(RELEASES) + r'/[1-9][0-9]*/assets\?per_page=100&page=[1-9][0-9]{0,2}', path)
@@ -367,6 +372,8 @@ class GitHub:
         upload = match(re.escape(RELEASES) + r'/[1-9][0-9]*/assets\?name=(?:build\.log|receipt\.json)', path)
         need((method == 'GET' and (path in (BASE, HEAD) or tagref or page or assets_page or item))
              or (method == 'POST' and (path == RELEASES or upload)))
+        failure_client = self.tag.startswith(FAILURE_PREFIX)
+        need(not failure_client or method == 'GET' or path == RELEASES)
         need(method != 'POST' or (type(length) is int and 0 <= length <= CAP
              and mime in ('application/json', 'text/plain; charset=utf-8')))
         host = 'uploads.github.com' if upload else 'api.github.com'
@@ -375,43 +382,64 @@ class GitHub:
                    'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
         if method == 'POST':
             headers.update({'Content-Length': str(length), 'Content-Type': mime})
+        result = None
         try:
             conn.request(method, path, body=body, headers=headers)
             response = conn.getresponse()
+            if self.trace is not None:
+                self.trace.observe_http(response.status)
             need(not 300 <= response.status < 400)
             if tagref and response.status == 404:
-                return ABSENT
-            need(response.status == (201 if method == 'POST' else 200))
-            need(response.getheader('Content-Encoding') in (None, 'identity'))
-            raw = response.read(JSON_CAP + 1)
-            need(len(raw) <= JSON_CAP)
-            result = decode(raw)
-            link = response.getheader('Link')
-            if page or assets_page:
-                need(type(result) is list)
-                next_page = False
-                if link:
-                    need(isinstance(link, str) and len(link) <= 4096)
-                    seen = set()
-                    current = int(path.rsplit('=', 1)[1])
-                    for part in link.split(','):
-                        m = re.fullmatch(r'\s*<([^<>]+)>;\s*rel="(next|prev|first|last)"\s*', part)
-                        need(m is not None and m[2] not in seen)
-                        seen.add(m[2])
-                        prefix = 'https://api.github.com' + path.rsplit('=', 1)[0] + '='
-                        need(m[1].startswith(prefix) and match('[1-9][0-9]{0,2}', m[1][len(prefix):]))
-                        number = int(m[1][len(prefix):])
-                        need(number <= MAX_PAGES)
-                        if m[2] == 'next':
-                            need(number == current + 1)
-                            next_page = True
-                        elif m[2] == 'last':
-                            need(number >= current and (number == current or 'next' in link))
-                return Page(result, next_page)
-            need(not link)
-            return result
-        finally:
+                result = ABSENT
+            else:
+                need(response.status == (201 if method == 'POST' else 200))
+                need(response.getheader('Content-Encoding') in (None, 'identity'))
+                raw = response.read(JSON_CAP + 1)
+                need(len(raw) <= JSON_CAP)
+                result = decode(raw)
+                link = response.getheader('Link')
+                if page or assets_page:
+                    need(type(result) is list)
+                    next_page = False
+                    if link:
+                        need(isinstance(link, str) and len(link) <= 4096)
+                        seen = set()
+                        current = int(path.rsplit('=', 1)[1])
+                        for part in link.split(','):
+                            m = re.fullmatch(r'\s*<([^<>]+)>;\s*rel="(next|prev|first|last)"\s*', part)
+                            need(m is not None and m[2] not in seen)
+                            seen.add(m[2])
+                            prefix = 'https://api.github.com' + path.rsplit('=', 1)[0] + '='
+                            need(m[1].startswith(prefix) and match('[1-9][0-9]{0,2}', m[1][len(prefix):]))
+                            number = int(m[1][len(prefix):])
+                            need(number <= MAX_PAGES)
+                            if m[2] == 'next':
+                                need(number == current + 1)
+                                next_page = True
+                            elif m[2] == 'last':
+                                need(number >= current and (number == current or 'next' in link))
+                    result = Page(result, next_page)
+                else:
+                    need(not link)
+        except BaseException as original:
+            if self.trace is not None:
+                self.trace.capture(original)
+            try:
+                conn.close()
+            except BaseException as cleanup_error:
+                if self.trace is not None:
+                    self.trace.capture(cleanup_error)
+                if isinstance(cleanup_error, (Cancelled, KeyboardInterrupt)) or _signal_cancelled:
+                    raise Cancelled() from None
+                # An ordinary close error cannot overwrite the first failure.
+            raise
+        try:
             conn.close()
+        except BaseException as close_error:
+            if self.trace is not None:
+                self.trace.capture(close_error)
+            raise
+        return result
 
 
 def private_head(api, sha):
@@ -492,7 +520,7 @@ def new_record(rootfd, name, obj):
         os.close(fd)
 
 
-def deliver(env, api_factory=GitHub):
+def _deliver(env, api_factory, trace):
     # Access exactly these two environment names, never enumerate/fallback.
     token = env.get(SECRET)
     need(pat(token))
@@ -503,6 +531,8 @@ def deliver(env, api_factory=GitHub):
     source_identity = private_dir(rt['source_root'], exact=False)
     tag = PREFIX + sha + '-' + rt['run_id'] + '-1'
     api = api_factory(token, tag)
+    api.trace = trace
+    trace.bind(c, root_identity, source_identity, path, api, api_factory)
 
     def guard():
         current, identity = context(path)
@@ -521,10 +551,13 @@ def deliver(env, api_factory=GitHub):
                 continue
             raise Refused()
         record = dict(schema=1, source_commit=sha, run_id=rt['run_id'])
+        trace.at('attempt')
         new_record(rootfd, 'evidence-attempt.json', dict(record, phase='attempt_started'))
+        trace.started = True
         redacted_created = False
         result_created = False
         try:
+            trace.at('redact')
             fd = os.open('evidence-redacted.log', os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o600, dir_fd=rootfd)
             redacted_created = True
@@ -534,54 +567,79 @@ def deliver(env, api_factory=GitHub):
                 with regular(rt['log_path']) as raw:
                     failure_summary = redact(raw, cleaned, token, early_trace)
                 early_summary = early_trace.summary()
+                trace.at('journal')
                 from nbp_diagnostic_journal import load_summary
                 diagnostics = load_summary(c)
+                from nbp_delivery_status import summarize_commands
+                trace.command = summarize_commands(diagnostics)
                 diagnostics['coverage_scope'] = 'recorded_events_only'
                 diagnostics['testcase_coverage'] = 'unavailable'
                 diagnostics['native_phase_coverage'] = 'partial'
                 from nbp_diagnostic_registry import COMMAND_TO_ID
                 diagnostics['native_phase_commands'] = [COMMAND_TO_ID[
                     'V64R_REQUIRE_SWIFT=1 python3 scripts/test_multikey_scope_20261207.py']]
+                trace.at('files')
                 log = FileBody(cleaned)
                 receipt = MemoryBody(encode(dict(record, build_status=rt['build_status'],
                     proof='private_sanitized_diagnostic_only', build_verified=False, device_tested=False,
                     failure_summary=failure_summary, diagnostics=diagnostics, early_diagnostics=early_summary,
                     log=dict(name='build.log', bytes=log.size, sha256=log.sha))))
                 files = {'build.log': log, 'receipt.json': receipt}
+                trace.files = files
+                trace.at('precreate_guard')
                 guard()
                 unique(api, tag)
                 guard()
                 from nbp_evidence_note import render
-                initial_body = render(rt['build_status'], failure_summary, early_summary)
+                initial_body = render(rt['build_status'], failure_summary, early_summary, trace.command)
                 payload = encode(dict(tag_name=tag, name=tag, target_commitish=sha, draft=True,
                     prerelease=True, make_latest='false', generate_release_notes=False,
                     body=initial_body))
+                trace.at('create_intent')
                 new_record(rootfd, 'evidence-intent-01.json', dict(record, phase='create_draft', tag=tag))
+                trace.at('create_request')
                 obj = api.request('POST', RELEASES, payload, len(payload), 'application/json')
+                trace.at('create_response')
                 need(type(obj) is dict and positive(obj.get('id')))
                 rid = obj['id']
                 sent = {}
                 draft(obj, rid, tag, sha, sent, files)
                 need(obj.get('body') == initial_body)
                 release = RELEASES + '/' + str(rid)
+                trace.primary = (rid, tag, initial_body)
                 for index, name in enumerate(NAMES, 2):
+                    trace.at('asset_guard', name)
                     guard()
                     unique(api, tag, rid)
-                    draft(api.request('GET', release), rid, tag, sha, sent, files)
+                    trace.at('asset_get', name)
+                    current_draft = api.request('GET', release)
+                    draft(current_draft, rid, tag, sha, sent, files)
+                    need(current_draft.get('body') == initial_body)
                     asset_set(list(listing(api, release + '/assets?per_page=100&page=')), sent, files)
+                    trace.armed = True
                     body = files[name]
+                    trace.at('asset_intent', name)
                     new_record(rootfd, 'evidence-intent-%02d.json' % index,
                                dict(record, phase='upload_asset', release_id=rid, asset=name))
+                    trace.at('asset_post', name)
+                    trace.post_pending = True
                     row = api.request('POST', release + '/assets?name=' + name, body, body.size,
                                       'application/json' if name == 'receipt.json' else 'text/plain; charset=utf-8')
+                    trace.at('asset_response', name)
                     aid = asset(row, name, body, digest_required=False)
                     need(aid not in sent.values())
+                    trace.post_pending = False
+                    trace.acknowledged[name] = aid
+                    trace.at('asset_readback', name)
                     back = api.request('GET', RELEASES + '/assets/' + str(aid))
                     need(asset(back, name, body) == aid)
                     sent[name] = aid
+                trace.at('final_guard')
                 guard()
                 unique(api, tag, rid)
-                draft(api.request('GET', release), rid, tag, sha, sent, files)
+                final_draft = api.request('GET', release)
+                draft(final_draft, rid, tag, sha, sent, files)
+                need(final_draft.get('body') == initial_body)
                 asset_set(list(listing(api, release + '/assets?per_page=100&page=')), sent, files)
                 # A final independent per-asset read and private-head check.
                 for name, aid in sent.items():
@@ -589,12 +647,15 @@ def deliver(env, api_factory=GitHub):
                 guard()
                 # Cleanup completes before the confirmation exists. A cleanup error
                 # or cancellation therefore cannot leave a false-success receipt.
+                trace.at('cleanup')
                 os.unlink('evidence-redacted.log', dir_fd=rootfd)
                 redacted_created = False
                 # Mark before creation so exceptions/cancellation remove partial results.
                 result_created = True
+                trace.at('result_write')
                 new_record(rootfd, 'evidence-result.json', dict(record, status='private_evidence_confirmed'))
-        except BaseException:
+        except BaseException as exc:
+            trace.capture(exc)
             if result_created:
                 try:
                     os.unlink('evidence-result.json', dir_fd=rootfd)
@@ -604,6 +665,19 @@ def deliver(env, api_factory=GitHub):
         finally:
             if redacted_created:
                 os.unlink('evidence-redacted.log', dir_fd=rootfd)
+
+
+def deliver(env, api_factory=GitHub):
+    from nbp_delivery_failure import DeliveryTrace
+    trace = DeliveryTrace()
+    try:
+        return _deliver(env, api_factory, trace)
+    except BaseException as exc:
+        trace.capture(exc)
+        trace.retain()
+        if trace.cancelled or _signal_cancelled:
+            raise Cancelled() from None
+        raise
 
 
 def cli(args=None, env=None, api_factory=GitHub):
@@ -622,6 +696,8 @@ def cli(args=None, env=None, api_factory=GitHub):
 
 def main():
     def cancel(_signum, _frame):
+        global _signal_cancelled
+        _signal_cancelled = True
         raise Cancelled()
     signal.signal(signal.SIGINT, cancel)
     signal.signal(signal.SIGTERM, cancel)
@@ -629,4 +705,7 @@ def main():
 
 
 if __name__ == '__main__':
+    # Shared validators and cancellation use this exact CLI module, not a
+    # second imported copy with distinct exception and signal state.
+    sys.modules.setdefault('nbp_private_evidence', sys.modules[__name__])
     sys.exit(main())

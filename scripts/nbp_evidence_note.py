@@ -51,10 +51,14 @@ def early_value(value):
         else:need(kind in KINDS and value['point'] is not None)
     return {k:value[k] for k in sorted(keys)}
 
-def render(build_status,failure,early):
+def render(build_status,failure,early,command=None):
     need(type(build_status) is str and build_status in BUILD_STATES)
     value={'schema':1,'build_status':build_status,'failure':failure_value(failure),
            'early':early_value(early),'delivery':{'state':'unconfirmed_at_creation'}}
+    if command is not None:
+        from nbp_delivery_status import validate_command
+        need(validate_command(command))
+        value['schema']=2;value['command']=dict(command)
     body=PREFIX+json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=True)
     need(len(body.encode('ascii'))<=4096)
     return body
@@ -64,7 +68,14 @@ def validate_body(body):
     def pairs(items):
         out=dict(items);need(len(out)==len(items));return out
     value=json.loads(body[len(PREFIX):],object_pairs_hook=pairs)
-    need(type(value) is dict and set(value)=={'schema','build_status','failure','early','delivery'} and type(value['schema']) is int and value['schema']==1)
+    need(type(value) is dict and type(value.get('schema')) is int and value['schema'] in (1,2))
+    keys={'schema','build_status','failure','early','delivery'}
+    if value['schema']==2:keys.add('command')
+    need(set(value)==keys)
     need(value['delivery'] == {'state':'unconfirmed_at_creation'})
-    need(render(value['build_status'],value['failure'],value['early'])==body)
+    command=value.get('command')
+    if value['schema']==2:
+        from nbp_delivery_status import validate_command
+        need(validate_command(command))
+    need(render(value['build_status'],value['failure'],value['early'],command)==body)
     return value

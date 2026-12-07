@@ -174,9 +174,9 @@ class JournalTests(unittest.TestCase):
             data.extend(block)
         return bytes(data)
 
-    def test_registry_is_fixed_159_ids(self):
+    def test_registry_is_fixed_162_ids(self):
         self.assertIs(type(self.registry.COMMAND_IDS), frozenset)
-        self.assertEqual(self.registry.COMMAND_IDS, frozenset('c%03d' % n for n in range(1, 160)))
+        self.assertEqual(self.registry.COMMAND_IDS, frozenset('c%03d' % n for n in range(1, 163)))
 
     def test_missing_is_unavailable_without_creation(self):
         self.summary(coverage='unavailable', records=[])
