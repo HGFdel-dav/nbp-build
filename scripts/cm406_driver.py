@@ -81,8 +81,8 @@ def guard(e,head):
     need(e.get('CM_TRIGGER_SOURCE')=='api' and e.get('CM_BRANCH')==BRANCH and e.get('CM_REPO_SLUG','').lower()==REPO,'only manual runs on the exact repository and branch are allowed')
     need(e.get('CM_PULL_REQUEST','false').lower()=='false' and not e.get('CM_TAG'),'PR or tag not allowed')
     need(re.fullmatch('[a-f0-9]{40}',head) and head==e.get('CM_COMMIT'),'checkout differs from selected commit')
-    need(e.get(APPROVE)=='static-only:'+head,'420 is build-verify-only; exact static-only commit approval is required')
-    need(e.get('MINIS_GECKO_COMPAT_BUILD')=='1','build420 requires the full Gecko compatible browser, not a silent WK-only fallback')
+    need(e.get(APPROVE)=='static-only:'+head,'421 is build-verify-only; exact static-only commit approval is required')
+    need(e.get('MINIS_GECKO_COMPAT_BUILD')=='1','build421 requires the full Gecko compatible browser, not a silent WK-only fallback')
     need(bool(e.get(TOKEN)),'private-only delivery is not configured; no build started')
 
 @contextlib.contextmanager
@@ -145,7 +145,7 @@ def main(ci=None):
         if gecko:
             need(env.get('MINIS_GECKO_COMPAT_APPROVAL')=='build:'+head,'separate exact-commit Gecko build approval missing')
             need(private[APPROVE]=='static-only:'+head,'compatible browser has no automatic publish approval')
-        channel = False  # Build420 has no updater publication authorization.
+        channel = False  # Build421 has no updater publication authorization.
         delivery = 'scripts/cm406_private_delivery.py'
         env.update(HOMEBREW_NO_AUTO_UPDATE='1',HOMEBREW_NO_ANALYTICS='1',PYTHONUNBUFFERED='1',GIT_TERMINAL_PROMPT='0',GOTOOLCHAIN='local',IOS_DEPLOYMENT_TARGET='15.5');env.pop('SDKROOT',None);env.pop('IPHONEOS_DEPLOYMENT_TARGET',None)
     with phase('driver.verify_host',enabled=ci is not None):
@@ -161,7 +161,7 @@ def main(ci=None):
             fd=os.open(decl,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600);os.close(fd)
         with clock('private-destination-preflight'):
             run(sys.executable,'scripts/app_release_validation.py',env=env)
-            vals=dict(l.split('=',1) for l in decl.read_text().splitlines());need(vals=={'APP_MODE':'build','APP_BUILD':'420','APP_IPA':'Minis-1.16-build420-iOS15.5.ipa','APP_PUBLISH_ALLOWED':'0'},'invalid testing-only release declaration');env.update(vals)
+            vals=dict(l.split('=',1) for l in decl.read_text().splitlines());need(vals=={'APP_MODE':'build','APP_BUILD':'421','APP_IPA':'Minis-1.16-build421-iOS15.5.ipa','APP_PUBLISH_ALLOWED':'0'},'invalid testing-only release declaration');env.update(vals)
             if channel and not shutil.which('gh',path=env['PATH']):run('brew','install','gh',env=env)
             run(sys.executable,delivery,'check',env={**env,**private})
         with clock('verify-historical-sources'):

@@ -17,6 +17,10 @@ def old(path, base=BASE):return subprocess.check_output(['git','show',base+':src
 # changes after this picker test was authored. Freeze against that actual
 # committed candidate, not against the picker-only November baseline.
 PROVIDER_BASE='c3acd008d7359e2636396b884d9e2d224c6e9718'
+# The credential-membership epoch was already merged in the pushed 416 baseline.
+# Keep this file pinned to that known-good commit; comparing it to the older
+# picker-only baseline falsely rejects the existing production implementation.
+MULTIKEY_BASE='c053b83f68602a760ba588e5d8a9975e1feb27da'
 def contracts():
  baseline=old('Views/Providers/UnifiedModelPicker.swift')
  stable=['private func entryRow(', 'private func groupRow(', 'private var toolbarContent:',
@@ -30,7 +34,7 @@ def contracts():
  for p in ['Views/Providers/ProviderInstancesView.swift','Providers/ProviderQuotaService.swift',
  'Providers/ProviderConfigStore.swift']:
   assert (I/p).read_text()==old(p, PROVIDER_BASE),p
- assert (I/'Providers/ProviderMultiKeys.swift').read_text()==old('Providers/ProviderMultiKeys.swift')
+ assert (I/'Providers/ProviderMultiKeys.swift').read_text()==old('Providers/ProviderMultiKeys.swift', MULTIKEY_BASE)
  provider=(I/'Providers/ProviderInstance.swift').read_text()
  assert provider==old('Providers/ProviderInstance.swift', PROVIDER_BASE)
  assert '@ObservedObject private var quotaService' not in S
