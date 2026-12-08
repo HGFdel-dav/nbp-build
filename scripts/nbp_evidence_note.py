@@ -51,7 +51,7 @@ def early_value(value):
         else:need(kind in KINDS and value['point'] is not None)
     return {k:value[k] for k in sorted(keys)}
 
-def render(build_status,failure,early,command=None):
+def render(build_status,failure,early,command=None,c054=None):
     need(type(build_status) is str and build_status in BUILD_STATES)
     value={'schema':1,'build_status':build_status,'failure':failure_value(failure),
            'early':early_value(early),'delivery':{'state':'unconfirmed_at_creation'}}
@@ -59,6 +59,10 @@ def render(build_status,failure,early,command=None):
         from nbp_delivery_status import validate_command
         need(validate_command(command))
         value['schema']=2;value['command']=dict(command)
+    if c054 is not None:
+        from nbp_c054_trace import validate_c054
+        need(command is not None and validate_c054(c054))
+        value['schema']=3;value['c054']=c054
     body=PREFIX+json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=True)
     need(len(body.encode('ascii'))<=4096)
     return body
@@ -68,14 +72,19 @@ def validate_body(body):
     def pairs(items):
         out=dict(items);need(len(out)==len(items));return out
     value=json.loads(body[len(PREFIX):],object_pairs_hook=pairs)
-    need(type(value) is dict and type(value.get('schema')) is int and value['schema'] in (1,2))
+    need(type(value) is dict and type(value.get('schema')) is int and value['schema'] in (1,2,3))
     keys={'schema','build_status','failure','early','delivery'}
-    if value['schema']==2:keys.add('command')
+    if value['schema']>=2:keys.add('command')
+    if value['schema']==3:keys.add('c054')
     need(set(value)==keys)
     need(value['delivery'] == {'state':'unconfirmed_at_creation'})
     command=value.get('command')
-    if value['schema']==2:
+    if value['schema']>=2:
         from nbp_delivery_status import validate_command
         need(validate_command(command))
-    need(render(value['build_status'],value['failure'],value['early'],command)==body)
+    c054=value.get('c054')
+    if value['schema']==3:
+        from nbp_c054_trace import validate_c054
+        need(validate_c054(c054))
+    need(render(value['build_status'],value['failure'],value['early'],command,c054)==body)
     return value

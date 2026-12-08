@@ -243,7 +243,7 @@ def parse_failure_summary(text):
 
 
 
-def redact(source, target, token, early_trace=None):
+def redact(source, target, token, early_trace=None, c054_trace=None):
     before = snapshot(os.fstat(source.fileno()))
     need(before[2] <= CAP)
     total = 0
@@ -274,6 +274,8 @@ def redact(source, target, token, early_trace=None):
         body = text.rstrip('\r\n')
         if early_trace is not None:
             early_trace.feed(body)
+        if c054_trace is not None:
+            c054_trace.feed(body)
         if PEM_BEGIN.search(body):
             need(not pem)
             pem = True
@@ -563,17 +565,20 @@ def _deliver(env, api_factory, trace):
             redacted_created = True
             with os.fdopen(fd, 'w+b') as cleaned:
                 from nbp_early_diagnostic import EarlyTrace
+                from nbp_c054_trace import C054Trace
                 early_trace = EarlyTrace()
+                c054_trace = C054Trace()
                 with regular(rt['log_path']) as raw:
-                    failure_summary = redact(raw, cleaned, token, early_trace)
+                    failure_summary = redact(raw, cleaned, token, early_trace, c054_trace)
                 early_summary = early_trace.summary()
                 trace.at('journal')
                 from nbp_diagnostic_journal import load_summary
                 diagnostics = load_summary(c)
+                c054_summary = c054_trace.summary(diagnostics)
                 from nbp_delivery_status import summarize_commands
                 trace.command = summarize_commands(diagnostics)
                 diagnostics['coverage_scope'] = 'recorded_events_only'
-                diagnostics['testcase_coverage'] = 'unavailable'
+                diagnostics['testcase_coverage'] = 'c054_only' if c054_summary['coverage'] != 'unavailable' else 'unavailable'
                 diagnostics['native_phase_coverage'] = 'partial'
                 from nbp_diagnostic_registry import COMMAND_TO_ID
                 diagnostics['native_phase_commands'] = [COMMAND_TO_ID[
@@ -583,6 +588,7 @@ def _deliver(env, api_factory, trace):
                 receipt = MemoryBody(encode(dict(record, build_status=rt['build_status'],
                     proof='private_sanitized_diagnostic_only', build_verified=False, device_tested=False,
                     failure_summary=failure_summary, diagnostics=diagnostics, early_diagnostics=early_summary,
+                    c054_diagnostics=c054_summary,
                     log=dict(name='build.log', bytes=log.size, sha256=log.sha))))
                 files = {'build.log': log, 'receipt.json': receipt}
                 trace.files = files
@@ -591,7 +597,8 @@ def _deliver(env, api_factory, trace):
                 unique(api, tag)
                 guard()
                 from nbp_evidence_note import render
-                initial_body = render(rt['build_status'], failure_summary, early_summary, trace.command)
+                initial_body = render(rt['build_status'], failure_summary, early_summary, trace.command,
+                                      c054_summary if c054_summary['coverage'] != 'unavailable' else None)
                 payload = encode(dict(tag_name=tag, name=tag, target_commitish=sha, draft=True,
                     prerelease=True, make_latest='false', generate_release_notes=False,
                     body=initial_body))

@@ -97,8 +97,8 @@ class DeliveryStatusTests(unittest.TestCase):
             with self.subTest(candidate=candidate):
                 self.assertFalse(status.validate_command(candidate))
         ids = __import__('nbp_diagnostic_registry').COMMAND_IDS
-        self.assertEqual(len(ids), 162)
-        self.assertEqual(ids, frozenset('c%03d' % n for n in range(1, 163)))
+        self.assertEqual(len(ids), 165)
+        self.assertEqual(ids, frozenset('c%03d' % n for n in range(1, 166)))
 
     def test_delivery_allowlist_and_numeric_bounds(self):
         cases = [delivery(), delivery('os', 'cleanup', 'none', None, 2, None),
