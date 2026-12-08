@@ -32,7 +32,7 @@ def h(data):
 def package(root):
     info = dict(CFBundleIdentifier='com.openminis.app', CFBundleExecutable='Minis',
                 CFBundleShortVersionString='1.16', CFBundleVersion='160652',
-                MinisBuildNumber='422', MinimumOSVersion='15.5')
+                MinisBuildNumber='423', MinimumOSVersion='15.5')
     images, negatives = [], []
     with zipfile.ZipFile(root / d.IPA, 'w') as z:
         z.writestr(d.PREFIX + 'Info.plist', plistlib.dumps(info))
@@ -142,9 +142,9 @@ class DeliveryTests(unittest.TestCase):
         scripts = self.root / 'scripts'
         scripts.mkdir()
         self.marker = scripts / 'app-release-validation-only.json'
-        self.marker.write_text(json.dumps(dict(schema=1, mode='build-verify-only', build=422,
+        self.marker.write_text(json.dumps(dict(schema=1, mode='build-verify-only', build=423,
                                                publication_allowed=False, reason='offline fixture')))
-        (scripts / 'app-release.json').write_text(json.dumps(dict(build=422, version='1.16', notes='fixture')))
+        (scripts / 'app-release.json').write_text(json.dumps(dict(build=423, version='1.16', notes='fixture')))
         self.receipt = package(self.root)
         self.env = {d.SECRET: TOKEN, d.APPROVAL: 'static-only:' + SHA, 'CM_COMMIT': SHA,
                     'CM_TRIGGER_SOURCE': 'api', 'CM_REPO_SLUG': 'Niubiprass/OpenMinis',

@@ -89,12 +89,28 @@ class RunnerTests(unittest.TestCase):
   cls=type('Unknown',(unittest.TestCase,),{'test_SECRET_CANARY':lambda self:None});lines=[]
   r=observer.runner_class(cls,1,lines.append,VERSION)(stream=io.StringIO()).run(unittest.defaultTestLoader.loadTestsFromTestCase(cls))
   self.assertTrue(r.wasSuccessful());self.assertFalse(any('event=finish' in x for x in lines));self.assertNotIn('SECRET_CANARY',''.join(lines))
- def test_original_sixteen_bodies_and_tests_are_executed_unchanged(self):
-  lines=[];r=observer.runner_class(original.DeliveryTests,1,lines.append,VERSION)(stream=io.StringIO()).run(unittest.defaultTestLoader.loadTestsFromTestCase(original.DeliveryTests))
-  self.assertTrue(r.wasSuccessful());self.assertEqual(r.testsRun,16);self.assertEqual(r.skipped,[])
-  v=trace_of(lines);self.assertEqual(v['coverage'],'complete');self.assertEqual(len(v['cases']),16)
-  self.assertTrue(all(x['outcome']=='pass' for x in v['cases']))
-  self.assertNotIn(original.TOKEN,''.join(lines));self.assertNotIn(original.POISON,''.join(lines))
+ def test_fixed_sixteen_observer_matches_success_failure_and_error_results(self):
+  # Observer correctness must not require the real delivery suite to pass first.
+  # The driver runs the unchanged real c054 suite once, with its real verdict.
+  for mode in ('pass','failure','error'):
+   with self.subTest(mode=mode):
+    calls=[]
+    def body(name):
+     def run(case):
+      calls.append(name)
+      if name==protocol.CASE_METHODS[-1]:
+       if mode=='failure':case.fail('SECRET_CANARY')
+       if mode=='error':raise TypeError('SECRET_CANARY')
+     return run
+    cls=type('FixedObserverFixture',(unittest.TestCase,),{n:body(n) for n in protocol.CASE_METHODS})
+    v,lines=self.run_pair(cls)
+    self.assertEqual(calls,list(protocol.CASE_METHODS)*2)
+    self.assertEqual(v['coverage'],'complete');self.assertEqual(len(v['cases']),16)
+    self.assertEqual(v['exit_code'],0 if mode=='pass' else 1)
+    expected=[{'id':n,'outcome':'pass','kind':'none'} for n in protocol.CASE_IDS]
+    if mode!='pass':expected[-1].update(outcome=mode,kind='assertion' if mode=='failure' else 'type')
+    self.assertEqual(v['cases'],expected)
+    self.assertNotIn(original.TOKEN,''.join(lines));self.assertNotIn(original.POISON,''.join(lines))
 
  def test_actual_stderr_interleaving_remains_parseable(self):
   import nbp_ci_context as ci
@@ -161,5 +177,53 @@ class IntegrationTests(unittest.TestCase):
    def feed(self,_):raise KeyboardInterrupt()
   with evidence.regular(str(c.log)) as f:
    with (c.root/'output').open('w+b') as out,self.assertRaises(KeyboardInterrupt):evidence.redact(f,out,evidence_fixture.TOKEN,c054_trace=Cancel())
+
+class OrderingTests(unittest.TestCase):
+ # Execute the actual driver's stage with offline leaf callbacks, not a second
+ # copy of its ordering. The real child and cancellation tests remain in c165.
+ DIAGNOSTICS=('test_nbp_diagnostic_journal.py','test_nbp_diagnostic_runner.py','test_nbp_diagnostic_evidence.py','test_nbp_diagnostic_process.py','test_nbp_early_diagnostic.py','test_nbp_evidence_note.py','test_nbp_evidence_paths.py','test_nbp_delivery_status.py','test_nbp_delivery_retention.py','test_nbp_c054_trace.py','test_nbp_c054_result.py','test_nbp_c054_process.py')
+ def stage(self,fail=None,cancel=False,private=True,gecko=True):
+  import contextlib,subprocess
+  from types import SimpleNamespace
+  tree=ast.parse((Path(__file__).parent/'cm406_driver.py').read_text())
+  stages=[n for n in ast.walk(tree) if isinstance(n,ast.With) and any(isinstance(i.context_expr,ast.Call) and ast.unparse(i.context_expr.func)=='clock' and i.context_expr.args and isinstance(i.context_expr.args[0],ast.Constant) and i.context_expr.args[0].value=='portable-and-native-checks' for i in n.items)]
+  self.assertEqual(len(stages),1);events=[]
+  def run(*args,env,check=True):
+   name=args[1];events.append(name)
+   if name==fail:
+    if cancel:raise KeyboardInterrupt()
+    if check:raise subprocess.CalledProcessError(1,args)
+    return SimpleNamespace(returncode=1)
+   return SimpleNamespace(returncode=0)
+  scope=dict(clock=lambda _:contextlib.nullcontext(),ci=object() if private else None,gecko=gecko,run=run,sys=sys,vp='fixture-python',env={},jobs={'preflight-linux':[{'name':'Cheap Linux fixture','run':'preflight'}]},shell=lambda body,env:events.append('shell:'+body),steps={'update':'update','music':'music','browser':'browser'},UPDATE='update',MUSIC='music',BROWSER='browser',base=SimpleNamespace(read=lambda _:None),marker=None,gate='source-gate',source_ok=False)
+  code=compile(ast.Module(body=[copy.deepcopy(stages[0])],type_ignores=[]),'<actual-driver-stage>','exec')
+  with patch('builtins.print'):
+   if fail:
+    with self.assertRaises(KeyboardInterrupt if cancel else subprocess.CalledProcessError):exec(code,scope)
+   else:exec(code,scope)
+  return events,scope['source_ok']
+ def test_real_delivery_runs_once_before_every_diagnostic_selftest(self):
+  events,ok=self.stage();self.assertTrue(ok)
+  real='scripts/test_cm406_private_delivery.py';self.assertEqual(events[0],real);self.assertEqual(events.count(real),1)
+  for name in self.DIAGNOSTICS:
+   full='scripts/'+name;self.assertEqual(events.count(full),1);self.assertLess(events.index(real),events.index(full))
+  self.assertIn('shell:source-gate',events);self.assertIn('scripts/test_gecko_compat_20261204.py',events)
+ def test_delivery_failure_and_cancellation_stop_before_selftests(self):
+  real='scripts/test_cm406_private_delivery.py'
+  for cancel in (False,True):
+   events,ok=self.stage(real,cancel);self.assertEqual(events,[real]);self.assertFalse(ok)
+ def test_all_diagnostic_failures_remain_mandatory(self):
+  for name in self.DIAGNOSTICS:
+   with self.subTest(name=name):
+    events,ok=self.stage('scripts/'+name);self.assertEqual(events[-1],'scripts/'+name);self.assertFalse(ok);self.assertNotIn('shell:source-gate',events)
+ def test_nonprivate_and_nongecko_routes_keep_prior_scope(self):
+  events,ok=self.stage(private=False);self.assertTrue(ok);self.assertEqual(events.count('scripts/test_cm406_private_delivery.py'),1)
+  self.assertFalse(any('scripts/'+n in events for n in self.DIAGNOSTICS))
+  events,ok=self.stage(private=False,gecko=False);self.assertTrue(ok);self.assertNotIn('scripts/test_cm406_private_delivery.py',events)
+ def test_observer_selftest_does_not_require_real_delivery_success(self):
+  with patch.object(original.DeliveryTests,'setUp',side_effect=AssertionError('original suite failed')) as original_setup:
+   case=RunnerTests('test_fixed_sixteen_observer_matches_success_failure_and_error_results')
+   result=unittest.TextTestRunner(stream=io.StringIO()).run(case)
+   self.assertTrue(result.wasSuccessful());original_setup.assert_not_called()
 
 if __name__=='__main__':unittest.main(verbosity=2)
