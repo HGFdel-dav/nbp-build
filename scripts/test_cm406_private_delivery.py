@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import cm406_private_delivery as d
+from nbp_c054_result import t10_point, t10_scope
 
 SHA = 'a' * 40
 TOKEN = 'github_pat_' + 'offline_fixture'
@@ -32,7 +33,7 @@ def h(data):
 def package(root):
     info = dict(CFBundleIdentifier='com.openminis.app', CFBundleExecutable='Minis',
                 CFBundleShortVersionString='1.16', CFBundleVersion='160652',
-                MinisBuildNumber='423', MinimumOSVersion='15.5')
+                MinisBuildNumber='424', MinimumOSVersion='15.5')
     images, negatives = [], []
     with zipfile.ZipFile(root / d.IPA, 'w') as z:
         z.writestr(d.PREFIX + 'Info.plist', plistlib.dumps(info))
@@ -142,9 +143,9 @@ class DeliveryTests(unittest.TestCase):
         scripts = self.root / 'scripts'
         scripts.mkdir()
         self.marker = scripts / 'app-release-validation-only.json'
-        self.marker.write_text(json.dumps(dict(schema=1, mode='build-verify-only', build=423,
+        self.marker.write_text(json.dumps(dict(schema=1, mode='build-verify-only', build=424,
                                                publication_allowed=False, reason='offline fixture')))
-        (scripts / 'app-release.json').write_text(json.dumps(dict(build=423, version='1.16', notes='fixture')))
+        (scripts / 'app-release.json').write_text(json.dumps(dict(build=424, version='1.16', notes='fixture')))
         self.receipt = package(self.root)
         self.env = {d.SECRET: TOKEN, d.APPROVAL: 'static-only:' + SHA, 'CM_COMMIT': SHA,
                     'CM_TRIGGER_SOURCE': 'api', 'CM_REPO_SLUG': 'Niubiprass/OpenMinis',
@@ -158,14 +159,20 @@ class DeliveryTests(unittest.TestCase):
 
     def invoke(self, action='upload', ok=False):
         out, err = io.StringIO(), io.StringIO()
+        t10_point(self, 'invoke')
         with patch.object(http.client, 'HTTPSConnection', self.peer.connection), redirect_stdout(out), redirect_stderr(err):
             status = d.cli([action], self.root, self.env)
         text = out.getvalue() + err.getvalue()
+        t10_point(self, 'token', rc=status, redirect='redirect refused' in text)
         self.assertNotIn(TOKEN, text)
+        t10_point(self, 'poison')
         self.assertNotIn(POISON, text)
+        t10_point(self, 'status')
         self.assertEqual(status, 0 if ok else 1, text)
         if not ok:
+            t10_point(self, 'stdout')
             self.assertFalse(out.getvalue())
+            t10_point(self, 'stop')
             self.assertTrue(text.startswith('STOP: '))
         return json.loads(text) if ok else text
 
@@ -295,10 +302,10 @@ class DeliveryTests(unittest.TestCase):
         self.assertFalse(self.posts())
 
     def test_redirect_failure_timeout_never_repeat_or_follow(self):
-        for path, code in [(d.BASE, 401), (d.BASE, 403), (d.BASE, 302), (R, 307), (R, 422),
+        for number, (path, code) in enumerate([(d.BASE, 401), (d.BASE, 403), (d.BASE, 302), (R, 307), (R, 422),
                            (RID + '/assets?name=' + d.IPA, 308), (RID + '/assets?name=' + d.IPA, 502),
-                           (RID + '/assets?name=' + d.IPA, None)]:
-            with self.subTest(path=path, code=code):
+                           (RID + '/assets?name=' + d.IPA, None)], 1):
+            with self.subTest(path=path, code=code), t10_scope(self, number):
                 self.peer = Peer()
 
                 def fail(m, p, status, obj):
@@ -309,12 +316,21 @@ class DeliveryTests(unittest.TestCase):
                     return status, obj
 
                 self.peer.filter = fail
-                text = self.invoke()
-                if code in (302, 307, 308):
-                    self.assertIn('redirect refused', text)
-                calls = [p for _, _, p in self.peer.calls]
-                self.assertEqual(calls.count(path), 1)
-                self.assertEqual(calls[-1], path)
+                try:
+                    text = self.invoke()
+                    if code in (302, 307, 308):
+                        t10_point(self, 'redirect')
+                        self.assertIn('redirect refused', text)
+                    calls = [p for _, _, p in self.peer.calls]
+                    t10_point(self, 'count')
+                    self.assertEqual(calls.count(path), 1)
+                    t10_point(self, 'last')
+                    self.assertEqual(calls[-1], path)
+                finally:
+                    if getattr(self, '_nbp_c054_record', None) is not None:
+                        t10_point(self, n=len(self.peer.calls),
+                                  m=sum(p == path for _, _, p in self.peer.calls),
+                                  last=bool(self.peer.calls and self.peer.calls[-1][2] == path))
 
     def test_release_must_remain_same_unpublished_draft(self):
         for path, update in [(R, dict(draft=False)), (RID, dict(published_at='today')),

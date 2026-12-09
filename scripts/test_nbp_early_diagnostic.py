@@ -271,7 +271,7 @@ class EntryDriverTests(unittest.TestCase):
         patches = (
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(entry.platform, 'system', side_effect=system),
-            mock.patch.object(entry.platform, 'machine', return_value='arm64'),
+            mock.patch.object(entry.platform, 'machine', return_value='x86_64'),
             mock.patch.object(ci, 'from_environment', side_effect=lambda *a: gate('entry.context', ctx)),
             mock.patch.object(ci, 'git', side_effect=lambda *a: gate('driver.head', sha)),
             mock.patch.object(exact, 'verify', side_effect=lambda *a: gate('driver.exact_input')),

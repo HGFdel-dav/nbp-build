@@ -34,8 +34,9 @@ extension AIChatViewModel {
     /// 命令执行前的闸门。返回 false = 用户拒绝，调用方必须中止。
     func mcpApprovalGateAllows(_ command: String) async -> Bool {
         guard Self.isMCPCommand(command) else { return true }
-        // 由「允许 AI 操作手机」总开关控制；打开后每条危险命令都要确认。
+        // 主权限关闭仍完全阻止命令；免确认只绕过逐条弹窗，不绕过执行权限。
         guard HostAccessPermission.isEnabled else { return false }
+        if HostAccessPermission.shouldSkipCommandExecutionConfirmation(for: command) { return true }
         let usage = Self.describeMCPCommand(command)
         return await MCPApprovalDialog.present(usage: usage)
     }
@@ -123,7 +124,9 @@ final class MCPApprovalDialog: UIViewController {
     /// Confirm a dangerous MCP command from the tool loop.
     @MainActor
     static func confirm(_ command: String) async -> Bool {
-        await present(usage: AIChatViewModel.describeMCPCommand(command))
+        guard HostAccessPermission.isEnabled else { return false }
+        if HostAccessPermission.shouldSkipCommandExecutionConfirmation(for: command) { return true }
+        return await present(usage: AIChatViewModel.describeMCPCommand(command))
     }
 
     private let dim = UIView()

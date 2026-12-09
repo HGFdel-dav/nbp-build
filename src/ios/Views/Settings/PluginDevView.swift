@@ -17,7 +17,8 @@ import UIKit
 /// app lists, logs, file reads) still work, because that is what the agent
 /// needs to inspect and explain. The switch only unlocks the calls that can
 /// change the device — terminal commands, file writes, install/uninstall and
-/// touch control. The per-command approval dialog sits on top of this.
+/// touch control. The per-command approval dialog sits on top of this; MCP
+/// run_command may skip only that prompt when its separate opt-in is enabled.
 enum HostAccessPermission {
     static let key = "permissions.hostAccess"
 
@@ -27,10 +28,41 @@ enum HostAccessPermission {
 
     static func setEnabled(_ on: Bool) {
         UserDefaults.standard.set(on, forKey: key)
+        if !on {
+            UserDefaults.standard.set(false, forKey: commandExecutionAlwaysAllowKey)
+        }
     }
 
-    /// 每次都要点头的三件：跑命令、写文件、卸 App。
-    /// 点击/滑动/按键/截图/安装/调亮度都不再问，免得测试时一直挡路。
+    /// Per-command auto-approval is deliberately limited to MCP run_command.
+    /// It never overrides the master host-access switch or other risky tools.
+    static let commandExecutionAlwaysAllowKey = "permissions.mcpRunCommandAlwaysAllow"
+    static let commandExecutionWarningAcknowledgedKey = "permissions.mcpRunCommandWarningAcknowledged"
+
+    static var isCommandExecutionAlwaysAllowed: Bool {
+        UserDefaults.standard.bool(forKey: commandExecutionAlwaysAllowKey)
+    }
+
+    static var hasAcknowledgedCommandExecutionWarning: Bool {
+        UserDefaults.standard.bool(forKey: commandExecutionWarningAcknowledgedKey)
+    }
+
+    static func setCommandExecutionAlwaysAllowed(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: commandExecutionAlwaysAllowKey)
+    }
+
+    static func confirmCommandExecutionAlwaysAllowed() {
+        UserDefaults.standard.set(true, forKey: commandExecutionWarningAcknowledgedKey)
+        UserDefaults.standard.set(true, forKey: commandExecutionAlwaysAllowKey)
+    }
+
+    static func shouldSkipCommandExecutionConfirmation(for command: String) -> Bool {
+        isEnabled && isCommandExecutionAlwaysAllowed
+            && MiniSightSignal.isStandaloneMCPRunCommand(command)
+    }
+
+    /// Dangerous tool names still require the host-access master switch.
+    /// MCP run_command can skip its per-call prompt only via the separate opt-in;
+    /// write_file and uninstall_app remain individually confirmed.
     static let dangerousTools = ["run_command", "write_file", "uninstall_app"]
 
     static func isDangerous(_ command: String) -> Bool {
@@ -41,6 +73,8 @@ enum HostAccessPermission {
     /// Conservative syntax classification. Only a command made entirely of
     /// known readers skips the confirmation. Anything unknown still asks.
     static func isReadOnlyShell(_ raw: String) -> Bool {
+        // Only classify the payload after the outer invocation is unambiguous.
+        guard MiniSightSignal.isStandaloneMCPRunCommand(raw) else { return false }
         guard raw.contains("run_command"), !raw.contains("write_file"), !raw.contains("uninstall_app") else { return false }
         let pattern = #""command"\s*:\s*"((?:\\.|[^"\\])*)""#
         guard let regex = try? NSRegularExpression(pattern: pattern),
@@ -51,29 +85,36 @@ enum HostAccessPermission {
               let inner = try? JSONSerialization.jsonObject(with: data) as? String else { return false }
         if inner.isEmpty || inner.contains("`") { return false }
         if inner.range(of: #"(?<![0-9&])>>?(?!\s*/dev/null)(?!&1)"#, options: .regularExpression) != nil { return false }
-        var scan = ""
-        var quote: Character?
-        let chars = Array(inner)
+        // Split and quote by raw UTF-8 bytes. ";&#x0301;" is one Swift
+        // Character but the shell still sees a separator, and "\r\n" is one
+        // Character too. A CR is never needed for a read-only shortcut, so a
+        // CRLF chain is refused here instead of being silently flattened.
+        let bytes = Array(inner.utf8)
+        if bytes.contains(0x0D) { return false }
+        var scanBytes: [UInt8] = []
+        var quote: UInt8?
         var i = 0
-        while i < chars.count {
-            let ch = chars[i]
+        while i < bytes.count {
+            let b = bytes[i]
             if let q = quote {
-                scan.append(ch)
-                if ch == q { quote = nil }
-            } else if ch == "'" || ch == "\"" {
-                quote = ch; scan.append(ch)
-            } else if ch == "&" && i + 1 < chars.count && chars[i + 1] == "&" {
-                scan.append("\n"); i += 1
-            } else if ch == "|" {
-                scan.append("\n")
-                if i + 1 < chars.count && chars[i + 1] == "|" { i += 1 }
-            } else if ch == ";" || ch == "\n" {
-                scan.append("\n")
+                scanBytes.append(b)
+                if b == q { quote = nil }
+            } else if b == 0x27 || b == 0x22 {
+                quote = b
+                scanBytes.append(b)
+            } else if b == 0x26 && i + 1 < bytes.count && bytes[i + 1] == 0x26 {
+                scanBytes.append(0x0A); i += 1
+            } else if b == 0x7C {
+                scanBytes.append(0x0A)
+                if i + 1 < bytes.count && bytes[i + 1] == 0x7C { i += 1 }
+            } else if b == 0x3B || b == 0x0A {
+                scanBytes.append(0x0A)
             } else {
-                scan.append(ch)
+                scanBytes.append(b)
             }
             i += 1
         }
+        let scan = String(decoding: scanBytes, as: UTF8.self)
         let readers: Set<String> = ["ls","find","grep","egrep","fgrep","rg","cat","head","tail","sed","awk",
             "cut","sort","uniq","wc","stat","file","readlink","realpath","printf","echo","pwd","whoami",
             "id","uname","date","ps","pgrep","du","df","md5sum","sha256sum","shasum","basename","dirname",

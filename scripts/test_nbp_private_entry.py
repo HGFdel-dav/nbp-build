@@ -22,7 +22,7 @@ class EntryTests(CapturedPhaseFixture,Fixture):
  def invoke(self,fail=None):
   from types import SimpleNamespace
   cfg=copy.deepcopy(self.cfg);ctx=ci.Context(cfg)
-  with mock.patch.object(entry.platform,'system',return_value='Darwin'),mock.patch.object(entry.platform,'machine',return_value='arm64'),mock.patch.dict(os.environ,self.env,clear=True),mock.patch.object(entry.Path,'cwd',return_value=self.source),mock.patch.object(d,'main',side_effect=fail) as run:
+  with mock.patch.object(entry.platform,'system',return_value='Darwin'),mock.patch.object(entry.platform,'machine',return_value='x86_64'),mock.patch.dict(os.environ,self.env,clear=True),mock.patch.object(entry.Path,'cwd',return_value=self.source),mock.patch.object(d,'main',side_effect=fail) as run:
    entry.main();run.assert_called_once();self.assertIsInstance(run.call_args.kwargs['ci'],ci.Context)
  def test_full_entry_requires_driver_then_exclusive_receipt(self):
   self.invoke();value=json.loads((self.root/'result.json').read_text());self.assertEqual(value['source_commit'],SHA);self.assertEqual(value['control_commit'],CONTROL_SHA)
@@ -35,7 +35,7 @@ class EntryTests(CapturedPhaseFixture,Fixture):
   import subprocess
   err=io.StringIO();exc=subprocess.CalledProcessError(17,['/private/secret/token'])
   patches=(mock.patch.object(d,'main',side_effect=exc),mock.patch.object(d,'FAILED_STAGE','app-compile'),
-   mock.patch.object(entry.platform,'system',return_value='Darwin'),mock.patch.object(entry.platform,'machine',return_value='arm64'),
+   mock.patch.object(entry.platform,'system',return_value='Darwin'),mock.patch.object(entry.platform,'machine',return_value='x86_64'),
    mock.patch.dict(os.environ,self.env,clear=True),mock.patch.object(entry.Path,'cwd',return_value=self.source))
   with contextlib.ExitStack() as stack:
    for patch in patches:stack.enter_context(patch)
@@ -52,14 +52,14 @@ class EntryTests(CapturedPhaseFixture,Fixture):
  def test_entry_cancel_and_zero_exit_do_not_claim_success(self):
   cases=((KeyboardInterrupt(),130,'kind=cancelled'),(SystemExit(0),1,'kind=unexpected_error'),(SystemExit(9),9,'kind=process_exit exit_code=9'))
   for exc,code,tail in cases:
-   err=io.StringIO();patches=(mock.patch.object(d,'main',side_effect=exc),mock.patch.object(entry.platform,'system',return_value='Darwin'),mock.patch.object(entry.platform,'machine',return_value='arm64'),mock.patch.dict(os.environ,self.env,clear=True),mock.patch.object(entry.Path,'cwd',return_value=self.source))
+   err=io.StringIO();patches=(mock.patch.object(d,'main',side_effect=exc),mock.patch.object(entry.platform,'system',return_value='Darwin'),mock.patch.object(entry.platform,'machine',return_value='x86_64'),mock.patch.dict(os.environ,self.env,clear=True),mock.patch.object(entry.Path,'cwd',return_value=self.source))
    with contextlib.ExitStack() as stack:
     for patch in patches:stack.enter_context(patch)
     with self.subTest(code=code),contextlib.redirect_stderr(err),self.assertRaises(SystemExit) as raised:entry.main()
    self.assertEqual(raised.exception.code,code);self.assertIn(tail,err.getvalue())
  def test_wrong_context_blocks_driver(self):
   self.env['GITHUB_EVENT_NAME']='push'
-  with mock.patch.object(entry.platform,'system',return_value='Darwin'),mock.patch.object(entry.platform,'machine',return_value='arm64'),mock.patch.dict(os.environ,self.env,clear=True),mock.patch.object(entry.Path,'cwd',return_value=self.source),mock.patch.object(d,'main') as run,self.assertRaises(ci.Refusal):entry.main()
+  with mock.patch.object(entry.platform,'system',return_value='Darwin'),mock.patch.object(entry.platform,'machine',return_value='x86_64'),mock.patch.dict(os.environ,self.env,clear=True),mock.patch.object(entry.Path,'cwd',return_value=self.source),mock.patch.object(d,'main') as run,self.assertRaises(ci.Refusal):entry.main()
   run.assert_not_called()
  def test_nonApple_entry_refused_before_driver(self):
   with mock.patch.object(entry.platform,'system',return_value='Linux'),mock.patch.object(d,'main') as run,self.assertRaises(ci.Refusal):entry.main()
@@ -184,7 +184,7 @@ class FirstProcessCredentialBoundary(CapturedPhaseFixture,unittest.TestCase):
    # Real child confirms the explicit environment passed at this dispatch site.
    result=original_run([sys.executable,'-B','-c',"import os; assert not any('TOKEN' in k or 'APPROVAL' in k for k in os.environ); print('"+SHA+"')"],env=childenv,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=15)
    self.assertEqual(result.returncode,0);observed.append(True);return result
-  with tempfile.TemporaryDirectory() as td,mock.patch.dict(os.environ,{d.TOKEN:'not-real-private-canary',d.APPROVE:'not-real-grant','NBP_SOURCE_TOKEN':'not-real-source','PATH':os.defpath},clear=True),mock.patch.object(d.platform,'system',return_value='Darwin'),mock.patch.object(d.platform,'machine',return_value='arm64'),mock.patch.object(d.base,'git',side_effect=AssertionError('must not inherit environment')),mock.patch.object(ci.subprocess,'run',side_effect=inspect_child),self.assertRaises(ApprovedStop):
+  with tempfile.TemporaryDirectory() as td,mock.patch.dict(os.environ,{d.TOKEN:'not-real-private-canary',d.APPROVE:'not-real-grant','NBP_SOURCE_TOKEN':'not-real-source','PATH':os.defpath},clear=True),mock.patch.object(d.platform,'system',return_value='Darwin'),mock.patch.object(d.platform,'machine',return_value='x86_64'),mock.patch.object(d.base,'git',side_effect=AssertionError('must not inherit environment')),mock.patch.object(ci.subprocess,'run',side_effect=inspect_child),self.assertRaises(ApprovedStop):
    d.main(ci=Adapter())
   self.assertEqual(observed,[True])
 

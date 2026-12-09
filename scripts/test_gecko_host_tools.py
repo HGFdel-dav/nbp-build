@@ -43,7 +43,7 @@ class Base(unittest.TestCase):
   self.home=self.root/'home';self.home.mkdir();self.work=self.root/'work';self.work.mkdir();self.tree=self.root/'firefox';self.tree.mkdir()
   self.config=self.work/'minis.mozconfig';self.config.write_text('test iOS config\n')
   self.env={'HOME':str(self.home),'PATH':'/usr/bin:/bin','CI':'true','MINIS_GECKO_CI_BUILD_APPROVED':'1','MOZCONFIG':str(self.config)}
-  for patch in (mock.patch.object(h.platform,'system',return_value='Darwin'),mock.patch.object(h.platform,'machine',return_value='arm64'),mock.patch.object(h.http.client,'HTTPSConnection',side_effect=AssertionError('offline: network forbidden'))):patch.start();self.addCleanup(patch.stop)
+  for patch in (mock.patch.object(h.platform,'system',return_value='Darwin'),mock.patch.object(h.platform,'machine',return_value='x86_64'),mock.patch.object(h.http.client,'HTTPSConnection',side_effect=AssertionError('offline: network forbidden'))):patch.start();self.addCleanup(patch.stop)
   self.out=io.StringIO();c=contextlib.redirect_stdout(self.out);c.__enter__();self.addCleanup(c.__exit__,None,None,None)
   h._CANCEL=0;self.addCleanup(setattr,h,'_CANCEL',0)
  def existing(self):
@@ -64,7 +64,7 @@ class Preparation(Base):
  def test_wrong_host_missing_grant_zero_work(self):
   for changes in ({'CI':'false'},{'MINIS_GECKO_CI_BUILD_APPROVED':'0'}):
    with self.subTest(changes=changes),self.assertRaises(h.Stop):h.prepare_rust(self.work,{**self.env,**changes},FakeCommands(self.home))
-  with mock.patch.object(h.platform,'machine',return_value='x86_64'),self.assertRaises(h.Stop):self.prep()
+  with mock.patch.object(h.platform,'machine',return_value='arm64'),self.assertRaises(h.Stop):self.prep()
   with mock.patch.object(h.platform,'system',return_value='Linux'),self.assertRaises(h.Stop):self.prep()
   self.assertFalse((self.work/'host-tools').exists())
  def test_environment_drops_flags_overrides_and_credentials(self):
@@ -91,7 +91,7 @@ class Preparation(Base):
   self.assertIsNone(h.probe(str(up),cargo,rh,h.clean_env(self.env),FakeCommands(self.home,bad={'resolve_cargo':str(other/'bin/cargo')+'\n'}),self.work))
  def test_rust_wrong_architecture_or_commit_rejected(self):
   up,cargo,rh,root=self.existing();good=FakeCommands(self.home).run('rustc_identity',[],{**self.env,'RUSTUP_HOME':str(rh)},self.work)[1]
-  for bad in (good.replace(h.HOST,'x86_64-apple-darwin'),good.replace(h.RUST_COMMIT,'0'*40)):
+  for bad in (good.replace(h.HOST,'aarch64-apple-darwin'),good.replace(h.RUST_COMMIT,'0'*40)):
    self.assertIsNone(h.probe(str(up),cargo,rh,h.clean_env(self.env),FakeCommands(self.home,bad={'rustc_identity':bad}),self.work))
  def test_stated_target_without_actual_library_rejected(self):
   up,cargo,rh,root=self.existing();(root/'lib/rustlib'/h.TARGET/'lib/libstd-fake.rlib').unlink()
@@ -277,7 +277,7 @@ class Additional(Base):
  def test_configure_readback_type_location_and_version_gates(self):
   self.existing();sel=self.prep();f=self.work/'config.json'
   base={'topsrcdir':str(self.tree),'topobjdir':str(self.tree/'obj-minis-gecko'),'mozconfig':{'path':str(self.config)},'substs':dict(RUSTC=sel['env']['RUSTC'],CARGO=sel['env']['CARGO'],RUSTC_VERSION=h.RUST,RUST_TARGET=h.TARGET,RUST_HOST_TARGET=h.HOST,**{k:'selected' for k in ('CC','CXX','HOST_CC','HOST_CXX','CBINDGEN','NODEJS')})}
-  for key,value in [('topsrcdir','/wrong'),('topobjdir','/wrong'),('mozconfig',{'path':'/wrong'}),('substs',[]),('substs',{**base['substs'],'RUSTC_VERSION':'1.99.0'}),('substs',{**base['substs'],'RUST_HOST_TARGET':'x86_64-apple-darwin'})]:
+  for key,value in [('topsrcdir','/wrong'),('topobjdir','/wrong'),('mozconfig',{'path':'/wrong'}),('substs',[]),('substs',{**base['substs'],'RUSTC_VERSION':'1.99.0'}),('substs',{**base['substs'],'RUST_HOST_TARGET':'aarch64-apple-darwin'})]:
    f.write_text(json.dumps({**base,key:value}))
    with self.subTest(key=key),self.assertRaises(h.Stop):h.configure_readback(f,sel,self.tree,self.config)
  def test_public_process_failure_categories_do_not_leak_output(self):

@@ -157,7 +157,7 @@ class EvidenceTests(unittest.TestCase):
             entry=dict(path='scripts/nbp_private_entry.py', sha256='d' * 64),
             evidence_entry=dict(path='scripts/nbp_private_evidence.py', sha256='e' * 64),
             approval='build:' + SHA + ':' + CONTROL_SHA, delivery_approval='static-only:' + SHA,
-            image=dict(os_version='15.8.2', os_build='24H232', image_version='20261130.0572.1',
+            image=dict(os_version='15.7.9', os_build='24G830', image_version='20260824.0482.1',
                 xcode_version='26.0.1', xcode_build='17A400', developer_dir='/Applications/Xcode_26.0.1.app/Contents/Developer'),
             max_seconds=3600, log_limit_bytes=536870912,
             runtime=dict(run_id='12345', run_attempt=1, private_root=str(self.root), source_root=str(self.root / 'source'),

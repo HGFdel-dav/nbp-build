@@ -51,6 +51,47 @@ _LINE = re.compile(
     r'exit=(?P<exit>[01]))')
 
 
+T10_POINTS = frozenset(('setup','invoke','token','poison','status','stdout',
+                        'stop','redirect','count','last','done'))
+_T10_KEYS = frozenset(('id','at','kind','rc','n','m','last','redirect'))
+_T10_LINE = re.compile(
+    r'NBP_C054 v=1 ticket=(?P<ticket>[1-9][0-9]{0,3}) event=t10(?:'
+    r'begin case=(?P<begin>0[1-8])|end case=(?P<end>0[1-8]) at=(?P<at>' +
+    '|'.join(sorted(T10_POINTS)) + r') kind=(?P<kind>' + '|'.join(sorted(_KINDS)) +
+    r') rc=(?P<rc>-1|0|[1-9][0-9]{0,2}) n=(?P<n>0|[1-9][0-9]?)'
+    r' m=(?P<m>0|[1-9][0-9]?) last=(?P<last>[01]) redirect=(?P<redirect>[01]))')
+
+
+def validate_t10_row(row):
+    if not _exact(row, _T10_KEYS):return False
+    if type(row['id']) is not str or row['id'] not in tuple(f'{n:02d}' for n in range(1,9)):return False
+    if type(row['at']) is not str or row['at'] not in T10_POINTS:return False
+    if type(row['kind']) is not str or row['kind'] not in _KINDS:return False
+    if not (_integer(row['rc'],-1,255) and _integer(row['n'],0,63) and _integer(row['m'],0,row['n'])):return False
+    if type(row['last']) is not bool or type(row['redirect']) is not bool:return False
+    if row['last'] and not row['m']:return False
+    if row['kind']=='none':
+        return (row['at']=='done' and row['rc']==1 and row['m']==1 and row['last']
+                and (row['id'] not in ('03','04','06') or row['redirect']))
+    return row['at']!='done'
+
+
+def _validate_t10(value, cases, active):
+    if not _exact(value, frozenset(('cases','active'))):return False
+    rows=value['cases'];current=value['active']
+    if type(rows) is not list or len(rows)>8:return False
+    for number,row in enumerate(rows,1):
+        if not validate_t10_row(row) or row['id']!=f'{number:02d}':return False
+    if current is not None:
+        if type(current) is not str or len(rows)>=8 or current!=f'{len(rows)+1:02d}' or active!='t10':return False
+    outer=next((case for case in cases if case['id']=='t10'),None)
+    if outer is None:return active=='t10'
+    if current is not None:return False
+    if outer['outcome']=='pass':return len(rows)==8 and all(row['kind']=='none' for row in rows)
+    if any(row['kind'] not in ('none',) for row in rows):return outer['outcome'] in _BAD_OUTCOMES
+    return True  # setup/teardown may fail outside a subcase
+
+
 def _exact(value, keys):
     return (type(value) is dict and all(type(key) is str for key in value)
             and frozenset(value) == keys)
@@ -98,9 +139,9 @@ def validate_c054(value):
     finish observed, regardless of a journal end. A complete observation can
     contain failed tests: coverage is NOT success, authorization or provenance.
     """
-    if not _exact(value, _KEYS):
+    if type(value) is not dict or not _integer(value.get('schema'), 1, 2):
         return False
-    if not _integer(value['schema'], 1, 1):
+    if not _exact(value, _KEYS | ({'t10'} if value['schema']==2 else set())):
         return False
     if type(value['source']) is not str or value['source'] != 'private_log_derived':
         return False
@@ -111,7 +152,7 @@ def validate_c054(value):
     if type(cases) is not list or len(cases) > 16:
         return False
     if coverage == 'unavailable':
-        return (value['ticket'] is None and value['python'] is None and not cases
+        return (value['schema']==1 and value['ticket'] is None and value['python'] is None and not cases
                 and value['active'] is None and value['exit_code'] is None)
     if not _integer(value['ticket'], 1, 4095) or not _runtime(value['python']):
         return False
@@ -129,6 +170,8 @@ def validate_c054(value):
     if active is not None:
         if type(active) is not str or active not in CASE_IDS or active in seen:
             return False
+    if value['schema']==2 and not _validate_t10(value['t10'],cases,active):
+        return False
     if code is None:
         return coverage == 'partial'
     if not _integer(code, 0, 1) or code != _exit(cases) or active is not None:
@@ -147,11 +190,29 @@ class C054Trace:
         self._cases = []
         self._active = None
         self._exit_code = None
+        self._t10 = None
+        self._t10_active = None
 
     def _invalidate(self):
         self._valid = False
         self._ticket = self._python = self._active = self._exit_code = None
         self._cases.clear()
+        self._t10 = self._t10_active = None
+
+    def _feed_t10(self, match):
+        if (int(match['ticket']) != self._ticket or self._python is None or
+                self._active != 't10'):
+            self._invalidate();return
+        if self._t10 is None:self._t10=[]
+        if match['begin'] is not None:
+            if self._t10_active is not None or match['begin'] != f'{len(self._t10)+1:02d}':
+                self._invalidate();return
+            self._t10_active=match['begin'];return
+        row=dict(id=match['end'],at=match['at'],kind=match['kind'],rc=int(match['rc']),
+                 n=int(match['n']),m=int(match['m']),last=match['last']=='1',redirect=match['redirect']=='1')
+        if self._t10_active!=row['id'] or not validate_t10_row(row):
+            self._invalidate();return
+        self._t10.append(row);self._t10_active=None
 
     def feed(self, line):
         """Consume an exact ASCII marker or ignore a non-marker line; return None."""
@@ -164,6 +225,10 @@ class C054Trace:
             return
         if len(line) > 256 or not line.isascii() or self._exit_code is not None:
             self._invalidate()
+            return
+        detail = _T10_LINE.fullmatch(line)
+        if detail is not None:
+            self._feed_t10(detail)
             return
         match = _LINE.fullmatch(line)
         if match is None:
@@ -191,7 +256,10 @@ class C054Trace:
             self._active = case_id
         elif match['result'] is not None:
             case_id, outcome, kind = match['result'], match['outcome'], match['kind']
-            if self._active != case_id or not _pair(outcome, kind):
+            if (self._active != case_id or not _pair(outcome, kind) or
+                    (case_id=='t10' and self._t10 is not None and not _validate_t10(
+                        dict(cases=self._t10,active=self._t10_active),
+                        [dict(id=case_id,outcome=outcome,kind=kind)],None))):
                 self._invalidate()
                 return
             self._cases.append(dict(id=case_id, outcome=outcome, kind=kind))
@@ -238,4 +306,7 @@ class C054Trace:
                       ticket=self._ticket, python=list(self._python),
                       cases=[dict(case) for case in self._cases],
                       active=self._active, exit_code=self._exit_code)
+        if self._t10 is not None:
+            result['schema']=2
+            result['t10']=dict(cases=[dict(row) for row in self._t10],active=self._t10_active)
         return result if validate_c054(result) else _unavailable()

@@ -62,7 +62,7 @@ def render(build_status,failure,early,command=None,c054=None):
     if c054 is not None:
         from nbp_c054_trace import validate_c054
         need(command is not None and validate_c054(c054))
-        value['schema']=3;value['c054']=c054
+        value['schema']=4 if c054['schema']==2 else 3;value['c054']=c054
     body=PREFIX+json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=True)
     need(len(body.encode('ascii'))<=4096)
     return body
@@ -72,10 +72,10 @@ def validate_body(body):
     def pairs(items):
         out=dict(items);need(len(out)==len(items));return out
     value=json.loads(body[len(PREFIX):],object_pairs_hook=pairs)
-    need(type(value) is dict and type(value.get('schema')) is int and value['schema'] in (1,2,3))
+    need(type(value) is dict and type(value.get('schema')) is int and value['schema'] in (1,2,3,4))
     keys={'schema','build_status','failure','early','delivery'}
     if value['schema']>=2:keys.add('command')
-    if value['schema']==3:keys.add('c054')
+    if value['schema']>=3:keys.add('c054')
     need(set(value)==keys)
     need(value['delivery'] == {'state':'unconfirmed_at_creation'})
     command=value.get('command')
@@ -83,7 +83,7 @@ def validate_body(body):
         from nbp_delivery_status import validate_command
         need(validate_command(command))
     c054=value.get('c054')
-    if value['schema']==3:
+    if value['schema']>=3:
         from nbp_c054_trace import validate_c054
         need(validate_c054(c054))
     need(render(value['build_status'],value['failure'],value['early'],command,c054)==body)

@@ -24,14 +24,38 @@ struct MCPIntegrationsView: View {
     @State private var toolsServer: MCPServerConfig?
     /// One-shot consumption of initialEditServerId.
     @State private var consumedInitialEdit = false
+    @State private var hostAccessEnabled = false
+    @State private var alwaysAllowRunCommand = false
+    @State private var showRunCommandWarning = false
 
     var body: some View {
         List {
             Section {
                 Toggle("允许 AI 操作手机（主机命令）", isOn: Binding(
-                    get: { HostAccessPermission.isEnabled },
-                    set: { HostAccessPermission.setEnabled($0) }
+                    get: { hostAccessEnabled },
+                    set: { enabled in
+                        HostAccessPermission.setEnabled(enabled)
+                        hostAccessEnabled = HostAccessPermission.isEnabled
+                        if !hostAccessEnabled { alwaysAllowRunCommand = false }
+                    }
                 ))
+                Toggle("终端命令始终允许（免逐次确认）", isOn: Binding(
+                    get: { alwaysAllowRunCommand },
+                    set: { enabled in
+                        guard enabled != alwaysAllowRunCommand else { return }
+                        guard HostAccessPermission.isEnabled else { return }
+                        if !enabled {
+                            HostAccessPermission.setCommandExecutionAlwaysAllowed(false)
+                            alwaysAllowRunCommand = false
+                        } else if HostAccessPermission.hasAcknowledgedCommandExecutionWarning {
+                            HostAccessPermission.setCommandExecutionAlwaysAllowed(true)
+                            alwaysAllowRunCommand = true
+                        } else {
+                            showRunCommandWarning = true
+                        }
+                    }
+                ))
+                .disabled(!hostAccessEnabled)
                 NavigationLink {
                     MiniSightSettingsView()
                 } label: {
@@ -40,7 +64,7 @@ struct MCPIntegrationsView: View {
             } header: {
                 Text("Minis 内置工具")
             } footer: {
-                Text("默认只放行只读操作（截图、列 App、读日志、读文件）。终端命令、写文件、装/卸 App、点击控制要被拦截，需打开上面的总开关；每条危险命令仍会单独确认。操作指示器决定 AI 操作手机时显示胶囊还是会动的桌宠。")
+                Text("默认只放行只读操作（截图、列 App、读日志、读文件）。终端命令、写文件、装/卸 App、点击控制需要打开上面的总开关。开启“终端命令始终允许”后，仅明确识别的 MCP run_command 不再逐条确认；它仍受总开关约束。run_command 本身可读取、修改或删除文件，也可能操作设备；单独调用的写文件、卸载 App 等其他危险工具仍逐条确认。操作指示器决定 AI 操作手机时显示胶囊还是会动的桌宠。")
             }
 
             if store.servers.isEmpty {
@@ -79,12 +103,30 @@ struct MCPIntegrationsView: View {
         }
         .navigationTitle(Text("MCP Integrations"))
         .navigationBarTitleDisplayMode(.inline)
+        .alert("风险提示", isPresented: $showRunCommandWarning) {
+            Button("我了解，开启", role: .destructive) {
+                HostAccessPermission.confirmCommandExecutionAlwaysAllowed()
+                alwaysAllowRunCommand = true
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("开启后，明确识别的 MCP run_command 将不再逐条弹窗。它可读取、修改或删除文件，也可能操作设备。仍需保持“允许 AI 操作手机（主机命令）”开启；单独调用的写文件、卸载 App 等危险工具仍逐条确认。此风险说明只在首次开启时弹出。")
+        }
         // [T-ios-mcp-list-reload-on-appear] Re-read servers.json on appear so a
         // server written by minis-mcp-cli after launch shows up without an app
         // restart (MCPStore.load() otherwise runs only in init). Mirrors
         // SkillsManagementView's .onAppear { store.reload() }.
         .onAppear {
             store.load()
+            hostAccessEnabled = HostAccessPermission.isEnabled
+            if hostAccessEnabled {
+                alwaysAllowRunCommand = HostAccessPermission.isCommandExecutionAlwaysAllowed
+            } else {
+                if HostAccessPermission.isCommandExecutionAlwaysAllowed {
+                    HostAccessPermission.setCommandExecutionAlwaysAllowed(false)
+                }
+                alwaysAllowRunCommand = false
+            }
             // [T-mcp-oauth-deeplink] Deep-linked server → open its edit form
             // once. Slightly deferred so the sheet presents after the push
             // animation settles (presenting during the transition is dropped

@@ -1,4 +1,4 @@
-"""Gecko host preparation, used ONLY by explicitly approved Darwin arm64 CI.
+"""Gecko host preparation, used ONLY by explicitly approved Darwin x86_64 CI.
 No shell profile edits, global default changes, fallback version, mirror or retry.
 Pinned installer/manifest: fixed Firefox9c70d5d mozboot + Rust release metadata.
 Tests exercise this module with disposable fake tools; no local Apple builds.
@@ -6,14 +6,14 @@ Tests exercise this module with disposable fake tools; no local Apple builds.
 from pathlib import Path
 import hashlib,http.client,json,os,platform,re,selectors,signal,stat,subprocess,sys,time
 RUST='1.100.0'
-HOST='aarch64-apple-darwin'
+HOST='x86_64-apple-darwin'
 TARGET='aarch64-apple-ios'
 TOOLCHAIN=RUST+'-'+HOST
 RUSTUP='1.29.0'
 RUST_COMMIT='0ef1bc386059596dada8fb65b50425aab2ea637a'
 CARGO_COMMIT_PREFIX='3acc79c0c'
-INSTALLER_PATH='/rustup/archive/1.29.0/aarch64-apple-darwin/rustup-init'
-INSTALLER_SHA='aeb4105778ca1bd3c6b0e75768f581c656633cd51368fa61289b6a71696ac7e1'
+INSTALLER_PATH='/rustup/archive/1.29.0/x86_64-apple-darwin/rustup-init'
+INSTALLER_SHA='33cf85df9142bc6d29cbc62fa5ca1d4c29622cddb55213a4c1a43c457fb9b2d7'
 MANIFEST_PATH='/dist/channel-rust-1.100.0.toml'
 MANIFEST_SHA='3051e859570f64a8c5acb9d09e87425db52c7d97287c67e8f6d57d7d34ef9258'
 OUTPUT_LIMIT=256*1024
@@ -38,7 +38,7 @@ def save(path,value):
  fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
  with os.fdopen(fd,'wb') as f:f.write(raw)
 def gate(env):
- need(platform.system()=='Darwin' and platform.machine()=='arm64','approved_Darwin_arm64_required')
+ need(platform.system()=='Darwin' and platform.machine()=='x86_64','approved_Darwin_x86_64_required')
  need(env.get('CI')=='true' and env.get('MINIS_GECKO_CI_BUILD_APPROVED')=='1','explicit_CI_build_grant_required')
  need(sys.version_info>=(3,10),'Python_3_10_required')
 def clean_env(original):
@@ -129,7 +129,7 @@ def executable(path):
 def candidates(original):
  import shutil
  cargo=absolute_home(original.get('CARGO_HOME'),str(Path(original['HOME'])/'.cargo'))
- values=[shutil.which('rustup',path=original.get('PATH',os.defpath)),str(cargo/'bin/rustup'),'/opt/homebrew/opt/rustup/bin/rustup','/opt/homebrew/bin/rustup']
+ values=[shutil.which('rustup',path=original.get('PATH',os.defpath)),str(cargo/'bin/rustup'),'/usr/local/opt/rustup/bin/rustup','/usr/local/bin/rustup']
  result=[]
  for value in values:
   if value and executable(value) and str(Path(value).absolute()) not in result:result.append(str(Path(value).absolute()))

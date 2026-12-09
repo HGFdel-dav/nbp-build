@@ -181,7 +181,7 @@ class IntegrationTests(unittest.TestCase):
 class OrderingTests(unittest.TestCase):
  # Execute the actual driver's stage with offline leaf callbacks, not a second
  # copy of its ordering. The real child and cancellation tests remain in c165.
- DIAGNOSTICS=('test_nbp_diagnostic_journal.py','test_nbp_diagnostic_runner.py','test_nbp_diagnostic_evidence.py','test_nbp_diagnostic_process.py','test_nbp_early_diagnostic.py','test_nbp_evidence_note.py','test_nbp_evidence_paths.py','test_nbp_delivery_status.py','test_nbp_delivery_retention.py','test_nbp_c054_trace.py','test_nbp_c054_result.py','test_nbp_c054_process.py')
+ DIAGNOSTICS=('test_nbp_diagnostic_journal.py','test_nbp_diagnostic_runner.py','test_nbp_diagnostic_evidence.py','test_nbp_diagnostic_process.py','test_nbp_early_diagnostic.py','test_nbp_evidence_note.py','test_nbp_evidence_paths.py','test_nbp_delivery_status.py','test_nbp_delivery_retention.py','test_nbp_c054_trace.py','test_nbp_c054_result.py','test_nbp_c054_process.py','test_nbp_c054_t10.py','test_nbp_intel_host_20261209.py','test_nbp_intel_integration_20261209.py')
  def stage(self,fail=None,cancel=False,private=True,gecko=True):
   import contextlib,subprocess
   from types import SimpleNamespace

@@ -434,6 +434,7 @@ extension AIChatViewModel {
             let needsHostApproval = (HostAccessPermission.isDangerous(command)
                 || MiniSightSignal.requiresHostApproval(command))
                 && !HostAccessPermission.isReadOnlyShell(command)
+            let autoApproveMCPRunCommand = HostAccessPermission.shouldSkipCommandExecutionConfirmation(for: command)
             if needsHostApproval && !HostAccessPermission.isEnabled {
                 let msg = "Error: 这条会改设备（终端/写文件/装卸/改系统设置），主机权限未开启。只读和点击操作不受影响。要执行请到 设置 → MCP 集成 → Minis 内置工具 打开「允许 AI 操作手机」。"
                 ctLogger.info("[HostAccess] blocked dangerous MCP command: master switch off")
@@ -454,7 +455,7 @@ extension AIChatViewModel {
                 ? MiniSightSignal.shared.begin(phase: .waiting, tool: tu.name, args: argsJson) : nil
             defer { if let sightToken { MiniSightSignal.shared.end(sightToken) } }
 
-            if needsHostApproval {
+            if needsHostApproval && !autoApproveMCPRunCommand {
                 if let sightToken { MiniSightSignal.shared.update(sightToken, phase: .pendingApproval) }
                 let approved = await MiniSightConfirmBridge.confirm(command: command)
                 try Task.checkCancellation()

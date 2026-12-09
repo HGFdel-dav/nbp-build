@@ -2,8 +2,7 @@
 # -*- coding: utf-8 -*-
 """Contract tests: [T-115-ask-card] 提问卡片 (App Store 1.15 "向用户提问").
 
-Official spec: 助手在对话中用卡片提问/请求确认；多题逐题作答；没有"始终
-允许"；超时返回未确认。Voice answering and in-notification answering are
+Official spec: 助手在对话中用卡片提问/请求确认；多题逐题作答；ask_user 卡片本身没有“始终允许”记忆选项（与 MCP 终端命令偏好分开）；超时返回未确认。Voice answering and in-notification answering are
 NOT in this port (iOS 15.5 constraints) — the card UI, inline answers,
 cancel and the 10-minute timeout are.
 """
@@ -108,8 +107,13 @@ check("toolDescription covers card", re.search(r"case \.questionCard:\s*return A
 check("no LabeledContent in card view", "LabeledContent" not in qcv)
 check("no PageTabViewStyle in card view", "PageTabViewStyle" not in qcv)
 
-# 12) Negative: no always-allow concept added anywhere.
-check("no 'always allow' persisted", "alwaysAllow" not in ct and "AlwaysAllow" not in ct)
+# 12) Persistent host-command approval is a separate MCP setting; ask_user
+# itself still has no persistent allow/approval preference.
+ask_user_dispatch = ct.split('case "ask_user":', 1)[1].split('case "shell_execute":', 1)[0]
+check("ask_user does not use a persistent host-command allow setting",
+      "HostAccessPermission" not in ask_user_dispatch
+      and "alwaysAllow" not in ask_user_dispatch
+      and "AlwaysAllow" not in ask_user_dispatch)
 
 # 13) [T-115-ask-alert] Waiting question stays discoverable outside its chat.
 life = read("src/ios/Agent/Chat/ChatLifecycleSupport.swift")

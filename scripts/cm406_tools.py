@@ -3,7 +3,7 @@ import hashlib, os, pathlib, plistlib, shutil, stat, subprocess, tarfile, tempfi
 P = pathlib.Path
 SDK_COMMIT='4a48e5409f8ea6ac422c44d91b86fa0f8ae010ff'
 SDK_TREE='9ed26fdef09a5185a8d3fb4ebb35c79c749dac6c'
-GO_VERSION='go1.26.1'; GO_SHA='353df43a7811ce284c8938b5f3c7df40b7bfb6f56cb165b150bc40b5e2dd541f'
+GO_VERSION='go1.26.1'; GO_SHA='65773dab2f8cc4cd23d93ba6d0a805de150ca0b78378879292be0b903b8cdd08'
 
 def git_object(kind,data):
     return hashlib.sha1(kind+b' '+str(len(data)).encode()+b'\0'+data).digest()
@@ -45,14 +45,14 @@ def device_sdk(cache,work,env):
 
 def go_bin(cache,work,env):
     def version(exe):return subprocess.check_output([str(exe),'version'],env={**env,'GOTOOLCHAIN':'local'},text=True).strip()
-    host=shutil.which('go',path=env.get('PATH')); want='go version '+GO_VERSION+' darwin/arm64'
+    host=shutil.which('go',path=env.get('PATH')); want='go version '+GO_VERSION+' darwin/amd64'
     if host and version(host)==want:return str(P(host).parent)
-    cache=(cache/'go-archive');cache.mkdir(parents=True,exist_ok=True); archive=cache/(GO_VERSION+'-darwin-arm64.tar.gz')
+    cache=(cache/'go-archive');cache.mkdir(parents=True,exist_ok=True); archive=cache/(GO_VERSION+'-darwin-amd64.tar.gz')
     if not archive.is_file() or archive.is_symlink() or hashfile(archive).hex()!=GO_SHA:
         print('Fetching pinned Go toolchain, verifying SHA256',flush=True)
         with tempfile.NamedTemporaryFile(dir=cache,delete=False) as out:
             tmp=P(out.name)
-            with urllib.request.urlopen('https://go.dev/dl/'+GO_VERSION+'.darwin-arm64.tar.gz',timeout=65) as r:shutil.copyfileobj(r,out,1024*1024)
+            with urllib.request.urlopen('https://go.dev/dl/'+GO_VERSION+'.darwin-amd64.tar.gz',timeout=65) as r:shutil.copyfileobj(r,out,1024*1024)
         if hashfile(tmp).hex()!=GO_SHA:tmp.unlink();raise ValueError('Go archive hash mismatch')
         os.replace(tmp,archive)
     # Authenticated upstream tar only; no secrets/cache state copied into the install.

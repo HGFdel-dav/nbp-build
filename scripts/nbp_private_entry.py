@@ -9,7 +9,7 @@ from nbp_early_diagnostic import phase
 
 def main():
  with phase('entry.host'):
-  ci.need(platform.system()=='Darwin' and platform.machine()=='arm64','host_not_approved')
+  ci.need(platform.system()=='Darwin' and platform.machine()=='x86_64','host_not_approved')
  with phase('entry.context'):
   context=ci.from_environment(Path.cwd(),os.environ)
  with phase('entry.authorize'):

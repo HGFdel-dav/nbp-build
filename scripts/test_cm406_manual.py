@@ -35,7 +35,7 @@ class Contracts(unittest.TestCase):
         actual=shape(); events=[];old=Path.cwd();secrets=('Z_FAKE_406', 'static-only:'+SHA)
         with tempfile.TemporaryDirectory() as td,contextlib.ExitStack() as st:
             root=Path(td);p=root/'src/ios/Configs';p.mkdir(parents=True);(p/'ProviderCustomization.xcconfig.example').write_text('test');(root/'scripts').mkdir();(root/'scripts/cm406_xcrun.sh').write_text(':');os.chdir(td);st.callback(os.chdir,old)
-            st.enter_context(mock.patch.dict(os.environ,{'PATH':'/usr/bin:/bin','HOME':td,'CM_BUILD_DIR':td,'CM_TRIGGER_SOURCE':'api','CM_COMMIT':SHA,'CM_REPO_SLUG':d.REPO,'CM_BRANCH':d.BRANCH,'MINIS_GECKO_COMPAT_BUILD':'1',d.TOKEN:secrets[0],d.APPROVE:secrets[1]},clear=True));st.enter_context(mock.patch.object(d.platform,'system',return_value='Darwin'));st.enter_context(mock.patch.object(d.platform,'machine',return_value='arm64'))
+            st.enter_context(mock.patch.dict(os.environ,{'PATH':'/usr/bin:/bin','HOME':td,'CM_BUILD_DIR':td,'CM_TRIGGER_SOURCE':'api','CM_COMMIT':SHA,'CM_REPO_SLUG':d.REPO,'CM_BRANCH':d.BRANCH,'MINIS_GECKO_COMPAT_BUILD':'1',d.TOKEN:secrets[0],d.APPROVE:secrets[1]},clear=True));st.enter_context(mock.patch.object(d.platform,'system',return_value='Darwin'));st.enter_context(mock.patch.object(d.platform,'machine',return_value='x86_64'))
             def input_gate(root,head):
                 if fail=='exact-inputs':raise ValueError('simulated exact input mismatch')
                 return 0
@@ -65,7 +65,7 @@ class Contracts(unittest.TestCase):
                 if 'scripts/cm406_nio155.py' in a:
                     self.assertIn(a[-1],('restore-upstream','verify-upstream'));self.assertEqual(env['MINIS_IOS_SDK'],'/stock/iPhoneOS26.0.sdk')
                 self.assertNotIn('scripts/cm406_xcode_sdk.py',a)
-                if 'scripts/app_release_validation.py' in a:Path(env['GITHUB_ENV']).write_text('APP_MODE=build\nAPP_BUILD=423\nAPP_IPA=Minis-1.16-build423-iOS15.5.ipa\nAPP_PUBLISH_ALLOWED=0\n')
+                if 'scripts/app_release_validation.py' in a:Path(env['GITHUB_ENV']).write_text('APP_MODE=build\nAPP_BUILD=424\nAPP_IPA=Minis-1.16-build424-iOS15.5.ipa\nAPP_PUBLISH_ALLOWED=0\n')
                 if fail and fail in a:raise ValueError('simulated step failure')
                 return mock.Mock(returncode=cache_result if a[-1]=='restore' else 0)
             def shell(body,env):

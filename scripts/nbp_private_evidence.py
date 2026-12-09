@@ -173,7 +173,7 @@ def context(path):
              and not set(p.split('/')).intersection({'', '.', '..'}) and '\x00' not in p
              and match('[0-9a-f]{64}', c[key]['sha256']))
     shape(c['image'], 'os_version os_build image_version xcode_version xcode_build developer_dir')
-    need(c['image'] == dict(os_version='15.8.2', os_build='24H232', image_version='20261130.0572.1',
+    need(c['image'] == dict(os_version='15.7.9', os_build='24G830', image_version='20260824.0482.1',
          xcode_version='26.0.1', xcode_build='17A400', developer_dir='/Applications/Xcode_26.0.1.app/Contents/Developer'))
     need(type(c['max_seconds']) is int and c['max_seconds'] == 3600
          and type(c['log_limit_bytes']) is int and c['log_limit_bytes'] == 536870912)

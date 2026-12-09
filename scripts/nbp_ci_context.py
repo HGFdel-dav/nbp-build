@@ -8,7 +8,7 @@ BRANCH='ios15-160652-four-features'
 CONTROL='HGFdel-dav/nbp-build';CONTROL_ID=1485508175
 REF='refs/heads/main';WORKFLOW=CONTROL+'/.github/workflows/manual.yml@'+REF
 CONTROL_FILES=('GITHUB_ENV','GITHUB_OUTPUT','GITHUB_STATE','GITHUB_STEP_SUMMARY','GITHUB_PATH')
-IMAGE={'os_version':'15.8.2','os_build':'24H232','image_version':'20261130.0572.1','xcode_version':'26.0.1','xcode_build':'17A400','developer_dir':'/Applications/Xcode_26.0.1.app/Contents/Developer'}
+IMAGE={'os_version':'15.7.9','os_build':'24G830','image_version':'20260824.0482.1','xcode_version':'26.0.1','xcode_build':'17A400','developer_dir':'/Applications/Xcode_26.0.1.app/Contents/Developer'}
 IDENTITY=('GITHUB_ACTIONS','GITHUB_EVENT_NAME','GITHUB_REPOSITORY','GITHUB_REPOSITORY_ID','GITHUB_REF','GITHUB_SHA','GITHUB_WORKFLOW_SHA','GITHUB_WORKFLOW_REF','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT','RUNNER_OS','RUNNER_ARCH','ImageVersion')
 class Refusal(ValueError):pass
 
@@ -52,7 +52,7 @@ def digest(p):
 def load(root,env):
  need(not any(k.startswith('CM_') for k in env),'mixed_CI_context_refused')
  need(env.get('GITHUB_ACTIONS')=='true' and env.get('GITHUB_EVENT_NAME')=='workflow_dispatch','trusted_manual_GitHub_context_required')
- need(env.get('RUNNER_OS')=='macOS' and env.get('RUNNER_ARCH')=='ARM64','GitHub_arm64_host_required')
+ need(env.get('RUNNER_OS')=='macOS' and env.get('RUNNER_ARCH')=='X64','GitHub_x64_host_required')
  path=env.get('NBP_CONTEXT_FILE');need(isinstance(path,str) and path,'private_context_missing')
  raw=regular(path);cfg=json.loads(raw,object_pairs_hook=unique)
  need(type(cfg) is dict and type(cfg.get('schema')) is int and cfg['schema']==1,'private_context_schema')
@@ -106,7 +106,7 @@ class Context:
   need(env.get('OPENMINIS_PRIVATE_DELIVERY_APPROVAL')==current['delivery_approval'] and bool(env.get('OPENMINIS_PRIVATE_ARTIFACT_TOKEN')),'private_delivery_grant_missing')
   need(env.get('MINIS_GECKO_COMPAT_BUILD')=='1' and env.get('MINIS_GECKO_COMPAT_APPROVAL')=='build:'+head,'full_engine_grant_missing')
  def verify_host(self,env):
-  need(platform.system()=='Darwin' and platform.machine()=='arm64','Apple_silicon_host_required')
+  need(platform.system()=='Darwin' and platform.machine()=='x86_64','Intel_host_required')
   for flag,value in (('-productVersion',IMAGE['os_version']),('-buildVersion',IMAGE['os_build'])):
    need(subprocess.check_output(['/usr/bin/sw_vers',flag],env=env,text=True).splitlines()==[value],'GitHub_macOS_image_mismatch')
   need(env.get('ImageVersion')==IMAGE['image_version'] and env.get('DEVELOPER_DIR')==IMAGE['developer_dir'],'GitHub_selected_image_mismatch')

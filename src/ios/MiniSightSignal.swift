@@ -53,6 +53,63 @@ final class MiniSightSignal: @unchecked Sendable {
         return deviceInvocations(command).contains { dangerous.contains($0) }
     }
 
+    /// The opt-in covers only one literal CLI invocation. Unlike the activity
+    /// parser below, approval classification must not ignore heredoc tails,
+    /// substitutions, redirects, command chains or shell startup options.
+    /// Remote JSON in quotes remains data; this never executes or parses it.
+    static func isStandaloneMCPRunCommand(_ command: String) -> Bool {
+        guard isLiteralMCPCommandLine(command) else { return false }
+        let statements = shellStatements(command)
+        guard statements.count == 1, let words = statements.first,
+              let first = words.first else { return false }
+        let name = first
+        if name == "minis-mcp-cli" || name == "/usr/local/bin/minis-mcp-cli" {
+            return words.count >= 4 && words[1] == "call"
+                && !words[2].isEmpty && words[3] == "run_command"
+        }
+        if name == "mcp" {
+            return words.count >= 3 && words[1] == "call" && words[2] == "run_command"
+        }
+        return false
+    }
+
+    /// ASCII shell metacharacters, matched one raw UTF-8 byte at a time.
+    /// Swift Character is an extended grapheme cluster: "\r\n", or ">" plus a
+    /// combining accent, is ONE Character, so a Character-based scan can pass
+    /// a second statement or redirect through this literal gate. Bytes cannot
+    /// merge, so the decision matches what the shell will actually split.
+    private static let literalBannedBytes: Set<UInt8> = [
+        0x0A, 0x0D, 0x3B, 0x7C, 0x26, 0x28, 0x29, 0x3C, 0x3E, 0x60, 0x24, 0x23,
+    ]
+
+    private static func isLiteralMCPCommandLine(_ command: String) -> Bool {
+        guard command.utf8.count <= 65536 else { return false }
+        let bytes = Array(command.utf8)
+        guard !bytes.contains(0) else { return false }
+        var quote: UInt8?
+        var i = 0
+        while i < bytes.count {
+            let b = bytes[i]
+            if b == 0 { return false }
+            if quote == 0x27 {
+                if b == 0x27 { quote = nil }
+            } else if b == 0x5C {
+                guard i + 1 < bytes.count, bytes[i + 1] != 0x0A,
+                      bytes[i + 1] != 0x0D else { return false }
+                i += 1
+            } else if quote == 0x22 {
+                if b == 0x22 { quote = nil }
+                else if b == 0x24 || b == 0x60 { return false }
+            } else if b == 0x27 || b == 0x22 {
+                quote = b
+            } else if literalBannedBytes.contains(b) {
+                return false
+            }
+            i += 1
+        }
+        return quote == nil
+    }
+
     /// Bounded syntax-only recognition, not a shell evaluator/security gate.
     /// Follow visible sh -c/env/timeout wrappers and command chains, but never
     /// scan quoted echo/grep payloads, JSON metadata or opaque script files.
@@ -94,56 +151,73 @@ final class MiniSightSignal: @unchecked Sendable {
                 }
             } else if name == "minis-mcp-cli", words.count >= 4, words[1] == "call",
                       !words[2].isEmpty, !words[3].isEmpty {
-                // The real CLI invocation must include both server and tool.
-                result.append(name)
+                // Classify the decoded tool, including shell quote concatenation.
+                result.append(words[3])
             } else if name == "mcp", words.count >= 3, words[1] == "call",
                       !words[2].isEmpty {
-                // Local wrapper form: mcp call <tool>.
-                result.append(name)
+                // Local wrapper form: mcp call <tool>. Report the ACTUAL tool
+                // name so write_file/uninstall_app hit the same dangerous
+                // classification as the long minis-mcp-cli spelling, instead
+                // of a bare "mcp" that the master gate never matches.
+                result.append(words[2])
             }
         }
         return result
     }
 
+    /// Statement separators as raw ASCII bytes. Same rule as the literal gate:
+    /// the shell splits CRLF and ASCII separators byte-wise, so scanning the
+    /// same bytes is what keeps a hidden second command from being missed.
+    private static let statementSeparatorBytes: Set<UInt8> = [
+        0x0A, 0x0D, 0x3B, 0x7C, 0x26, 0x28, 0x29,
+    ]
+
     private static func shellStatements(_ command: String) -> [[String]] {
-        let chars = Array(command)
+        let bytes = Array(command.utf8)
         var statements: [[String]] = []
         var words: [String] = []
-        var word = ""
-        var quote: Character?
+        var word: [UInt8] = []
+        var quote: UInt8?
         var started = false
         var i = 0
         func finishWord() {
-            if started { words.append(word); word = ""; started = false }
+            if started { words.append(String(decoding: word, as: UTF8.self)); word = []; started = false }
         }
         func finishStatement() {
             finishWord()
             if !words.isEmpty { statements.append(words); words = [] }
         }
-        while i < chars.count {
-            let c = chars[i]
-            if c == "\\", quote != "'", i + 1 < chars.count {
-                i += 1
-                if chars[i] != "\n" { word.append(chars[i]); started = true }
+        while i < bytes.count {
+            let b = bytes[i]
+            if b == 0x5C, quote != 0x27, i + 1 < bytes.count {
+                let next = bytes[i + 1]
+                // In double quotes only $, `, ", backslash and LF are escaped.
+                // Preserve a backslash before every other byte.
+                if quote == 0x22 && ![UInt8(0x24), 0x60, 0x22, 0x5C, 0x0A].contains(next) {
+                    word.append(b); started = true
+                } else {
+                    i += 1
+                    if next != 0x0A { word.append(next); started = true }
+                }
             } else if let q = quote {
-                if c == q { quote = nil } else { word.append(c) }
-            } else if c == "'" || c == "\"" {
-                quote = c
+                if b == q { quote = nil } else { word.append(b) }
+            } else if b == 0x27 || b == 0x22 {
+                quote = b
                 started = true
-            } else if c == "#", !started {
-                while i < chars.count, chars[i] != "\n" { i += 1 }
+            } else if b == 0x23, !started {
+                while i < bytes.count, bytes[i] != 0x0A { i += 1 }
                 finishStatement()
-            } else if c == "<", i + 1 < chars.count, chars[i + 1] == "<" {
+            } else if b == 0x3C, i + 1 < bytes.count, bytes[i + 1] == 0x3C {
                 // Heredoc bodies are data (or opaque scripts), not free-standing
                 // commands. Recognize the head only; never scan their payload.
                 finishStatement()
                 return statements
-            } else if "\n;|&()".contains(c) {
+            } else if statementSeparatorBytes.contains(b) {
                 finishStatement()
-            } else if c.isWhitespace {
+            } else if b == 0x20 || b == 0x09 {
                 finishWord()
             } else {
-                word.append(c)
+                word.append(b)
                 started = true
             }
             i += 1

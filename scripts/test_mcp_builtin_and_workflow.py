@@ -14,14 +14,66 @@ TOOLS = (ROOT / "src/ios/Agent/Chat/AIChatViewModel+ConcurrentTools.swift").read
 gate_path = ROOT / "src/ios/Agent/Chat/SessionWorkflowGate.swift"
 GATE = gate_path.read_text() if gate_path.exists() else ""
 VIEW = (ROOT / "src/ios/Views/Chat/AIChatView.swift").read_text()
+APPROVAL = (ROOT / "src/ios/Views/Chat/MCPApprovalDialog.swift").read_text()
+SIGNAL = (ROOT / "src/ios/MiniSightSignal.swift").read_text()
 
 checks = []
 def ok(cond, name):
     checks.append((name, bool(cond)))
 
 ok("Minis 内置工具" in MCP, "MCP 页有内置工具分组")
-ok("允许 AI 操作手机" in MCP and "HostAccessPermission.isEnabled" in MCP,
-   "主机总开关已移到 MCP")
+ok('Toggle("允许 AI 操作手机（主机命令）"' in MCP
+   and 'get: { hostAccessEnabled }' in MCP
+   and 'hostAccessEnabled = HostAccessPermission.isEnabled' in MCP
+   and 'disabled(!hostAccessEnabled)' in MCP,
+   "主权限状态更新即时联动子开关")
+ok('Toggle("终端命令始终允许（免逐次确认）"' in MCP and "showRunCommandWarning" in MCP,
+   "MCP页提供独立的终端命令免确认开关和首次风险提示")
+ok('permissions.mcpRunCommandAlwaysAllow' in DEV
+   and 'UserDefaults.standard.bool(forKey: commandExecutionAlwaysAllowKey)' in DEV,
+   "命令免确认持久化且缺省关闭")
+ok('commandExecutionWarningAcknowledgedKey' in DEV
+   and 'confirmCommandExecutionAlwaysAllowed()' in MCP
+   and 'Button("取消", role: .cancel)' in MCP,
+   "首次开启要明确确认且支持取消")
+ok('if !on {' in DEV and 'set(false, forKey: commandExecutionAlwaysAllowKey)' in DEV,
+   "关闭主机总权限同步撤销命令免确认")
+ok('static func isStandaloneMCPRunCommand' in SIGNAL
+   and 'isLiteralMCPCommandLine(command)' in SIGNAL
+   and 'statements.count == 1' in SIGNAL
+   and 'words[3] == "run_command"' in SIGNAL
+   and 'words[2] == "run_command"' in SIGNAL
+   and 'let bytes = Array(command.utf8)' in SIGNAL
+   and 'literalBannedBytes.contains(b)' in SIGNAL
+   and 'statementSeparatorBytes.contains(b)' in SIGNAL
+   and 'guard quote == nil else { return [] }' in SIGNAL
+   and 'return quote == nil' in SIGNAL,
+   "只对无Shell复合语法的单一run_command免确认，且按UTF-8字节而非字素簇识别")
+ok('result.append(words[2])' in SIGNAL,
+   "mcp call <tool> 以真实工具名进入同一危险分类")
+ok('let bytes = Array(inner.utf8)' in DEV
+   and 'if bytes.contains(0x0D) { return false }' in DEV
+   and 'String(decoding: scanBytes, as: UTF8.self)' in DEV,
+   "只读判定同样按UTF-8字节切分并拒绝CR")
+mcp_on_appear = MCP.split(".onAppear {", 1)[1].split(".toolbar", 1)[0]
+ok('hostAccessEnabled = HostAccessPermission.isEnabled' in mcp_on_appear
+   and 'HostAccessPermission.setCommandExecutionAlwaysAllowed(false)' in mcp_on_appear
+   and 'alwaysAllowRunCommand = false' in mcp_on_appear,
+   "页面读回总权限并清理主权限关闭后的陈旧偏好")
+ok('static func shouldSkipCommandExecutionConfirmation(for command: String)' in DEV
+   and 'isEnabled && isCommandExecutionAlwaysAllowed' in DEV,
+   "总权限仍是免确认运行的前置条件")
+ok('if needsHostApproval && !HostAccessPermission.isEnabled' in TOOLS
+   and 'if needsHostApproval && !autoApproveMCPRunCommand' in TOOLS,
+   "命令执行入口保留主权限并仅绕过精确MCP命令弹窗")
+ok('static func confirm(_ command: String) async -> Bool' in APPROVAL
+   and 'shouldSkipCommandExecutionConfirmation(for: command)' in APPROVAL,
+   "App审批入口接入相同免确认策略")
+ok('"write_file", "uninstall_app"' in DEV
+   and '"mcp-root", "mcp-appinst", "mcp-ldid"' in SIGNAL,
+   "写文件卸载和原生越狱操作仍在独立危险分类")
+ok('Text("MCP run_command' in MCP or '仅明确识别的 MCP run_command' in MCP,
+   "页面说明命令范围和行为风险")
 ok("MiniSightSettingsView()" in MCP and "操作指示器" in MCP,
    "操作指示器已移到 MCP")
 ok("允许 AI 操作手机" not in DEV and "MiniSightSettingsView()" not in DEV,
@@ -40,8 +92,102 @@ FLOW = (ROOT / ".github/workflows/openminis-app.yml").read_text()
 ok("CURRENT_PROJECT_VERSION=160652" in FLOW and "ios15-160652-four-features" in FLOW,
    "dedicated build uses 160652 on an isolated trigger branch")
 
-failed = [n for n, valid in checks if not valid]
-for n, valid in checks:
-    print(("PASS " if valid else "FAIL ") + n)
-print(f"{len(checks)-len(failed)}/{len(checks)} passed")
-sys.exit(1 if failed else 0)
+def native_source():
+    """Extract the actual policy functions; no shell/MCP commands are executed."""
+    import base64
+    import re
+    signal = SIGNAL[SIGNAL.index('    static func requiresHostApproval('):SIGNAL.index('    @discardableResult\n    func begin(')]
+    permission = DEV[DEV.index('enum HostAccessPermission {'):DEV.index('\nenum PluginProjectStatus:')]
+    # Only the UserDefaults storage dependency is injected. Bodies remain exact.
+    assert 'UserDefaults.standard' in permission
+    permission = permission.replace('UserDefaults.standard', 'fixtureDefaults')
+    code = ['import Foundation', 'enum MiniSightSignal {\n' + signal + '\n}',
+            'let suite = "MCPApprovalFixture." + UUID().uuidString',
+            'let fixtureDefaults = UserDefaults(suiteName: suite)!',
+            'defer { fixtureDefaults.removePersistentDomain(forName: suite) }', permission,
+            'var assertions = 0',
+            'func check(_ value: Bool, _ expected: Bool, _ id: String) { precondition(value == expected, id); assertions += 1 }']
+    def string(text):
+        encoded = base64.b64encode(text.encode()).decode()
+        return 'String(data: Data(base64Encoded: "' + encoded + '")!, encoding: .utf8)!'
+    def test(function, text, expected, label):
+        code.append('check(' + function + '(' + string(text) + '), ' + str(expected).lower() + ', "' + label + '")')
+    direct = "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'"
+    allowed = [direct, "mcp call run_command '{\"command\":\"echo 中文\"}'",
+               "minis-mcp-cli call S run_'command' '{\"command\":\"true\"}'",
+               "/usr/local/bin/minis-mcp-cli call '越狱mcp' run_command '{\"command\":\"printf \\\"中文\\\"\"}'"]
+    rejected = [direct + suffix for suffix in [
+        '\r\nmcp call write_file x', '; mcp call write_file x', '\nmcp call write_file x',
+        ' && mcp call write_file x', ' | cat', ' >\u0301probe', ' >> probe',
+        ' "`\u0301; : > probe; :`\u0301"', ' $(true)', ' \\\ntrue', ' \\', '\x00', ' # comment']]
+    rejected += ["/tmp/minis-mcp-cli call S run_command '{}'", "*/minis-mcp-cli call S run_command '{}'",
+                 "{echo,minis-mcp-cli} call S run_command '{}'",
+                 'env ' + direct, 'sh -c ' + direct, "mcp call write_file '{}'",
+                 "mcp call uninstall_app '{}'", 'mcp-root true',
+                 'mcp call "run_\\command" x', direct + " '\"", 'x' * 65537]
+    for i, text in enumerate(allowed):
+        test('MiniSightSignal.isStandaloneMCPRunCommand', text, True, 'literal-good-' + str(i))
+    for i, text in enumerate(rejected):
+        test('MiniSightSignal.isStandaloneMCPRunCommand', text, False, 'literal-bad-' + str(i))
+    for i, text in enumerate([direct, "mcp call run_command '{}'", "mcp call write_'file' '{}'",
+                             "minis-mcp-cli call S write_'file' '{}'", "mcp call uninstall_app '{}'",
+                             "minis-mcp-cli call S run_'command' '{}'", 'mcp-root true',
+                             "echo ok\r\nmcp call write_file '{}'", "echo ok;\u0301; mcp call write_file '{}'", "mcp call get_app_info '{}'" ]):
+        test('MiniSightSignal.requiresHostApproval', text, i != 9, 'master-classification-' + str(i))
+    for i, text in enumerate([direct + ' >\u0301probe', direct + '\r\nmcp call write_file x',
+                             direct + ' && mcp-root true', 'mcp call write_file x']):
+        test('HostAccessPermission.isReadOnlyShell', text, False, 'outer-readonly-refused-' + str(i))
+    code += ['check(HostAccessPermission.isEnabled, false, "default-master-off")',
+             'check(HostAccessPermission.isCommandExecutionAlwaysAllowed, false, "default-opt-in-off")',
+             'check(HostAccessPermission.hasAcknowledgedCommandExecutionWarning, false, "default-warning-unacknowledged")',
+             'HostAccessPermission.setCommandExecutionAlwaysAllowed(true)']
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', direct, False, 'master-off-even-with-stale-opt-in')
+    code += ['HostAccessPermission.setEnabled(true)']
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', direct, True, 'opt-in-matches')
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', rejected[0], False, 'opt-in-refuses-mixed')
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', "mcp call write_file '{}'", False, 'opt-in-refuses-write-file')
+    code += ['HostAccessPermission.setEnabled(false)',
+             'check(HostAccessPermission.isCommandExecutionAlwaysAllowed, false, "disable-master-clears-opt-in")',
+             'HostAccessPermission.setEnabled(true)']
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', direct, False, 'reenable-does-not-restore-opt-in')
+    code += ['HostAccessPermission.confirmCommandExecutionAlwaysAllowed()',
+             'check(HostAccessPermission.hasAcknowledgedCommandExecutionWarning, true, "confirmed-warning-persisted")',
+             'check(HostAccessPermission.isCommandExecutionAlwaysAllowed, true, "confirmed-opt-in-persisted")',
+             'HostAccessPermission.setCommandExecutionAlwaysAllowed(false)']
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', direct, False, 'explicit-disable')
+    code += ['print("MCP_APPROVAL_NATIVE_PASS assertions=\\(assertions)")']
+    return '\n'.join(code) + '\n'
+
+
+def main():
+    import argparse
+    import platform
+    import shutil
+    import subprocess
+    import tempfile
+    p = argparse.ArgumentParser()
+    p.add_argument('--require-native', action='store_true')
+    p.add_argument('--emit-native', type=pathlib.Path)
+    args = p.parse_args()
+    failed = [n for n, valid in checks if not valid]
+    for n, valid in checks:
+        print(('PASS ' if valid else 'FAIL ') + n)
+    print(f'{len(checks)-len(failed)}/{len(checks)} passed', flush=True)
+    if failed: return 1
+    source = native_source()
+    if args.emit_native:
+        args.emit_native.write_text(source)
+        print('NATIVE_SOURCE_PREPARED_NOT_EXECUTED', flush=True)
+    swift = shutil.which('swiftc')
+    if platform.system() != 'Darwin' or not swift:
+        print('NATIVE_NOTRUN: Apple Swift unavailable; source checks are not runtime proof', flush=True)
+        return 1 if args.require_native or platform.system() == 'Darwin' else 0
+    with tempfile.TemporaryDirectory(prefix='mcp-approval-') as directory:
+        f = pathlib.Path(directory) / 'main.swift'; out = pathlib.Path(directory) / 'policy'
+        f.write_text(source)
+        subprocess.run([swift, '-swift-version', '5', str(f), '-o', str(out)], check=True, timeout=120)
+        subprocess.run([str(out)], check=True, timeout=30)
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main())
