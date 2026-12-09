@@ -80,8 +80,26 @@ class Peer:
                 assert hdr['Host'] == host and hdr['Authorization'] == 'Bearer ' + TOKEN
                 assert int(hdr.get('Content-Length', 0)) == len(body)
                 peer.calls.append((host, method, path))
-                status, obj = peer.route(method, path, body)
-                status, obj = peer.filter(method, path, status, copy.deepcopy(obj))
+                try:
+                    status, obj = peer.route(method, path, body)
+                    status, obj = peer.filter(method, path, status, copy.deepcopy(obj))
+                except TimeoutError as exc:
+                    # Raise during body reading after HTTPResponse initializes fp.
+                    class TimeoutBody:
+                        def __init__(self, error):
+                            self.header = io.BytesIO(b'HTTP/1.1 200 mock\r\nContent-Length: 1\r\n\r\n')
+                            self.error = error
+
+                        def readline(self, *args):
+                            return self.header.readline(*args)
+
+                        def read(self, *args):
+                            raise self.error
+
+                        def close(self):
+                            pass
+
+                    return TimeoutBody(exc)
                 if method == 'POST' and '?name=' in path:
                     peer.blocks[path.split('=')[-1]] = list(map(len, self.parts[1:]))
                 raw = json.dumps(obj).encode()
