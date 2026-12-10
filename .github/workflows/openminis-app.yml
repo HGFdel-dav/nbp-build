@@ -49,7 +49,8 @@ jobs:
   build:
     needs: [preflight-linux]
     if: github.event_name == 'workflow_dispatch' && github.repository == 'HGFdel-dav/nbp-build' && github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: macos-15-intel
+    environment: private-build
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -405,14 +406,19 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :MinisBuildNumber' "$IPA_VERIFY_DIR/Payload/Minis.app/Info.plist")" = "${APP_BUILD}"
           shasum -a 256 "$APP_IPA" > SHA256SUMS
           python3 scripts/ci_verify_lyrics_ipa.py "$APP_IPA" ipa-verification.json "$APP_BUILD"
-      - name: Upload IPA
+      - name: Upload IPA through private authorized delivery
         if: env.APP_MODE == 'build'
+        env:
+          OPENMINIS_PRIVATE_ARTIFACT_TOKEN: ${{ secrets.OPENMINIS_PRIVATE_ARTIFACT_TOKEN }}
+          OPENMINIS_PRIVATE_DELIVERY_APPROVAL: static-only:${{ github.sha }}
+          CM_TRIGGER_SOURCE: api
+          CM_REPO_SLUG: Niubiprass/OpenMinis
+          CM_BRANCH: ios15-160652-four-features
+          CM_COMMIT: ${{ github.sha }}
+          CM_PULL_REQUEST: 'false'
         run: |
           set -euo pipefail
-          test -f "${APP_IPA}"
-          test -f SHA256SUMS
-          test -f ipa-verification.json
-          echo 'IPA remains in the private delivery workspace; no public artifact upload.'
+          python3 scripts/cm406_private_delivery.py upload
       - name: Record verified package as next comparison base
         if: success() && env.APP_MODE == 'build'
         run: python3 scripts/cm406_test_base.py save "$RUNNER_TEMP/openminis-verified/last.json"

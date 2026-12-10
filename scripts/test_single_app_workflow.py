@@ -67,10 +67,12 @@ class WorkflowContract(unittest.TestCase):
         resume = next(x for x in self.steps if x.get('name') == 'Resume verified publication without rebuilding')
         self.assertEqual(resume['if'], "env.APP_MODE == 'resume'")
         self.assertIn('app_release.py resume', resume['run'])
+        upload = next(x for x in self.steps if 'Upload IPA' in x.get('name', ''))
         for name in ('Verify fixed source (never fetch or re-port upstream)', 'Build native libraries',
-                     'Build fixed v64 repair source', 'Package without adding elevated entitlements', 'Upload IPA'):
+                     'Build fixed v64 repair source', 'Package without adding elevated entitlements'):
             step = next(x for x in self.steps if x.get('name') == name)
             self.assertEqual(step['if'], "env.APP_MODE == 'build'", name)
+        self.assertEqual(upload['if'], "env.APP_MODE == 'build'")
         self.assertEqual(publish['run'].strip().splitlines()[-1], 'python3 scripts/app_release.py publish')
         self.assertNotIn('gh release delete', self.text)
         self.assertTrue(any(x.get('if') == 'always()' and x.get('name') == 'Upload publication evidence' for x in self.steps))
