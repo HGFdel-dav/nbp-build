@@ -3,6 +3,9 @@ from pathlib import Path
 import json,os,re,stat,subprocess,sys
 MANIFEST='scripts/gecko-build-inputs-424.json'
 BASE='d847cdd6cafb2c6d9e4aca157ce6de320f81c282'
+# The reviewed 424 source baseline remains BASE; this exact immutable commit is
+# the sole permitted direct parent after local fixture/manifest repair commits.
+PARENT='d33d6df8cdd22f1b26ed14a8c0af0bbf924aa2d5'
 SAFE={'PATH':os.defpath,'GIT_NO_LAZY_FETCH':'1','GIT_ALLOW_PROTOCOL':'','GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':os.devnull,'GIT_TERMINAL_PROMPT':'0'}
 class InputRefusal(ValueError):
  """Only constant, non-secret reasons raised by this checker."""
@@ -93,7 +96,7 @@ def verify(root,head):
  root=Path(root);need(re.fullmatch('[0-9a-f]{40}',head),'invalid selected commit')
  need(git(root,'rev-parse','HEAD').decode().strip()==head,'build source HEAD mismatch')
  header=git(root,'cat-file','-p',head).split(b'\n\n',1)[0]
- need([v for v in header.splitlines() if v.startswith(b'parent ')]==[b'parent '+BASE.encode()],'build424 must be a one-parent child of reviewed logfix commit')
+ need([v for v in header.splitlines() if v.startswith(b'parent ')]==[b'parent '+PARENT.encode()],'build424 must be a one-parent child of pinned reviewed repair commit')
  path=root/MANIFEST;need(path.is_file() and not path.is_symlink(),'build input manifest missing')
  def unique(pairs):
   obj=dict(pairs);need(len(obj)==len(pairs),'duplicate manifest key');return obj

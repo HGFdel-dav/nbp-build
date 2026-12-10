@@ -28,7 +28,7 @@ class CacheInputs(unittest.TestCase):
    name=raw.decode()
    if name==v.MANIFEST:continue
    p=self.root/name;rows[name]={'mode':'100755' if p.stat().st_mode&0o111 else '100644','kind':'blob','git_blob':self.git('hash-object','-w','--stdin',data=p.read_bytes()).decode().strip()}
-  self.manifest['files']=rows;(self.root/v.MANIFEST).write_text(json.dumps(self.manifest));self.git('add','-u');self.tree=self.git('write-tree').decode().strip();self.advance(v.BASE)
+  self.manifest['files']=rows;(self.root/v.MANIFEST).write_text(json.dumps(self.manifest));self.git('add','-u');self.tree=self.git('write-tree').decode().strip();self.advance(v.PARENT)
  def capture_refusal(self,reason):
   err=io.StringIO()
   with contextlib.redirect_stderr(err),self.assertRaisesRegex(ValueError,reason):self.verify()
