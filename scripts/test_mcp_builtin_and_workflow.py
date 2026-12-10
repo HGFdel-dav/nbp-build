@@ -175,6 +175,10 @@ def main():
     print(f'{len(checks)-len(failed)}/{len(checks)} passed', flush=True)
     if failed: return 1
     source = native_source()
+    record_native_phase = None
+    if __import__('os').environ.get('NBP_CONTEXT_FILE'):
+        from nbp_diagnostic_runner import native_phase
+        record_native_phase = native_phase
     if args.emit_native:
         args.emit_native.write_text(source)
         print('NATIVE_SOURCE_PREPARED_NOT_EXECUTED', flush=True)
@@ -185,8 +189,26 @@ def main():
     with tempfile.TemporaryDirectory(prefix='mcp-approval-') as directory:
         f = pathlib.Path(directory) / 'main.swift'; out = pathlib.Path(directory) / 'policy'
         f.write_text(source)
-        subprocess.run([swift, '-swift-version', '5', str(f), '-o', str(out)], check=True, timeout=120)
-        subprocess.run([str(out)], check=True, timeout=30)
+        try:
+            subprocess.run([swift, '-swift-version', '5', str(f), '-o', str(out)], check=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            if record_native_phase: record_native_phase('compile', 'good-5', -1, 'timeout')
+            raise
+        except subprocess.CalledProcessError as error:
+            if record_native_phase: record_native_phase('compile', 'good-5', error.returncode, 'failed')
+            raise
+        else:
+            if record_native_phase: record_native_phase('compile', 'good-5', 0, 'passed')
+        try:
+            subprocess.run([str(out)], check=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            if record_native_phase: record_native_phase('execute', 'good-5', -1, 'timeout')
+            raise
+        except subprocess.CalledProcessError as error:
+            if record_native_phase: record_native_phase('execute', 'good-5', error.returncode, 'failed')
+            raise
+        else:
+            if record_native_phase: record_native_phase('execute', 'good-5', 0, 'passed')
     return 0
 
 if __name__ == '__main__':

@@ -5,7 +5,7 @@ MANIFEST='scripts/gecko-build-inputs-424.json'
 BASE='d847cdd6cafb2c6d9e4aca157ce6de320f81c282'
 # The reviewed 424 source baseline remains BASE; this exact immutable commit is
 # the sole permitted direct parent after local fixture/manifest repair commits.
-PARENT='449bfbb1044138f4dcc66fb0c320999016ef0806'
+PARENT='5aefcc0b9b77af1dd61a92c6c00e387fdf363080'
 SAFE={'PATH':os.defpath,'GIT_NO_LAZY_FETCH':'1','GIT_ALLOW_PROTOCOL':'','GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':os.devnull,'GIT_TERMINAL_PROMPT':'0'}
 class InputRefusal(ValueError):
  """Only constant, non-secret reasons raised by this checker."""
