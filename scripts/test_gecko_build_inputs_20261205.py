@@ -25,6 +25,9 @@ class ExactInputs(unittest.TestCase):
  def test_original_reviewed_base_is_not_accepted_as_direct_parent(self):
   self.advance(v.BASE)
   with self.assertRaisesRegex(v.InputRefusal,'pinned reviewed repair commit'):self.verify()
+ def test_previous_local_fix_commit_is_not_accepted_as_direct_parent(self):
+  self.advance('d33d6df8cdd22f1b26ed14a8c0af0bbf924aa2d5')
+  with self.assertRaisesRegex(v.InputRefusal,'pinned reviewed repair commit'):self.verify()
  def test_intermediate_repair_commit_is_not_accepted_as_direct_parent(self):
   self.advance('fa0ae8a6f764728e17f9b36cfec299e0ac9c82d2')
   with self.assertRaisesRegex(v.InputRefusal,'pinned reviewed repair commit'):self.verify()
@@ -61,7 +64,7 @@ class ExactInputs(unittest.TestCase):
   (self.root/v.MANIFEST).write_text(json.dumps(self.manifest));self.git('add','.');self.tree=self.git('write-tree').decode().strip();self.advance(v.PARENT)
  def test_424_identity_is_pinned_to_actual_pushed_logfix_parent(self):
   self.assertEqual(v.BASE,'d847cdd6cafb2c6d9e4aca157ce6de320f81c282')
-  self.assertEqual(v.PARENT,'d33d6df8cdd22f1b26ed14a8c0af0bbf924aa2d5')
+  self.assertEqual(v.PARENT,'449bfbb1044138f4dcc66fb0c320999016ef0806')
   self.assertEqual(v.MANIFEST,'scripts/gecko-build-inputs-424.json')
  def test_previous_413_and_415_parents_are_refused(self):
   for parent in ('709fb9ade21e786df07b6e5bfe7ca25041f96f77','08a3c8399985cff2c0c58ce8d45286bc8819c0f7'):

@@ -41,7 +41,7 @@ class RealProcessTests(unittest.TestCase):
    self.cfg[key]={'path':'scripts/'+name,'sha256':hashlib.sha256((self.src/'scripts'/name).read_bytes()).hexdigest()}
   ctx=self.root/'context.json';ctx.write_text(json.dumps(self.cfg));ctx.chmod(0o600)
   self.events=self.root/'events.jsonl'
-  self.env={'PATH':'/usr/bin:/bin','HOME':str(self.home),'PYTHONDONTWRITEBYTECODE':'1','PYTHONNOUSERSITE':'1','GITHUB_ACTIONS':'true','GITHUB_EVENT_NAME':'workflow_dispatch','GITHUB_REPOSITORY':c.CONTROL,'GITHUB_REPOSITORY_ID':str(c.CONTROL_ID),'GITHUB_REF':c.REF,'GITHUB_SHA':control,'GITHUB_WORKFLOW_SHA':control,'GITHUB_WORKFLOW_REF':c.WORKFLOW,'GITHUB_RUN_ID':'987654','GITHUB_RUN_ATTEMPT':'1','ImageVersion':c.IMAGE['image_version'],'RUNNER_OS':'macOS','RUNNER_ARCH':'X64','DEVELOPER_DIR':c.IMAGE['developer_dir'],'NBP_CONTEXT_FILE':str(ctx),'FIXTURE_EVENTS':str(self.events),**controls}
+  self.env={'PATH':str(Path(sys.executable).parent)+':/usr/bin:/bin','HOME':str(self.home),'PYTHONDONTWRITEBYTECODE':'1','PYTHONNOUSERSITE':'1','GITHUB_ACTIONS':'true','GITHUB_EVENT_NAME':'workflow_dispatch','GITHUB_REPOSITORY':c.CONTROL,'GITHUB_REPOSITORY_ID':str(c.CONTROL_ID),'GITHUB_REF':c.REF,'GITHUB_SHA':control,'GITHUB_WORKFLOW_SHA':control,'GITHUB_WORKFLOW_REF':c.WORKFLOW,'GITHUB_RUN_ID':'987654','GITHUB_RUN_ATTEMPT':'1','ImageVersion':c.IMAGE['image_version'],'RUNNER_OS':'macOS','RUNNER_ARCH':'X64','DEVELOPER_DIR':c.IMAGE['developer_dir'],'NBP_CONTEXT_FILE':str(ctx),'FIXTURE_EVENTS':str(self.events),**controls}
   j.initialize(self.cfg)
  def git(self,*args):
   p=subprocess.run(['git','-C',str(self.src),*args],env=self.git_env,capture_output=True,text=True,timeout=30)
