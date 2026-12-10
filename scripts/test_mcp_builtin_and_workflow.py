@@ -103,8 +103,9 @@ def native_source():
     permission = permission.replace('UserDefaults.standard', 'fixtureDefaults')
     code = ['import Foundation', 'enum MiniSightSignal {\n' + signal + '\n}',
             'let suite = "MCPApprovalFixture." + UUID().uuidString',
-            'let fixtureDefaults = UserDefaults(suiteName: suite)!',
-            'defer { fixtureDefaults.removePersistentDomain(forName: suite) }', permission,
+            'let fixtureDefaults = UserDefaults(suiteName: suite)!', permission,
+            'func runFixture() {',
+            'defer { fixtureDefaults.removePersistentDomain(forName: suite) }',
             'var assertions = 0',
             'func check(_ value: Bool, _ expected: Bool, _ id: String) { precondition(value == expected, id); assertions += 1 }']
     def string(text):
@@ -155,8 +156,17 @@ def native_source():
              'check(HostAccessPermission.isCommandExecutionAlwaysAllowed, true, "confirmed-opt-in-persisted")',
              'HostAccessPermission.setCommandExecutionAlwaysAllowed(false)']
     test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', direct, False, 'explicit-disable')
-    code += ['print("MCP_APPROVAL_NATIVE_PASS assertions=\\(assertions)")']
+    code += ['print("MCP_APPROVAL_NATIVE_PASS assertions=\\(assertions)")', '}', 'runFixture()']
     return '\n'.join(code) + '\n'
+
+
+NATIVE_FIXTURE = native_source()
+fixture_lines = NATIVE_FIXTURE.splitlines()
+defer_lines = [i for i, line in enumerate(fixture_lines) if line.startswith('defer {')]
+ok(len(defer_lines) == 1
+   and defer_lines[0] > 0 and fixture_lines[defer_lines[0] - 1] == 'func runFixture() {'
+   and fixture_lines[-2:] == ['}', 'runFixture()'],
+   "native fixture scopes cleanup inside executable function")
 
 
 def main():
