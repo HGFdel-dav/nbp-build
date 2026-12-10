@@ -26,7 +26,7 @@ env:
 
 jobs:
   preflight-linux:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'Niubiprass/OpenMinis' && github.ref == 'refs/heads/ios15-160652-four-features'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'HGFdel-dav/nbp-build' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -48,7 +48,7 @@ jobs:
           python3 scripts/ci_select_tests.py --linux-preflight
   build:
     needs: [preflight-linux]
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'Niubiprass/OpenMinis' && github.ref == 'refs/heads/ios15-160652-four-features'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'HGFdel-dav/nbp-build' && github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 180
     steps:
@@ -407,14 +407,12 @@ jobs:
           python3 scripts/ci_verify_lyrics_ipa.py "$APP_IPA" ipa-verification.json "$APP_BUILD"
       - name: Upload IPA
         if: env.APP_MODE == 'build'
-        uses: actions/upload-artifact@v4
-        with:
-          name: OpenMinis-1.16-build${{ env.APP_BUILD }}-iOS15.5
-          path: |
-            ${{ env.APP_IPA }}
-            SHA256SUMS
-            minos-v64r.txt
-          retention-days: 30
+        run: |
+          set -euo pipefail
+          test -f "${APP_IPA}"
+          test -f SHA256SUMS
+          test -f ipa-verification.json
+          echo 'IPA remains in the private delivery workspace; no public artifact upload.'
       - name: Record verified package as next comparison base
         if: success() && env.APP_MODE == 'build'
         run: python3 scripts/cm406_test_base.py save "$RUNNER_TEMP/openminis-verified/last.json"

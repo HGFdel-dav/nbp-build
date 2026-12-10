@@ -1,0 +1,39 @@
+name: OpenMinis App — Public Source Build, Private IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openminis-private-ipa-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    env:
+      CM_TRIGGER_SOURCE: api
+      CM_REPO_SLUG: Niubiprass/OpenMinis
+      CM_BRANCH: ios15-160652-four-features
+      CM_COMMIT: ${{ github.sha }}
+      CM_PULL_REQUEST: 'false'
+      MINIS_GECKO_COMPAT_BUILD: '1'
+      OPENMINIS_PRIVATE_DELIVERY_APPROVAL: static-only:${{ github.sha }}
+      OPENMINIS_PRIVATE_ARTIFACT_TOKEN: ${{ secrets.OPENMINIS_PRIVATE_ARTIFACT_TOKEN }}
+    steps:
+      - name: Checkout complete App source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Select fixed Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.0.1'
+
+      - name: Build App and deliver IPA privately
+        run: python3 -u scripts/cm406_driver.py

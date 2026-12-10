@@ -89,8 +89,8 @@ ok("allowsFullSwipe" in MCP or "ForEach(store.servers)" in MCP,
    "外部 MCP 列表仍在")
 
 FLOW = (ROOT / ".github/workflows/openminis-app.yml").read_text()
-ok("CURRENT_PROJECT_VERSION=160652" in FLOW and "ios15-160652-four-features" in FLOW,
-   "dedicated build uses 160652 on an isolated trigger branch")
+ok("CURRENT_PROJECT_VERSION=160652" in FLOW and "refs/heads/main" in FLOW,
+   "dedicated build uses 160652 on the public build repository main branch")
 
 def native_source():
     """Extract the actual policy functions; no shell/MCP commands are executed."""

@@ -38,7 +38,7 @@ class WorkflowContract(unittest.TestCase):
         self.assertEqual(self.wf['on']['workflow_dispatch']['inputs']['test_mode']['options'], ['smart','full'])
         self.assertEqual(self.wf['concurrency'], {'group': 'openminis-app-beta-latest', 'cancel-in-progress': 'false'})
         job_if = self.wf['jobs']['build']['if']
-        self.assertIn("github.ref == 'refs/heads/ios15-160652-four-features'", job_if)
+        self.assertIn("github.ref == 'refs/heads/main'", job_if)
         self.assertNotIn('github.run_number', self.text)
         self.assertNotIn('LYRICS_BUILD', self.text)
         self.assertNotIn('Daily-Actions', self.text)
@@ -50,7 +50,7 @@ class WorkflowContract(unittest.TestCase):
         self.assertIn('app_release.py prepare', self.text)
         self.assertIn('Set :MinisBuildNumber ${APP_BUILD}', self.text)
         self.assertIn('CURRENT_PROJECT_VERSION=160652', self.text)
-        self.assertIn('${{ env.APP_IPA }}', self.text)
+        self.assertIn('APP_IPA', self.text)
 
     def test_failed_gates_cannot_publish_and_evidence_is_preserved(self):
         gate = next(x for x in self.steps if x.get('id') == 'source_gate')
