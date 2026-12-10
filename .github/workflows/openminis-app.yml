@@ -23,6 +23,7 @@ concurrency:
 
 env:
   IOS_DEPLOYMENT_TARGET: '15.5'
+  MINIS_GECKO_COMPAT_BUILD: '1'
 
 jobs:
   preflight-linux:
