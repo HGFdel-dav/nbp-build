@@ -50,7 +50,7 @@ jobs:
   build:
     needs: [preflight-linux]
     if: github.event_name == 'workflow_dispatch' && github.repository == 'HGFdel-dav/nbp-build' && github.ref == 'refs/heads/main'
-    runs-on: macos-15-intel
+    runs-on: macos-15
     environment: private-build
     timeout-minutes: 180
     steps:

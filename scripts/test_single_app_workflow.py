@@ -50,6 +50,7 @@ class WorkflowContract(unittest.TestCase):
         self.assertEqual(checkout['with']['fetch-depth'], '0')
         job_if = self.wf['jobs']['build']['if']
         self.assertIn("github.ref == 'refs/heads/main'", job_if)
+        self.assertEqual(self.wf['jobs']['build']['runs-on'], 'macos-15')
         self.assertNotIn('github.run_number', self.text)
         self.assertNotIn('LYRICS_BUILD', self.text)
         self.assertNotIn('Daily-Actions', self.text)
