@@ -29,8 +29,11 @@ class WorkflowContract(unittest.TestCase):
             self.assertTrue((ROOT / '.github/archived-workflows' / (name + '.disabled')).is_file())
 
     def test_fixed_branch_and_fixed_concurrency(self):
-        self.assertEqual(set(self.wf['on']), {'workflow_dispatch'})
+        self.assertEqual(set(self.wf['on']), {'workflow_dispatch', 'push'})
+        self.assertEqual(self.wf['on']['push']['branches'], ['ios15-160652-four-features'])
         for job in self.wf['jobs'].values():
+            self.assertIn("github.event_name == 'push'", job['if'])
+            self.assertIn("github.repository == 'Niubiprass/OpenMinis'", job['if'])
             self.assertIn("github.event_name == 'workflow_dispatch'", job['if'])
         gate = next(step for step in self.steps if step.get('id') == 'source_gate')
         self.assertIn("env.VERIFIED_TEST_MODE || 'full'", gate['env']['CI_TEST_MODE'])
@@ -49,9 +52,9 @@ class WorkflowContract(unittest.TestCase):
         checkout = next(x for x in self.steps if x.get('uses') == 'actions/checkout@v4')
         self.assertEqual(checkout['with']['fetch-depth'], '0')
         job_if = self.wf['jobs']['build']['if']
-        self.assertIn("github.ref == 'refs/heads/main'", job_if)
-        self.assertEqual(self.wf['jobs']['build']['runs-on'], 'macos-15-intel')
-        self.assertEqual(self.wf['jobs']['build']['timeout-minutes'], '180')
+        self.assertIn("github.ref == 'refs/heads/ios15-160652-four-features'", job_if)
+        self.assertEqual(self.wf['jobs']['build']['runs-on'], 'macos-15')
+        self.assertEqual(self.wf['jobs']['build']['timeout-minutes'], '360')
         self.assertNotIn('github.run_number', self.text)
         self.assertNotIn('LYRICS_BUILD', self.text)
         self.assertNotIn('Daily-Actions', self.text)

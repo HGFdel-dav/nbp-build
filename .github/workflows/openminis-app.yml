@@ -1,6 +1,9 @@
 name: OpenMinis App — Build, Verify and Update
 
 on:
+  push:
+    branches: [ios15-160652-four-features]
+    paths: ['src/ios/**', 'scripts/**', 'deps/**', '.gitmodules', '.github/workflows/**']
   workflow_dispatch:
     inputs:
       test_mode:
@@ -27,7 +30,7 @@ env:
 
 jobs:
   preflight-linux:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'HGFdel-dav/nbp-build' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'Niubiprass/OpenMinis' && github.ref == 'refs/heads/ios15-160652-four-features'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -53,10 +56,10 @@ jobs:
           python3 scripts/ci_select_tests.py --linux-preflight
   build:
     needs: [preflight-linux]
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'HGFdel-dav/nbp-build' && github.ref == 'refs/heads/main'
-    runs-on: macos-15-intel
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'Niubiprass/OpenMinis' && github.ref == 'refs/heads/ios15-160652-four-features'
+    runs-on: macos-15
     environment: private-build
-    timeout-minutes: 180
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with:
@@ -438,19 +441,17 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :MinisBuildNumber' "$IPA_VERIFY_DIR/Payload/Minis.app/Info.plist")" = "${APP_BUILD}"
           shasum -a 256 "$APP_IPA" > SHA256SUMS
           python3 scripts/ci_verify_lyrics_ipa.py "$APP_IPA" ipa-verification.json "$APP_BUILD"
-      - name: Upload IPA through private authorized delivery
+      - name: Seal verified IPA for private delivery
         if: env.APP_MODE == 'build'
-        env:
-          OPENMINIS_PRIVATE_ARTIFACT_TOKEN: ${{ secrets.OPENMINIS_PRIVATE_ARTIFACT_TOKEN }}
-          OPENMINIS_PRIVATE_DELIVERY_APPROVAL: static-only:${{ github.sha }}
-          CM_TRIGGER_SOURCE: api
-          CM_REPO_SLUG: Niubiprass/OpenMinis
-          CM_BRANCH: ios15-160652-four-features
-          CM_COMMIT: ${{ github.sha }}
-          CM_PULL_REQUEST: 'false'
-        run: |
-          set -euo pipefail
-          python3 scripts/cm406_private_delivery.py upload
+        run: bash scripts/seal_origin_ipa.sh "$APP_IPA" "$RUNNER_TEMP/openminis-private.cms"
+      - name: Upload IPA delivery envelope
+        if: env.APP_MODE == 'build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenMinis-private-${{ github.sha }}
+          path: ${{ runner.temp }}/openminis-private.cms
+          if-no-files-found: error
+          retention-days: 7
       - name: Record verified package as next comparison base
         if: success() && env.APP_MODE == 'build'
         run: python3 scripts/cm406_test_base.py save "$RUNNER_TEMP/openminis-verified/last.json"
