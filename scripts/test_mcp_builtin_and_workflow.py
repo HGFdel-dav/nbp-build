@@ -112,7 +112,9 @@ def native_source():
         encoded = base64.b64encode(text.encode()).decode()
         return 'String(data: Data(base64Encoded: "' + encoded + '")!, encoding: .utf8)!'
     def test(function, text, expected, label):
-        code.append('check(' + function + '(' + string(text) + '), ' + str(expected).lower() + ', "' + label + '")')
+        labeled = function.endswith('for:')
+        opener = function + (' ' if labeled else '(')
+        code.append('check(' + opener + string(text) + '), ' + str(expected).lower() + ', "' + label + '")')
     direct = "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'"
     allowed = [direct, "mcp call run_command '{\"command\":\"echo 中文\"}'",
                "minis-mcp-cli call S run_'command' '{\"command\":\"true\"}'",
@@ -142,20 +144,20 @@ def native_source():
              'check(HostAccessPermission.isCommandExecutionAlwaysAllowed, false, "default-opt-in-off")',
              'check(HostAccessPermission.hasAcknowledgedCommandExecutionWarning, false, "default-warning-unacknowledged")',
              'HostAccessPermission.setCommandExecutionAlwaysAllowed(true)']
-    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', direct, False, 'master-off-even-with-stale-opt-in')
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', direct, False, 'master-off-even-with-stale-opt-in')
     code += ['HostAccessPermission.setEnabled(true)']
-    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', direct, True, 'opt-in-matches')
-    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', rejected[0], False, 'opt-in-refuses-mixed')
-    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', "mcp call write_file '{}'", False, 'opt-in-refuses-write-file')
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', direct, True, 'opt-in-matches')
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', rejected[0], False, 'opt-in-refuses-mixed')
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', "mcp call write_file '{}'", False, 'opt-in-refuses-write-file')
     code += ['HostAccessPermission.setEnabled(false)',
              'check(HostAccessPermission.isCommandExecutionAlwaysAllowed, false, "disable-master-clears-opt-in")',
              'HostAccessPermission.setEnabled(true)']
-    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', direct, False, 'reenable-does-not-restore-opt-in')
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', direct, False, 'reenable-does-not-restore-opt-in')
     code += ['HostAccessPermission.confirmCommandExecutionAlwaysAllowed()',
              'check(HostAccessPermission.hasAcknowledgedCommandExecutionWarning, true, "confirmed-warning-persisted")',
              'check(HostAccessPermission.isCommandExecutionAlwaysAllowed, true, "confirmed-opt-in-persisted")',
              'HostAccessPermission.setCommandExecutionAlwaysAllowed(false)']
-    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation', direct, False, 'explicit-disable')
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', direct, False, 'explicit-disable')
     code += ['print("MCP_APPROVAL_NATIVE_PASS assertions=\\(assertions)")', '}', 'runFixture()']
     return '\n'.join(code) + '\n'
 
