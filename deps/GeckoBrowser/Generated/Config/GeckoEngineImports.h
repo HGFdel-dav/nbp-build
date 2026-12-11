@@ -2,5 +2,5 @@
 #pragma once
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <GeckoView/GeckoViewSwiftSupport.h>
-#import <GeckoView/IOSBootstrap.h>
+#import "GeckoViewSwiftSupport.h"
+#import "IOSBootstrap.h"
