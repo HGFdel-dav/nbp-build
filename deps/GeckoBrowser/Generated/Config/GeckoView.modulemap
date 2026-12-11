@@ -11,5 +11,4 @@ framework module GeckoView {
   header "MGBIsolationPolicy.h"
   header "MGBGPUActivity.h"
   export *
-  module * { export * }
 }
