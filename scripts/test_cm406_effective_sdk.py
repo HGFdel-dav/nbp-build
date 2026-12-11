@@ -12,7 +12,7 @@ class Test(unittest.TestCase):
     with self.assertRaises(ValueError):verify(rows,d)
  def test_formal_recipe(self):
   import textwrap
-  w=Path('.github/workflows/openminis-app.yml').read_text();body=textwrap.dedent(w.split('name: Build fixed v64 repair source',1)[1].split('run: |\n',1)[1].split('      - name:',1)[0]);a,b=commands(body);self.assertEqual(a.split(' -showBuildSettings')[0],b.split(' build 2>&1')[0]);self.assertIn('SDKROOT="$MINIS_IOS_SDK"',a);self.assertIn('generic/platform=iOS',a)
+  w=Path('.github/workflows/openminis-app.yml').read_text();body=textwrap.dedent(w.split('name: Build fixed v64 repair source',1)[1].split('run: |\n',1)[1].split('      - name:',1)[0]);a,b=commands(body);self.assertEqual(a.split(' -showBuildSettings')[0],b.split(' build 2>&1')[0]);self.assertIn('SDKROOT="$APP_IOS_SDK"',a);self.assertIn('SDKROOT="$APP_IOS_SDK"',b);self.assertIn('generic/platform=iOS',a)
   with self.assertRaises(ValueError):commands(body.replace('build-v64r.log','unreviewed.log'))
  def test_main_binary_policy(self):
   good=dict(platform=2,minOS='15.5.0',SDK='26.0.0');verify_main_build(good)

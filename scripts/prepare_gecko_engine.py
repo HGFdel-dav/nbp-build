@@ -59,8 +59,9 @@ def main():
   'build_executed':False,'device_validated':False}
  if a.plan_only or not a.build:
   print(json.dumps(plan,indent=2));return 0
- if platform.system()!='Darwin' or platform.machine()!='x86_64' or os.environ.get('CI')!='true' or os.environ.get('MINIS_GECKO_CI_BUILD_APPROVED')!='1':
-  raise SystemExit('REFUSED: approved Apple CI only; no local iOS compilation or implicit download')
+ if (platform.system()!='Darwin' or platform.machine() not in ('x86_64','arm64','aarch64')
+     or os.environ.get('CI')!='true' or os.environ.get('MINIS_GECKO_CI_BUILD_APPROVED')!='1'):
+  raise SystemExit('REFUSED: approved macOS CI only; no local iOS compilation or implicit download')
  assert a.sdk and a.sdk.is_dir() and a.work and a.work.is_absolute(),'explicit SDK/work required'
  info=plistlib.loads((a.sdk/'SDKSettings.plist').read_bytes())
  assert str(info.get('Version',''))=='26.0','stockSDK26.0 required; minOS remains15.5'

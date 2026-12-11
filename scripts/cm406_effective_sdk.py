@@ -31,12 +31,61 @@ def verify_main_build(build):
         raise ValueError('main binary differs from approved SDK26.0/minOS15.5 policy')
 
 
+# Match only the two reviewed recipes, not a general shell grammar. Ignore
+# indentation, blank lines and full-line comments; emit reviewed text rather
+# than carrying any unvalidated shell from the caller into either stage.
+_PUBLIC_SETUP = '''set -euo pipefail
+APP_IOS_SDK=$(/usr/bin/xcrun --sdk iphoneos --show-sdk-path)
+test "$(/usr/bin/xcrun --sdk iphoneos --show-sdk-version)" = '26.0'
+test "$APP_IOS_SDK" = '/Applications/Xcode_26.0.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk'
+APP_ARGS=(
+-project src/ios/Minis.xcodeproj -scheme Minis
+-configuration Release -sdk "$APP_IOS_SDK" -destination 'generic/platform=iOS'
+-derivedDataPath DerivedData -clonedSourcePackagesDirPath SPMCache
+-parallelizeTargets -jobs 4 CODE_SIGNING_ALLOWED=NO
+CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=''
+CURRENT_PROJECT_VERSION=160652 MINISIGHT_RHYTHM_PAIR=1
+SWIFT_OPTIMIZATION_LEVEL=-Osize
+)
+'''
+_PUBLIC_XCODEBUILD = '/usr/bin/xcodebuild "${APP_ARGS[@]}" SDKROOT="$APP_IOS_SDK"'
+_BUILD_TAIL = ' build 2>&1 | tee build-v64r.log'
+_PUBLIC_PROBE = (_PUBLIC_XCODEBUILD + ' -showBuildSettings -json > app-build-settings.json\n'
+                 'MINIS_IOS_SDK="$APP_IOS_SDK" python3 scripts/cm406_effective_sdk.py < app-build-settings.json')
+_PUBLIC_BUILD = _PUBLIC_XCODEBUILD + _BUILD_TAIL
+_LEGACY_RECIPE = r'''set -o pipefail
+test -n "$MINIS_IOS_SDK"
+xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis \
+-configuration Release -sdk "$MINIS_IOS_SDK" -destination 'generic/platform=iOS' \
+-derivedDataPath DerivedData -clonedSourcePackagesDirPath SPMCache \
+-parallelizeTargets -jobs 4 CODE_SIGNING_ALLOWED=NO \
+CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
+CURRENT_PROJECT_VERSION=160652 \
+MINISIGHT_RHYTHM_PAIR=1 \
+SWIFT_OPTIMIZATION_LEVEL=-Osize build 2>&1 | tee build-v64r.log'''
+
+
+def _recipe_lines(body):
+    return tuple(line.strip() for line in body.splitlines()
+                 if line.strip() and not line.lstrip().startswith('#'))
+
+
 def commands(body):
-    flag='-sdk "$MINIS_IOS_SDK"'; tail=' build 2>&1 | tee build-v64r.log'
-    if body.count(flag)!=1 or body.count('xcodebuild ')!=1 or not body.rstrip().endswith(tail):
-        raise ValueError('unrecognized formal Release recipe')
-    common=body.rstrip()[:-len(tail)].replace(flag,flag+' SDKROOT="$MINIS_IOS_SDK"')
-    return common+' -showBuildSettings -json | python3 scripts/cm406_effective_sdk.py',common+tail
+    """Return isolated effective-settings and build stages; never run a build here.
+
+    The public recipe already probes settings. Split it, rather than appending
+    another probe to (or returning two copies of) the entire build body. Each
+    shell needs its own reviewed SDK guards/array setup because driver.shell()
+    does not share shell variables between the two stages.
+    """
+    lines = _recipe_lines(body)
+    if lines == _recipe_lines(_PUBLIC_SETUP + _PUBLIC_PROBE + '\n' + _PUBLIC_BUILD):
+        return _PUBLIC_SETUP + _PUBLIC_PROBE + '\n', _PUBLIC_SETUP + _PUBLIC_BUILD + '\n'
+    if lines == _recipe_lines(_LEGACY_RECIPE):
+        flag = '-sdk "$MINIS_IOS_SDK"'
+        common = _LEGACY_RECIPE[:-len(_BUILD_TAIL)].replace(flag, flag + ' SDKROOT="$MINIS_IOS_SDK"')
+        return common + ' -showBuildSettings -json | python3 scripts/cm406_effective_sdk.py', common + _BUILD_TAIL
+    raise ValueError('unrecognized formal Release recipe')
 
 
 def verify(rows, sdk):

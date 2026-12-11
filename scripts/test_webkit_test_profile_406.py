@@ -11,6 +11,25 @@ def need(check,description):
 
 def part(s,a,b):return s[s.index(a):s.index(b,s.index(a))]
 
+def verify_browser_workflow(wf,gecko):
+    if not gecko:
+        for forbidden in ('prepare_gecko_engine','verify_gecko_engine','integrate_gecko_project','MINIS_GECKO_CI_BUILD_APPROVED','test_gecko_browser'):
+            need(forbidden not in wf,forbidden+' in WK-only build steps')
+        return
+    # Gecko needs real engine preparation, not just framework/header declarations.
+    for command in ('python3 scripts/prepare_gecko_engine.py --build',
+                    'python3 scripts/prepare_gecko_browser.py --project-only',
+                    'python3 scripts/verify_gecko_engine.py'):
+        need(wf.count(command)==1,'missing/duplicate compatible build stage: '+command)
+    ordered=('name: Build native libraries','name: Prepare pinned Gecko engine and register project',
+             'python3 scripts/prepare_gecko_engine.py --build',
+             'python3 scripts/prepare_gecko_browser.py --project-only',
+             'python3 scripts/verify_gecko_engine.py','name: Build fixed v64 repair source')
+    need(all(wf.find(a)>=0 and wf.find(a)<wf.find(b) for a,b in zip(ordered,ordered[1:])),
+         'Gecko engine/project must be prepared before App compilation')
+    need("MINIS_GECKO_CI_BUILD_APPROVED: '1'" in wf and 'MINIS_GECKO_COMPAT_APPROVAL: build:${{ github.sha }}' in wf,
+         'compatible engine lacks explicit build approval')
+
 def verify():
     pool=(JS/'BrowserTabPool.swift').read_text();man=(JS/'BrowserUseManager.swift').read_text();ui=(JS/'BrowserSheetView.swift').read_text()
     proj=(ROOT/'src/ios/Minis.xcodeproj/project.pbxproj').read_text();wf=(ROOT/'.github/workflows/openminis-app.yml').read_text()
@@ -20,7 +39,7 @@ def verify():
     else:
         for forbidden in ('Gecko','Reynard','Stage Gecko engine','BrowserAutomation','Frameworks/XUL'):need(forbidden not in proj,forbidden+' in active project')
     for present in ('BrowserUseManager.swift in Sources','BrowserSheetView.swift in Sources','BrowserTabPool.swift in Sources','SessionNavigationRecovery.swift in Sources','ProviderInstanceDetailView.swift in Sources','MiniSightInAppRuntime.swift in Sources'):need(present in proj,present)
-    for forbidden in ('prepare_gecko_engine','verify_gecko_engine','integrate_gecko_project','MINIS_GECKO_CI_BUILD_APPROVED','test_gecko_browser'):need(forbidden not in wf,forbidden+' in build steps')
+    verify_browser_workflow(wf,gecko_enabled())
     modulemap=(ROOT/'deps/GeckoBrowser/Generated/Config/GeckoView.modulemap').read_text()
     imports=(ROOT/'deps/GeckoBrowser/Generated/Config/GeckoEngineImports.h').read_text()
     browser_builder=(ROOT/'scripts/prepare_gecko_engine.py').read_text()

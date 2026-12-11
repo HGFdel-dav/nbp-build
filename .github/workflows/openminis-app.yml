@@ -45,6 +45,10 @@ jobs:
           set -euo pipefail
           python3 scripts/test_webkit_test_profile_406.py
           python3 scripts/test_ci_select_tests.py
+          python3 scripts/test_gecko_host_tools.py
+          python3 scripts/test_cm406_effective_sdk.py
+          python3 scripts/test_cm406_effective_sdk_public_recipe.py
+          "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_public_gecko_pipeline.py
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_app_workflow.py
           python3 scripts/ci_select_tests.py --linux-preflight
   build:
@@ -356,6 +360,25 @@ jobs:
           bash deps/build_ish.sh
           bash deps/prepare_alpine_rootfs.sh
           bash deps/build_rclone_ios.sh
+      - name: Prepare pinned Gecko engine and register project
+        if: env.APP_MODE == 'build'
+        env:
+          MINIS_GECKO_CI_BUILD_APPROVED: '1'
+          MINIS_GECKO_COMPAT_APPROVAL: build:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$MINIS_GECKO_COMPAT_BUILD" = '1'
+          test "$MINIS_GECKO_COMPAT_APPROVAL" = "build:$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          APP_IOS_SDK=$(/usr/bin/xcrun --sdk iphoneos --show-sdk-path)
+          test "$(/usr/bin/xcrun --sdk iphoneos --show-sdk-version)" = '26.0'
+          test "$APP_IOS_SDK" = '/Applications/Xcode_26.0.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk'
+          python3 scripts/prepare_gecko_engine.py --build --sdk "$APP_IOS_SDK" --work "$RUNNER_TEMP/gecko-source"
+          export GEM_HOME="$RUNNER_TEMP/gecko-project-gems"
+          export GEM_PATH="$GEM_HOME"
+          gem install xcodeproj --version 1.27.0 --no-document --install-dir "$GEM_HOME"
+          python3 scripts/prepare_gecko_browser.py --project-only
+          python3 scripts/verify_gecko_engine.py
       - name: Build fixed v64 repair source
         if: env.APP_MODE == 'build'
         run: |

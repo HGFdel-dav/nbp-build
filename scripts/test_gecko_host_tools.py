@@ -6,10 +6,11 @@ import ast,contextlib,hashlib,io,json,os,signal,socket,subprocess,sys,tempfile,t
 from unittest import mock
 import gecko_host_tools as h
 
-def tooltree(root):
+def tooltree(root,host=None):
+ host=host or h.HOST
  for name in ('rustc','cargo','rustdoc'):
   p=root/'bin'/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('offline fake '+name);p.chmod(0o700)
- for target in (h.HOST,h.TARGET):
+ for target in (host,h.TARGET):
   p=root/'lib/rustlib'/target/'lib/libstd-fake.rlib';p.parent.mkdir(parents=True,exist_ok=True);p.write_text('not object code')
  return root
 
@@ -21,19 +22,20 @@ class FakeCommands:
   if self.fail==stage:
    if allow_failure:return 1,'failed'
    raise h.Stop('fake_failed')
-  rh=Path(env['RUSTUP_HOME']);root=rh/'toolchains'/h.TOOLCHAIN
+  host=h.host_for(env);toolchain=h.TOOLCHAINS[host]
+  rh=Path(env['RUSTUP_HOME']);root=rh/'toolchains'/toolchain
   if stage=='install_manager':
    p=Path(env['CARGO_HOME'])/'bin/rustup';p.parent.mkdir(parents=True);p.write_text('fake manager');p.chmod(0o700)
-  if stage=='install_toolchain':tooltree(root)
+  if stage=='install_toolchain':tooltree(root,host)
   if stage in self.bad:return 0,self.bad[stage]
   text=''
   if stage in ('rustup_version','private_rustup_version'):text='rustup 1.29.0 (fake)\n'
-  elif stage=='installed_toolchains':text=h.TOOLCHAIN+' (default)\n'
+  elif stage=='installed_toolchains':text=toolchain+' (default)\n'
   elif stage.startswith('resolve_'):text=str(root/'bin'/stage.removeprefix('resolve_'))+'\n'
-  elif stage=='rustc_identity':text='rustc '+h.RUST+' (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: '+h.RUST_COMMIT+'\nhost: '+h.HOST+'\nrelease: '+h.RUST+'\n'
-  elif stage=='cargo_identity':text='cargo '+h.RUST+' (3acc79c0c 2026-11-05)\nrelease: '+h.RUST+'\ncommit-hash: '+h.CARGO_COMMIT_PREFIX+'000000\nhost: '+h.HOST+'\n'
+  elif stage=='rustc_identity':text='rustc '+h.RUST+' (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: '+h.RUST_COMMIT+'\nhost: '+host+'\nrelease: '+h.RUST+'\n'
+  elif stage=='cargo_identity':text='cargo '+h.RUST+' (3acc79c0c 2026-11-05)\nrelease: '+h.RUST+'\ncommit-hash: '+h.CARGO_COMMIT_PREFIX+'000000\nhost: '+host+'\n'
   elif stage in ('rust_sysroot','selected_sysroot'):text=str(Path(args[0]).parent.parent)+'\n'
-  elif stage=='installed_targets':text=h.HOST+'\n'+h.TARGET+'\n'
+  elif stage=='installed_targets':text=host+'\n'+h.TARGET+'\n'
   elif stage=='target_library':text=str(root/'lib/rustlib'/args[-1]/'lib')+'\n'
   return 0,text
 
@@ -46,8 +48,9 @@ class Base(unittest.TestCase):
   for patch in (mock.patch.object(h.platform,'system',return_value='Darwin'),mock.patch.object(h.platform,'machine',return_value='x86_64'),mock.patch.object(h.http.client,'HTTPSConnection',side_effect=AssertionError('offline: network forbidden'))):patch.start();self.addCleanup(patch.stop)
   self.out=io.StringIO();c=contextlib.redirect_stdout(self.out);c.__enter__();self.addCleanup(c.__exit__,None,None,None)
   h._CANCEL=0;self.addCleanup(setattr,h,'_CANCEL',0)
- def existing(self):
-  cargo=self.home/'.cargo';rhome=self.home/'.rustup';root=tooltree(rhome/'toolchains'/h.TOOLCHAIN)
+ def existing(self,host=None):
+  host=host or h.host_for(self.env)
+  cargo=self.home/'.cargo';rhome=self.home/'.rustup';root=tooltree(rhome/'toolchains'/h.TOOLCHAINS[host],host)
   up=cargo/'bin/rustup';up.parent.mkdir(parents=True);up.write_text('fake manager');up.chmod(0o700)
   return up,cargo,rhome,root
  def prep(self,c=None):return h.prepare_rust(self.work,self.env,c or FakeCommands(self.home))
@@ -64,8 +67,34 @@ class Preparation(Base):
  def test_wrong_host_missing_grant_zero_work(self):
   for changes in ({'CI':'false'},{'MINIS_GECKO_CI_BUILD_APPROVED':'0'}):
    with self.subTest(changes=changes),self.assertRaises(h.Stop):h.prepare_rust(self.work,{**self.env,**changes},FakeCommands(self.home))
-  with mock.patch.object(h.platform,'machine',return_value='arm64'),self.assertRaises(h.Stop):self.prep()
+  with mock.patch.object(h.platform,'machine',return_value='armv7'),self.assertRaises(h.Stop):self.prep()
   with mock.patch.object(h.platform,'system',return_value='Linux'),self.assertRaises(h.Stop):self.prep()
+  self.assertFalse((self.work/'host-tools').exists())
+ def test_arm64_runner_reuses_only_matching_official_host_toolchain(self):
+  env={**self.env,'RUNNER_ARCH':'ARM64'}
+  with mock.patch.object(h.platform,'machine',return_value='arm64'):
+   up,cargo,rhome,root=self.existing(h.HOST_ARM);commands=FakeCommands(self.home)
+   selection=h.prepare_rust(self.work,env,commands)
+  self.assertEqual(selection['host'],h.HOST_ARM)
+  self.assertEqual(selection['toolchain'],h.TOOLCHAINS[h.HOST_ARM])
+  self.assertEqual(selection['mode'],'reused_exact_complete')
+  self.assertFalse(any(stage in ('install_manager','install_toolchain') for stage,args,e in commands.calls))
+  self.assertEqual(selection['identity']['host'],h.HOST_ARM)
+ def test_arm64_private_install_uses_only_arm_installer_and_toolchain(self):
+  env={**self.env,'RUNNER_ARCH':'ARM64'};downloads=[];original=h.digest
+  def dl(path,dest,expected,limit):downloads.append((path,expected));dest.write_bytes(b'offline fake')
+  def digest(p):return h.INSTALLERS[h.HOST_ARM][1] if Path(p).name=='rustup-init' else original(p)
+  with mock.patch.object(h.platform,'machine',return_value='arm64'),mock.patch.object(h,'candidates',return_value=[]),mock.patch.object(h,'download',side_effect=dl),mock.patch.object(h,'digest',side_effect=digest):
+   commands=FakeCommands(self.home);sel=h.prepare_rust(self.work,env,commands)
+  self.assertEqual(downloads,[(h.MANIFEST_PATH,h.MANIFEST_SHA),h.INSTALLERS[h.HOST_ARM]])
+  self.assertEqual(sel['host'],h.HOST_ARM);self.assertEqual(sel['mode'],'prepared_task_private')
+  installs={s:a for s,a,e in commands.calls if s in ('install_manager','install_toolchain')}
+  self.assertEqual(installs['install_manager'][installs['install_manager'].index('--default-host')+1],h.HOST_ARM)
+  self.assertIn(h.TOOLCHAINS[h.HOST_ARM],installs['install_toolchain']);self.assertNotIn(h.TOOLCHAIN,installs['install_toolchain'])
+ def test_mismatched_runner_architecture_is_rejected_before_state_creation(self):
+  for machine,runner in [('arm64','X64'),('x86_64','ARM64'),('aarch64','X64')]:
+   with self.subTest(machine=machine,runner=runner),mock.patch.object(h.platform,'machine',return_value=machine),self.assertRaises(h.Stop):
+    h.prepare_rust(self.work,{**self.env,'RUNNER_ARCH':runner},FakeCommands(self.home))
   self.assertFalse((self.work/'host-tools').exists())
  def test_environment_drops_flags_overrides_and_credentials(self):
   hostile={**self.env,'SDKROOT':'/ios','IPHONEOS_DEPLOYMENT_TARGET':'15.5','CFLAGS':'bad','CXXFLAGS':'bad','LDFLAGS':'bad','GITHUB_TOKEN':'not-secret-fixture','RUSTC':'/wrong','CARGO_BUILD_RUSTC':'/wrong','RUSTFLAGS':'bad','RUSTC_WRAPPER':'/wrong','RUSTUP_DIST_SERVER':'https://wrong.invalid','PYTHONPATH':'/wrong','MOZ_AUTOMATION':'1','MACH_USE_SYSTEM_PYTHON':'1'}
@@ -83,7 +112,8 @@ class Preparation(Base):
   self.assertEqual(c.calls,[])
  def test_probe_rejects_each_wrong_identity_and_missing_target(self):
   up,cargo,rh,root=self.existing()
-  bads={'rustup_version':'rustup 1.28.0\n','installed_toolchains':'1.99.0-'+h.HOST+'\n','rustc_identity':'rustc 1.99.0\n','cargo_identity':'cargo 1.99.0\n','installed_targets':h.HOST+'\n','rust_sysroot':str(root.parent/'other')+'\n','target_library':str(root/'wrong')+'\n','resolve_cargo':str(root.parent/'B/bin/cargo')+'\n'}
+  host=h.host_for(self.env)
+  bads={'rustup_version':'rustup 1.28.0\n','installed_toolchains':'1.99.0-'+host+'\n','rustc_identity':'rustc 1.99.0\n','cargo_identity':'cargo 1.99.0\n','installed_targets':host+'\n','rust_sysroot':str(root.parent/'other')+'\n','target_library':str(root/'wrong')+'\n','resolve_cargo':str(root.parent/'B/bin/cargo')+'\n'}
   for stage,bad in bads.items():
    with self.subTest(stage=stage):self.assertIsNone(h.probe(str(up),cargo,rh,h.clean_env(self.env),FakeCommands(self.home,bad={stage:bad}),self.work))
  def test_toolchain_A_B_mixing_rejected_even_existing_executable(self):
@@ -91,7 +121,8 @@ class Preparation(Base):
   self.assertIsNone(h.probe(str(up),cargo,rh,h.clean_env(self.env),FakeCommands(self.home,bad={'resolve_cargo':str(other/'bin/cargo')+'\n'}),self.work))
  def test_rust_wrong_architecture_or_commit_rejected(self):
   up,cargo,rh,root=self.existing();good=FakeCommands(self.home).run('rustc_identity',[],{**self.env,'RUSTUP_HOME':str(rh)},self.work)[1]
-  for bad in (good.replace(h.HOST,'aarch64-apple-darwin'),good.replace(h.RUST_COMMIT,'0'*40)):
+  host=h.host_for(self.env)
+  for bad in (good.replace(host,h.HOST_ARM if host==h.HOST else h.HOST),good.replace(h.RUST_COMMIT,'0'*40)):
    self.assertIsNone(h.probe(str(up),cargo,rh,h.clean_env(self.env),FakeCommands(self.home,bad={'rustc_identity':bad}),self.work))
  def test_stated_target_without_actual_library_rejected(self):
   up,cargo,rh,root=self.existing();(root/'lib/rustlib'/h.TARGET/'lib/libstd-fake.rlib').unlink()
@@ -142,7 +173,8 @@ class Downloads(Base):
   conn=mock.Mock();conn.getresponse.return_value=R();return conn
  def test_streamed_hash_verified_success_with_offline_fixture(self):
   data=b'not installer executable';sha=hashlib.sha256(data).hexdigest();conn=self.response(data);dest=self.work/'file'
-  with mock.patch.object(h,'INSTALLER_SHA',sha),mock.patch.object(h.http.client,'HTTPSConnection',return_value=conn) as create:
+  installers=dict(h.INSTALLERS);installers[h.HOST]=(h.INSTALLER_PATH,sha)
+  with mock.patch.object(h,'INSTALLERS',installers),mock.patch.object(h,'INSTALLER_SHA',sha),mock.patch.object(h.http.client,'HTTPSConnection',return_value=conn) as create:
    value=h.download(h.INSTALLER_PATH,dest,sha,32*1024*1024)
   self.assertEqual(value['sha256'],sha);self.assertEqual(dest.read_bytes(),data);create.assert_called_once_with('static.rust-lang.org',timeout=30)
   self.assertEqual(conn.request.call_count,1);conn.close.assert_called_once();self.assertFalse(dest.stat().st_mode&0o111)
@@ -174,7 +206,7 @@ class Sequence(Base):
    if fail==stage:raise subprocess.CalledProcessError(3,args)
    if cancel==stage:h._CANCEL=15;return
    if stage=='environment':
-    data={'topsrcdir':str(self.tree),'topobjdir':str(self.tree/'obj-minis-gecko'),'mozconfig':{'path':str(self.config)},'substs':dict(RUSTC=env['RUSTC'],CARGO=env['CARGO'],RUSTC_VERSION=h.RUST,RUST_TARGET=h.TARGET,RUST_HOST_TARGET=h.HOST,**{k:'selected' for k in ('CC','CXX','HOST_CC','HOST_CXX','CBINDGEN','NODEJS')})}
+    data={'topsrcdir':str(self.tree),'topobjdir':str(self.tree/'obj-minis-gecko'),'mozconfig':{'path':str(self.config)},'substs':dict(RUSTC=env['RUSTC'],CARGO=env['CARGO'],RUSTC_VERSION=h.RUST,RUST_TARGET=h.TARGET,RUST_HOST_TARGET=h.host_for(env),**{k:'selected' for k in ('CC','CXX','HOST_CC','HOST_CXX','CBINDGEN','NODEJS')})}
     if bad:data['substs'].update(bad)
     Path(args[-1]).write_text(json.dumps(data))
   with mock.patch.object(h,'Commands',return_value=c):h.configured_build(self.work,self.tree,self.env,run)
@@ -183,6 +215,16 @@ class Sequence(Base):
   calls=self.run_sequence();self.assertEqual([x[0] for x in calls],['python','configure','environment','build'])
   self.assertTrue(all(x[2]==calls[0][2] for x in calls));self.assertIn('--virtualenv',calls[0][1]);self.assertEqual(calls[-1][1][1:],['mach','build'])
   self.assertTrue((self.work/'host-tools/complete.json').exists());self.assertFalse((self.work/'host-tools/configure-environment.json').exists())
+ def test_arm64_sequence_receipts_follow_selected_host(self):
+  self.env['RUNNER_ARCH']='ARM64'
+  with mock.patch.object(h.platform,'machine',return_value='arm64'):calls=self.run_sequence()
+  self.assertEqual([s for s,a,e in calls],['python','configure','environment','build'])
+  for name in ('ready.json','configured.json','complete.json'):
+   self.assertEqual(json.loads((self.work/'host-tools'/name).read_text())['host'],h.HOST_ARM)
+ def test_arm64_configure_with_intel_host_is_rejected_before_build(self):
+  self.env['RUNNER_ARCH']='ARM64'
+  with mock.patch.object(h.platform,'machine',return_value='arm64'),self.assertRaises(h.Stop):self.run_sequence(bad={'RUST_HOST_TARGET':h.HOST})
+  self.assertNotIn('build',[s for s,a,e in self.calls])
  def test_failed_python_no_configure_build(self):
   with self.assertRaises(subprocess.CalledProcessError):self.run_sequence(fail='python')
   self.assertEqual([s for s,a,e in self.calls],['python']);self.assertFalse((self.work/'host-tools/complete.json').exists())
@@ -276,7 +318,7 @@ class Additional(Base):
   with mock.patch.dict(sys.modules,{**mods,'taskgraph':None}),self.assertRaises(ModuleNotFoundError):exec(h.PYTHON_CHECK,{})
  def test_configure_readback_type_location_and_version_gates(self):
   self.existing();sel=self.prep();f=self.work/'config.json'
-  base={'topsrcdir':str(self.tree),'topobjdir':str(self.tree/'obj-minis-gecko'),'mozconfig':{'path':str(self.config)},'substs':dict(RUSTC=sel['env']['RUSTC'],CARGO=sel['env']['CARGO'],RUSTC_VERSION=h.RUST,RUST_TARGET=h.TARGET,RUST_HOST_TARGET=h.HOST,**{k:'selected' for k in ('CC','CXX','HOST_CC','HOST_CXX','CBINDGEN','NODEJS')})}
+  base={'topsrcdir':str(self.tree),'topobjdir':str(self.tree/'obj-minis-gecko'),'mozconfig':{'path':str(self.config)},'substs':dict(RUSTC=sel['env']['RUSTC'],CARGO=sel['env']['CARGO'],RUSTC_VERSION=h.RUST,RUST_TARGET=h.TARGET,RUST_HOST_TARGET=sel['host'],**{k:'selected' for k in ('CC','CXX','HOST_CC','HOST_CXX','CBINDGEN','NODEJS')})}
   for key,value in [('topsrcdir','/wrong'),('topobjdir','/wrong'),('mozconfig',{'path':'/wrong'}),('substs',[]),('substs',{**base['substs'],'RUSTC_VERSION':'1.99.0'}),('substs',{**base['substs'],'RUST_HOST_TARGET':'aarch64-apple-darwin'})]:
    f.write_text(json.dumps({**base,key:value}))
    with self.subTest(key=key),self.assertRaises(h.Stop):h.configure_readback(f,sel,self.tree,self.config)
