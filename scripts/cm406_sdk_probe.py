@@ -29,8 +29,17 @@ def verify(value):
         raise ValueError('A fixed Apple device SDK is required on the macOS builder')
     root = Path(value).resolve(strict=True)
     selected = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
-    if not os.path.isabs(selected) or Path(selected).resolve(strict=True) != root:
-        raise ValueError('Device tool selection differs from the verified tree')
+    if not os.path.isabs(selected):
+        raise ValueError('Xcode iPhoneOS SDK registry did not select an absolute SDK')
+    selected_root = Path(selected).resolve(strict=True)
+    with (selected_root / 'SDKSettings.plist').open('rb') as f:
+        selected_meta = plistlib.load(f)
+    if (not str(selected_meta.get('CanonicalName', '')).startswith('iphoneos')
+            or selected_meta.get('DefaultProperties', {}).get('PLATFORM_NAME') != 'iphoneos'):
+        raise ValueError('Xcode registry did not select a device iPhoneOS SDK')
+    # The registry SDK and the separately pinned 15.5 sysroot are intentionally
+    # different paths. The workflow pins the latter by immutable source revision;
+    # this probe compiles its actual Apple headers explicitly below.
     with (root / 'SDKSettings.plist').open('rb') as f:
         meta = plistlib.load(f)
     if (meta.get('CanonicalName'), meta.get('Version'), meta.get('DefaultProperties', {}).get('PLATFORM_NAME')) != ('iphoneos15.5', '15.5', 'iphoneos'):

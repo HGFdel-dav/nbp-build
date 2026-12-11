@@ -15,10 +15,15 @@ ROOT = Path(__file__).resolve().parents[1]
 class ExternalSDK(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.TemporaryDirectory(); self.addCleanup(self.t.cleanup)
-        self.root = Path(self.t.name); self.meta = {'Version': '15.5', 'CanonicalName': 'iphoneos15.5', 'DefaultProperties': {'PLATFORM_NAME': 'iphoneos'}}
+        self.root = Path(self.t.name) / 'external-ios15.5'
+        self.root.mkdir()
+        self.meta = {'Version': '15.5', 'CanonicalName': 'iphoneos15.5', 'DefaultProperties': {'PLATFORM_NAME': 'iphoneos'}}
         self.write(self.meta)
+        self.selected = Path(self.t.name) / 'xcode-iphoneos26.2.sdk'
+        self.selected.mkdir()
+        (self.selected / 'SDKSettings.plist').write_bytes(plistlib.dumps({'Version':'26.2','CanonicalName':'iphoneos26.2','DefaultProperties':{'PLATFORM_NAME':'iphoneos'}}))
         for obj, key, kw in [(probe.platform, 'system', {'return_value': 'Darwin'}),
-                             (probe.subprocess, 'check_output', {'return_value': str(self.root)+'\n'}),
+                             (probe.subprocess, 'check_output', {'return_value': str(self.selected)+'\n'}),
                              (probe.subprocess, 'run', {})]:
             p = mock.patch.object(obj, key, **kw); setattr(self, key, p.start()); self.addCleanup(p.stop)
 
