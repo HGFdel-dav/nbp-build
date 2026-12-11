@@ -114,6 +114,18 @@ def main():
   raise
  dist=tree/'obj-minis-gecko/dist';theme=tree/'toolkit/mozapps/extensions/default-theme'
  assert (dist/'bin/XUL').is_file() and (dist/'include').is_dir() and theme.is_dir(),'engine build outputs incomplete'
+ # The patched Gecko build exports the two public iOS bridge headers from the
+ # source tree, but some mach/Xcode combinations omit them from dist/include.
+ # Stage the exact patched source headers before the framework target consumes
+ # GeckoEngineImports.h; never synthesize declarations or use a different file.
+ for relative in ('widget/uikit/GeckoViewSwiftSupport.h','toolkit/xre/IOSBootstrap.h'):
+  source=tree/relative; target=dist/'include'/'GeckoView'/Path(relative).name
+  assert source.is_file(), 'patched Gecko public header missing: '+relative
+  target.parent.mkdir(parents=True,exist_ok=True)
+  if target.exists():
+   assert sha(target)==sha(source), 'engine exported header differs from patched source: '+relative
+  else:
+   shutil.copy2(source,target)
  engine=DEPS/'Engine';engine.mkdir(exist_ok=True)
  for src,dst in [(dist,engine/'dist'),(theme,engine/'default-theme')]:
   if dst.exists():raise SystemExit('Refuse replacing existing engine outputs; use an explicitly fresh CI worktree')

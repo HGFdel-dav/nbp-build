@@ -20,6 +20,6 @@ for name,want in r['files'].items():
  with p.open('rb') as f:
   for b in iter(lambda:f.read(65536),b''):h.update(b)
  assert h.hexdigest()==want,name
-for name in ['dist/bin/XUL','dist/bin/application.ini','dist/bin/omni.ja','default-theme/manifest.json']:
+for name in ['dist/bin/XUL','dist/bin/application.ini','dist/bin/omni.ja','dist/include/GeckoView/GeckoViewSwiftSupport.h','dist/include/GeckoView/IOSBootstrap.h','default-theme/manifest.json']:
  assert (root/name).is_file(),name
 print(json.dumps({'status':'GECKO_ENGINE_INPUT_BOUND','files':len(r['files']),'device_validated':False}))
