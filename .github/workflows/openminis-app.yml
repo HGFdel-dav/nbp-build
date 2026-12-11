@@ -77,12 +77,12 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/app_release.py resume
-      - name: Select latest stable Xcode
+      - name: Select pinned App Xcode 26.0.1
         if: env.APP_MODE == 'build'
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
-      - name: Prepare fixed iOS 15.5 SDK (required by source gate and App build)
+          xcode-version: '26.0.1'
+      - name: Prepare fixed iOS 15.5 SDK for source gate
         if: env.APP_MODE == 'build'
         run: |
           set -euo pipefail
@@ -359,17 +359,25 @@ jobs:
       - name: Build fixed v64 repair source
         if: env.APP_MODE == 'build'
         run: |
-          set -o pipefail
-          # Build the existing WebKit browser; no third-party engine target or helper.
-          test -n "$MINIS_IOS_SDK"
-          xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis \
-            -configuration Release -sdk "$MINIS_IOS_SDK" -destination 'generic/platform=iOS' \
-            -derivedDataPath DerivedData -clonedSourcePackagesDirPath SPMCache \
-            -parallelizeTargets -jobs 4 CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
-            CURRENT_PROJECT_VERSION=160652 \
-            MINISIGHT_RHYTHM_PAIR=1 \
-            SWIFT_OPTIMIZATION_LEVEL=-Osize build 2>&1 | tee build-v64r.log
+          set -euo pipefail
+          # Source-gate regressions use the separately pinned iOS 15.5 SDK.
+          # The App itself must use the reviewed stock Xcode 26.0 SDK, matching
+          # the private IPA verifier and existing release build policy.
+          APP_IOS_SDK=$(/usr/bin/xcrun --sdk iphoneos --show-sdk-path)
+          test "$(/usr/bin/xcrun --sdk iphoneos --show-sdk-version)" = '26.0'
+          test "$APP_IOS_SDK" = '/Applications/Xcode_26.0.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk'
+          APP_ARGS=(
+            -project src/ios/Minis.xcodeproj -scheme Minis
+            -configuration Release -sdk "$APP_IOS_SDK" -destination 'generic/platform=iOS'
+            -derivedDataPath DerivedData -clonedSourcePackagesDirPath SPMCache
+            -parallelizeTargets -jobs 4 CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=''
+            CURRENT_PROJECT_VERSION=160652 MINISIGHT_RHYTHM_PAIR=1
+            SWIFT_OPTIMIZATION_LEVEL=-Osize
+          )
+          /usr/bin/xcodebuild "${APP_ARGS[@]}" SDKROOT="$APP_IOS_SDK" -showBuildSettings -json > app-build-settings.json
+          MINIS_IOS_SDK="$APP_IOS_SDK" python3 scripts/cm406_effective_sdk.py < app-build-settings.json
+          /usr/bin/xcodebuild "${APP_ARGS[@]}" SDKROOT="$APP_IOS_SDK" build 2>&1 | tee build-v64r.log
       - name: Package without adding elevated entitlements
         if: env.APP_MODE == 'build'
         run: |

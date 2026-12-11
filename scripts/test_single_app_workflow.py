@@ -38,9 +38,9 @@ class WorkflowContract(unittest.TestCase):
         self.assertEqual(self.wf['on']['workflow_dispatch']['inputs']['test_mode']['options'], ['smart','full'])
         self.assertEqual(self.wf['concurrency'], {'group': 'openminis-app-beta-latest', 'cancel-in-progress': 'false'})
         steps = [x.get('name') for x in self.steps]
-        self.assertLess(steps.index('Prepare fixed iOS 15.5 SDK (required by source gate and App build)'),
+        self.assertLess(steps.index('Prepare fixed iOS 15.5 SDK for source gate'),
                         steps.index('Verify fixed source (never fetch or re-port upstream)'))
-        sdk_step = next(x for x in self.steps if x.get('name') == 'Prepare fixed iOS 15.5 SDK (required by source gate and App build)')
+        sdk_step = next(x for x in self.steps if x.get('name') == 'Prepare fixed iOS 15.5 SDK for source gate')
         self.assertIn('4a48e5409f8ea6ac422c44d91b86fa0f8ae010ff', sdk_step['run'])
         self.assertIn('MINIS_IOS_SDK', sdk_step['run'])
         for source in ('test_provider_list_20261115.py', 'test_memory_swiftui_160651.py',
