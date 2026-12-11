@@ -229,7 +229,7 @@ class IOSSwiftUITypecheck(unittest.TestCase):
             if os.environ.get('V64R_REQUIRE_SWIFT') == '1':
                 self.fail('Xcode/iPhoneOS SwiftUI typecheck required, but unavailable')
             self.skipTest('Xcode/iPhoneOS SDK unavailable; SwiftUI toolbar NOT compiled')
-        sdk = subprocess.run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'],
+        sdk = os.environ.get('MINIS_IOS_SDK') or subprocess.run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'],
                              text=True, capture_output=True, check=True).stdout.strip()
         wrapper = '''import SwiftUI
 struct ProviderInstance { var id: String; var isEnabled: Bool }

@@ -82,6 +82,16 @@ jobs:
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
+      - name: Prepare fixed iOS 15.5 SDK (required by source gate and App build)
+        if: env.APP_MODE == 'build'
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none --sparse https://github.com/xybp888/iOS-SDKs.git "$RUNNER_TEMP/minis-system-sdks"
+          git -C "$RUNNER_TEMP/minis-system-sdks" checkout 4a48e5409f8ea6ac422c44d91b86fa0f8ae010ff
+          git -C "$RUNNER_TEMP/minis-system-sdks" sparse-checkout set iPhoneOS15.5.sdk
+          MINIS_IOS_SDK="$RUNNER_TEMP/minis-system-sdks/iPhoneOS15.5.sdk"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :Version' "$MINIS_IOS_SDK/SDKSettings.plist")" = 15.5
+          echo "MINIS_IOS_SDK=$MINIS_IOS_SDK" >> "$GITHUB_ENV"
       - name: Install isolated workflow-check dependency
         if: env.APP_MODE == 'build'
         run: |
@@ -346,16 +356,6 @@ jobs:
           bash deps/build_ish.sh
           bash deps/prepare_alpine_rootfs.sh
           bash deps/build_rclone_ios.sh
-      - name: Prepare fixed iOS 15.5 SDK (system WebKit test build)
-        if: env.APP_MODE == 'build'
-        run: |
-          set -euo pipefail
-          git clone --filter=blob:none --sparse https://github.com/xybp888/iOS-SDKs.git "$RUNNER_TEMP/minis-system-sdks"
-          git -C "$RUNNER_TEMP/minis-system-sdks" checkout 4a48e5409f8ea6ac422c44d91b86fa0f8ae010ff
-          git -C "$RUNNER_TEMP/minis-system-sdks" sparse-checkout set iPhoneOS15.5.sdk
-          MINIS_IOS_SDK="$RUNNER_TEMP/minis-system-sdks/iPhoneOS15.5.sdk"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :Version' "$MINIS_IOS_SDK/SDKSettings.plist")" = 15.5
-          echo "MINIS_IOS_SDK=$MINIS_IOS_SDK" >> "$GITHUB_ENV"
       - name: Build fixed v64 repair source
         if: env.APP_MODE == 'build'
         run: |

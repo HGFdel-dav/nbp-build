@@ -197,7 +197,7 @@ class RealSwiftUICompile(unittest.TestCase):
             self.unavailable('Xcode/iPhoneOS SDK is unavailable')
         sdk_probe = subprocess.run([xcrun, '--sdk', 'iphoneos', '--show-sdk-path'],
                                    capture_output=True, text=True, timeout=30)
-        sdk = sdk_probe.stdout.strip()
+        sdk = os.environ.get('MINIS_IOS_SDK') or sdk_probe.stdout.strip()
         if sdk_probe.returncode != 0 or not sdk or not Path(sdk).is_dir():
             self.unavailable('No usable iPhoneOS SDK: ' + sdk_probe.stderr.strip())
         compiler_probe = subprocess.run([xcrun, '--sdk', 'iphoneos', '--find', 'swiftc'],

@@ -527,7 +527,7 @@ print("PASS: production editor Save unchanged / blank / replace / duplicate")
             if os.getenv('V64R_REQUIRE_SWIFT') == '1':
                 self.fail('Apple SDK required; provider list views NOT typechecked')
             self.skipTest('No Apple SDK; native SwiftUI views NOT typechecked')
-        sdk = subprocess.check_output([xcrun, '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+        sdk = os.environ.get('MINIS_IOS_SDK') or subprocess.check_output([xcrun, '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
         support = (FIXTURES/'provider_row_cache_support.swift').read_text()
         ui_support = (FIXTURES/'provider_list_ui_support.swift').read_text()
         ui_support = ui_support.replace('// MODEL_ENTRY_PROJECTION_DECLARATIONS', projection_declarations())

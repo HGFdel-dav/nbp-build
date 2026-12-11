@@ -37,6 +37,17 @@ class WorkflowContract(unittest.TestCase):
         self.assertIn('env.VERIFIED_DIFF_BASE', gate['env']['CI_DIFF_BASE'])
         self.assertEqual(self.wf['on']['workflow_dispatch']['inputs']['test_mode']['options'], ['smart','full'])
         self.assertEqual(self.wf['concurrency'], {'group': 'openminis-app-beta-latest', 'cancel-in-progress': 'false'})
+        steps = [x.get('name') for x in self.steps]
+        self.assertLess(steps.index('Prepare fixed iOS 15.5 SDK (required by source gate and App build)'),
+                        steps.index('Verify fixed source (never fetch or re-port upstream)'))
+        sdk_step = next(x for x in self.steps if x.get('name') == 'Prepare fixed iOS 15.5 SDK (required by source gate and App build)')
+        self.assertIn('4a48e5409f8ea6ac422c44d91b86fa0f8ae010ff', sdk_step['run'])
+        self.assertIn('MINIS_IOS_SDK', sdk_step['run'])
+        for source in ('test_provider_list_20261115.py', 'test_memory_swiftui_160651.py',
+                       'test_model_group_picker_toolbar_160651.py'):
+            self.assertIn("os.environ.get('MINIS_IOS_SDK')", (ROOT / 'scripts' / source).read_text())
+        checkout = next(x for x in self.steps if x.get('uses') == 'actions/checkout@v4')
+        self.assertEqual(checkout['with']['fetch-depth'], '0')
         job_if = self.wf['jobs']['build']['if']
         self.assertIn("github.ref == 'refs/heads/main'", job_if)
         self.assertNotIn('github.run_number', self.text)
