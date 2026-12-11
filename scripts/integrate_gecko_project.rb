@@ -34,7 +34,7 @@ transport=File.join(deps,'Transport/Sources')
 tg=p.main_group.children.find{|g|g.display_name=='MGB transport'} || p.main_group.new_group('MGB transport','../../deps/GeckoBrowser/Transport/Sources')
 %w[MGBSystemContext.m MGBGeckoBridge.mm MGBHandshake.m MGBTransportLease.m MGBConnectionEvents.m].each{|f|raise "Missing real transport source #{f}" unless File.file?(File.join(transport,f))}
 Dir.glob(File.join(transport,'MGB*.{m,mm}')).sort.each{|f|source(fw,ref(tg,File.basename(f)))}
-public_headers=%w[MGBHandshake.h MGBHandshakeCore.h MGBTransportLease.h MGBSystemContext.h MGBGeckoBridge.h MGBIsolationPolicy.h MGBGPUActivity.h]
+public_headers=%w[MGBHandshake.h MGBHandshakeCore.h MGBTransportLease.h MGBSystemContext.h MGBGeckoBridge.h MGBIsolationPolicy.h MGBGPUActivity.h GeckoViewSwiftSupport.h IOSBootstrap.h]
 public_headers.each do |name|
  f=ref(tg,name);bf=fw.headers_build_phase.files.find{|x|x.file_ref==f} || fw.headers_build_phase.add_file_reference(f)
  bf.settings={'ATTRIBUTES'=>['Public']}
@@ -45,7 +45,7 @@ raise 'Legacy endpoint bootstrap active' if File.read(File.join(deps,'Generated/
 raise 'Unsafe Helper main active' if File.read(File.join(deps,'Generated/Stage/Helper/main.m')).match?(/method_setImplementation|hook_do_nothing|dlsym|int\s+NSExtensionMain/)
 %w[Helper.swift main.m].each{|f|source(helper,ref(group,'Stage/Helper/'+f))}
 Dir.glob(File.join(ios,'Agent/BrowserUse/Gecko/*')).select{|f|File.file?(f)&&%w[.swift .m .mm].include?(File.extname(f))}.sort.each{|f|source(app,ref(local,File.basename(f)))}
-%w[Stage/Helper/ExtensionBridge.h Stage/GeckoView/Runtime/GeckoRuntimeBridge.h Stage/GeckoView/Support/WebRequestErrorBridge.h Config/GeckoEngineImports.h].each do |path|
+%w[Stage/Helper/ExtensionBridge.h Stage/GeckoView/Runtime/GeckoRuntimeBridge.h Stage/GeckoView/Support/WebRequestErrorBridge.h Stage/GeckoView/GeckoViewSwiftSupport.h Stage/GeckoView/IOSBootstrap.h Config/GeckoEngineImports.h].each do |path|
  f=ref(group,path);bf=fw.headers_build_phase.files.find{|x|x.file_ref==f} || fw.headers_build_phase.add_file_reference(f)
  bf.settings={'ATTRIBUTES'=>['Public']}
 end

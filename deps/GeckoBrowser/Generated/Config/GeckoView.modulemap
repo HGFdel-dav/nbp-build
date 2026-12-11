@@ -10,5 +10,7 @@ framework module GeckoView {
   header "MGBGeckoBridge.h"
   header "MGBIsolationPolicy.h"
   header "MGBGPUActivity.h"
+  header "GeckoViewSwiftSupport.h"
+  header "IOSBootstrap.h"
   export *
 }

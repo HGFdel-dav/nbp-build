@@ -126,6 +126,12 @@ def main():
    assert sha(target)==sha(source), 'engine exported header differs from patched source: '+relative
   else:
    shutil.copy2(source,target)
+  staged=DEPS/'Generated/Stage/GeckoView'/Path(relative).name
+  staged.parent.mkdir(parents=True,exist_ok=True)
+  if staged.exists():
+   assert sha(staged)==sha(source), 'staged Gecko public header differs from patched source: '+relative
+  else:
+   shutil.copy2(source,staged)
  engine=DEPS/'Engine';engine.mkdir(exist_ok=True)
  for src,dst in [(dist,engine/'dist'),(theme,engine/'default-theme')]:
   if dst.exists():raise SystemExit('Refuse replacing existing engine outputs; use an explicitly fresh CI worktree')
