@@ -110,6 +110,10 @@ struct TurnContinuationCodecFixture {
                           [call, customResult], [call, message("user", "interrupt"), result]] {
             reject(body(Array(basic().dropLast()) + malformed + [message("user", "tail")]))
         }
+        // End-of-history pending calls have no later user item to trip the
+        // separate interruption guard; the final complete-pair gate must reject.
+        reject(body(basic() + [call]), .incompleteTools)
+        reject(body(basic() + [call, custom, result]), .incompleteTools)
         var inProgress = call; inProgress["status"] = "in_progress"
         reject(body([message("user", "a"), inProgress, result, message("user", "b")]))
         var duplicate = message("user", "b"); duplicate["id"] = "dup"
