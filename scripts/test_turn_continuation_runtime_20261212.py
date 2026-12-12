@@ -41,6 +41,7 @@ def contracts(engine, agent, raw):
         'raw_scoped_responses_not_summary': all(t in wire for t in ['run.usesContinuation, !ProviderTurnRun.isRecoverySummary', 'isResponsesAPI', 'await run.enabled(), await context.validate()']),
         'raw_uses_continuation_not_legacy_trigger': 'known?.continuationTrigger.map { before >= $0 }' in wire and 'known?.trigger' not in wire,
         'raw_force_active_and_learned_selection': 'state.forceRewrite || run.continuationActive(scope) || anticipates' in wire,
+        'active_scope_is_propagated_to_force_request': ordered(branch, 'var rewriting = run.continuationActive(scope)', 'let request = ProviderTurnContinuationRequest(rewrite: rewriting)'),
         'raw_before_after_from_actual_codec': ordered(wire, 'ProviderTurnContinuationCodec.count(body: body, responses: true)', 'state.record(before: before, after: before, rewritten: false)', 'ProviderTurnContinuationCodec.rewrite(body, responses: true, taskIndices: state.originalTaskIndices())', 'body = result.body', 'guardRequestBodySize(body, context: "turnContinuation")', 'state.record(before: result.before, after: result.after, rewritten: true)', 'run.activateContinuation(scope)'),
         'real_user_task_indices_reach_request': all(t in agent for t in ['convertMessagesResponsesAPI(messages, continuation: ProviderTurnRun.continuationRequest)', 'let realUser = msg.role == .user && msg.parts.contains', 'if realUser { latestUserPositions.append(result.count - 1) }', 'let sanitized = Self.sanitizeResponsesToolPairing(result, logger: logger)', 'let originalUsers = result.indices.filter', 'let sanitizedUsers = sanitized.indices.filter', 'continuation.recordTaskIndices(indices)']) and 'func originalTaskIndices() -> [Int]' in engine,
         'raw_final_validity_precedes_encoding': wire.count('await run.enabled(), await context.validate()') == 2 and raw.index('state.record(before: result.before') < raw.index('request.httpBody = try JSONSerialization.data', raw.index('if let state = ProviderTurnRun.continuationRequest,')),
@@ -61,16 +62,16 @@ def main():
     parser.add_argument('--require-native', action='store_true')
     parser.add_argument('--emit-harness', type=Path)
     args = parser.parse_args()
-    paths = [IOS / 'Providers/ProviderTurnCompaction.swift', IOS / 'Providers/OpenAI/OpenAIAgentProvider.swift', IOS / 'Providers/OpenAI/OpenAIProvider.swift']
-    engine, agent, raw = [p.read_text() for p in paths]
+    paths = [IOS / 'Providers/ProviderTurnCompaction.swift', IOS / 'Providers/OpenAI/OpenAIAgentProvider.swift', IOS / 'Providers/OpenAI/OpenAIProvider.swift', IOS / 'Providers/ProviderTurnContinuationCodec.swift']
+    engine, agent, raw, codec = [p.read_text() for p in paths]
     checks = contracts(engine, agent, raw)
     print(json.dumps({'source_guards_only': checks, 'source_sha256': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}}, indent=2), flush=True)
     if not all(checks.values()):
         return 1
     actual_engine, actual_branch = extract(engine, agent)
     fixture = FIXTURE.read_text()
-    assert fixture.count('/* ACTUAL_ENGINE */') == fixture.count('/* ACTUAL_BRANCH */') == 1
-    source = fixture.replace('/* ACTUAL_ENGINE */', actual_engine).replace('/* ACTUAL_BRANCH */', actual_branch)
+    assert fixture.count('/* ACTUAL_ENGINE */') == fixture.count('/* ACTUAL_BRANCH */') == fixture.count('/* ACTUAL_CODEC */') == 1
+    source = fixture.replace('/* ACTUAL_ENGINE */', actual_engine).replace('/* ACTUAL_BRANCH */', actual_branch).replace('/* ACTUAL_CODEC */', codec)
     assert '/* ACTUAL_' not in source
     if args.emit_harness:
         args.emit_harness.parent.mkdir(parents=True, exist_ok=True)

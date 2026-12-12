@@ -1,6 +1,7 @@
 // Intended native compilation with production branch and engine: Swift 5/6.
-// Fake raw is NOT networking and NOT the codec: it only records synthetic wire
-// counts before returning a fixed plan. Codec correctness has a separate suite.
+// Fake raw is NOT networking: it records synthetic wire counts before returning
+// a fixed plan. The below-trigger history is also validated by the actual codec;
+// this does not make the synthetic raw boundary a transport integration test.
 import Foundation
 import CryptoKit
 
@@ -41,6 +42,7 @@ final class FakeProvider: @unchecked Sendable {
 struct FakeError: Error, Sendable {}
 
 /* ACTUAL_ENGINE */
+/* ACTUAL_CODEC */
 
 @MainActor final class Controls {
     var enabled = true, valid = true, confirmed = true
@@ -143,6 +145,17 @@ final class OpenAIAgentProvider: @unchecked Sendable {
     static func messages() -> [AgentMessage] {
         Array(repeating: AgentMessage(role: .assistant), count: 100) + [AgentMessage(role: .user)]
     }
+    static func belowTriggerBody() -> [String: Any] {
+        // Two real user tasks: eight foldable old replies, then four native-tail
+        // replies. The production codec must reduce 12 -> 4, below trigger 90.
+        let oldTask: [String: Any] = ["type": "message", "role": "user", "content": "old task"]
+        let oldReply: [String: Any] = ["type": "message", "role": "assistant", "content": "old reply"]
+        let currentTask: [String: Any] = ["type": "message", "role": "user", "content": "continue current task"]
+        let currentReply: [String: Any] = ["type": "message", "role": "assistant", "content": "current reply"]
+        let input = [oldTask] + Array(repeating: oldReply, count: 8)
+            + [currentTask] + Array(repeating: currentReply, count: 4)
+        return ["model": "synthetic", "input": input]
+    }
     static func context(_ label: String, _ controls: Controls) -> ProviderTurnContext {
         ProviderTurnContext(seed: RuntimeStorage.name + label, entryId: "synthetic", confirm: { controls.confirmed }, validate: { controls.valid })
     }
@@ -195,12 +208,35 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             check(row(ctx)?.verified == false && row(ctx)?.trigger == nil, "no legacy summary verification")
             check((c.notices.count == 1 && c.receiptCount == 1) && c.notices[0].1 == 137 && c.notices[0].2 == 4, "one notice uses wire before/after")
             check(c.notices[0].0 == ctx.scope(responses: true), "notice scoped")
+            // Use real, reducible history below the learned trigger, not an
+            // invented count that a production codec could never rewrite.
+            let lowBody = belowTriggerBody()
+            let lowBefore = ProviderTurnContinuationCodec.count(body: lowBody, responses: true)
+            do {
+                let reduced = try ProviderTurnContinuationCodec.rewrite(lowBody, responses: true, taskIndices: [9])
+                check(lowBefore == 12 && reduced.before == lowBefore && reduced.after == 4, "below-trigger history really reduces 12 to 4")
+            } catch { preconditionFailure("below-trigger fixture must be valid and reducible: \(error)") }
+            check(row(ctx)?.continuationTrigger == 90 && lowBefore < row(ctx)!.continuationTrigger!, "history stays below actual learned trigger")
+            let proofID = row(ctx)!.observationId
+            // Negative control: the same learned scope below its trigger in a
+            // fresh run cannot rewrite, spend recovery, or produce a receipt.
+            let idleRun = run(c)
+            let idleAgent = OpenAIAgentProvider([.normal], controls: c, before: lowBefore)
+            idleAgent.provider.turnCompactionContext = ctx
+            let idle = await drain(idleAgent, idleRun)
+            check(idle == nil && idleAgent.records.count == 1, "fresh below-trigger sends once")
+            check(!idleAgent.records[0].active && !idleAgent.records[0].anticipated && !idleAgent.records[0].force && !idleAgent.records[0].rewritten, "fresh below-trigger has no rewrite authority")
+            check(!idleRun.hasSpentRecovery() && !idleRun.continuationActive(ctx.scope(responses: true)), "fresh below-trigger leaves recovery and activation untouched")
+            check(row(ctx)?.observationId == proofID && c.notices.count == 1 && c.receiptCount == 1 && c.summaries == 0, "fresh below-trigger adds no evidence, receipt, or summary")
             // A later tool loop in this SAME run must stay rewritten and not notify twice.
-            let activeAgent = OpenAIAgentProvider([.normal], controls: c, before: 12)
+            let activeAgent = OpenAIAgentProvider([.normal], controls: c, before: lowBefore)
             activeAgent.provider.turnCompactionContext = ctx
             let again = await drain(activeAgent, r)
             check(again == nil && activeAgent.records.count == 1 && activeAgent.records[0].rewritten, "same scope remains active")
-            check(activeAgent.records[0].active && !activeAgent.records[0].anticipated && !activeAgent.records[0].force, "active scope rewrites even below learned trigger")
+            // Production initializes rewriting from continuationActive(scope),
+            // then passes that value into the request's forceRewrite flag.
+            check(activeAgent.records[0].active && !activeAgent.records[0].anticipated && activeAgent.records[0].force && activeAgent.records[0].force == activeAgent.records[0].active, "active scope rewrites even below learned trigger")
+            check(activeAgent.records[0].before == lowBefore && activeAgent.records[0].after == 4 && r.hasSpentRecovery(), "active below-trigger rewrite preserves reduced count and spent recovery")
             check((c.notices.count == 1 && c.receiptCount == 1) && c.summaries == 0, "notice at most once per scope")
             // New scope and endpoint cannot inherit the active/learned proof.
             let other = context("different-scope", c)
@@ -208,13 +244,14 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             let isolated = await drain(a, r)
             check(isolated == nil && a.records.last?.rewritten == false, "different scope isolated")
             check(!r.continuationActive(other.scope(responses: true)) && row(other) == nil, "no inherited observation")
+            check(a.records.last?.force == false && a.records.last?.active == false && a.records.last?.anticipated == false, "different scope has no rewrite authority")
             check(!r.continuationActive(ctx.scope(responses: false)), "endpoint scope isolated")
             // A fresh run can anticipate only independently verified continuation.
             a.provider.turnCompactionContext = ctx; a.plans = [.normal]
             let fresh = run(c)
             let anticipated = await drain(a, fresh)
             check(anticipated == nil && a.records.last?.anticipated == true, "verified continuation anticipates")
-            check(a.records.last?.force == false && c.notices.count == 2, "fresh run has own notice")
+            check(a.records.last?.force == false && a.records.last?.active == false && a.records.last?.rewritten == true && c.notices.count == 2, "fresh run has own notice")
             scenario("complete text; continuation only; same/different scopes; learned next run")
         }
         do {
@@ -311,6 +348,6 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             check(!ProviderTurnHistory.shared.verify(newer, reducedCount: 4, continuation: true), "no reduction cannot verify")
             scenario("stale observation and no reduction rejected")
         }
-        print("NATIVE FIXTURE PASS: \(scenarios) scenarios; \(assertions) assertions; synthetic fake raw, no codec/network")
+        print("NATIVE FIXTURE PASS: \(scenarios) scenarios; \(assertions) assertions; synthetic raw, actual below-trigger codec, no network")
     }
 }

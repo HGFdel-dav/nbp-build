@@ -195,7 +195,7 @@ final class LockedFlag: @unchecked Sendable {
         // Success before the watchdog's next poll still checks actual time.
         for limits in [(900.0, -1.0), (-1.0, 120.0)] {
             let expired = CompactStreamProgress(overallLimit: limits.0, stallLimit: limits.1)
-            let complete = Task { @MainActor () -> String in "partial-before-poll" }
+            let complete = Task<String, Error> { @MainActor () -> String in "partial-before-poll" }
             do { try await vm.commit(complete, progress: expired, watchdog: idleWatchdog()); preconditionFailure("unpolled deadline accepted") }
             catch { check(isTimeout(error), "both idle and overall deadlines checked on success") }
         }
@@ -221,7 +221,7 @@ final class LockedFlag: @unchecked Sendable {
         let parentReady = Signal(), childRelease = Signal()
         let stopProgress = CompactStreamProgress(overallLimit: 900, stallLimit: 120)
         await stopProgress.recordBreach(.overall(900))
-        let child = Task { @MainActor () -> String in await childRelease.wait(); return "partial" }
+        let child = Task<String, Error> { @MainActor () -> String in await childRelease.wait(); return "partial" }
         let parent = Task { @MainActor in
             await parentReady.open()
             try await vm.commit(child, progress: stopProgress, watchdog: idleWatchdog())
