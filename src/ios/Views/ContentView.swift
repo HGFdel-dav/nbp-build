@@ -9637,6 +9637,17 @@ var nnsHandledRecently: Bool {
 // V64R: global soft-budget settings; original hard-window safety stays intact.
 private struct AutoContextCompactionSettingsView: View {
     @AppStorage(AutoCompactionPreferences.enabledKey) private var enabled = false
+    @AppStorage(ProviderTurnLimitPreferences.enabledKey) private var turnLimitEnabled = false
+    private var turnLimitBinding: Binding<Bool> {
+        Binding(
+            get: { turnLimitEnabled },
+            set: { value in
+                let preferences = ProviderTurnLimitPreferences()
+                preferences.enabled = value
+                turnLimitEnabled = preferences.enabled
+            }
+        )
+    }
     @State private var budgetText = String(AutoCompactionPreferences().budgetTokens)
     @State private var saved = false
     /// [T-context-window-in-compaction] The window cap lives beside the
@@ -9669,6 +9680,11 @@ private struct AutoContextCompactionSettingsView: View {
                 Toggle("Auto Context Compression", isOn: $enabled)
             } footer: {
                 Text("Automatically summarize older context at 85% of the effective budget. A lower model or model-group limit takes priority.")
+            }
+            Section {
+                Toggle("自动处理供应商轮数限制", isOn: turnLimitBinding)
+            } header: { Text("供应商轮数限制") } footer: {
+                Text("识别并记住已确认的轮数上限，在接近上限前自动整理历史并续接；成功后保留一条记录。不会对所有模型统一按100轮处理。普通容量压缩仍按原设置显示。")
             }
             Section {
                 Picker("上限", selection: windowPresetBinding) {

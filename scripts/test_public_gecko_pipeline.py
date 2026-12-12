@@ -53,7 +53,8 @@ class PublicGeckoPipeline(unittest.TestCase):
   self.assertLess(names.index('Build native libraries'),names.index(NAME))
   self.assertLess(names.index(NAME),names.index('Build fixed v64 repair source'))
   self.assertLess(names.index('Build fixed v64 repair source'),names.index('Package without adding elevated entitlements'))
-  self.assertEqual(self.step['if'],"env.APP_MODE == 'build'")
+  self.assertEqual(self.step['if'],"env.APP_MODE == 'build' && env.MINIS_GECKO_COMPAT_BUILD == '1'")
+  self.assertEqual(self.wf['env']['MINIS_GECKO_COMPAT_BUILD'], '0')
   self.assertEqual(self.step['env'],{'MINIS_GECKO_CI_BUILD_APPROVED':'1','MINIS_GECKO_COMPAT_APPROVAL':'build:${{ github.sha }}'})
   self.assertNotIn('continue-on-error',self.step);self.assertNotIn('cache-hit',self.step['run'])
  def test_exact_existing_preparation_chain_runs_once(self):

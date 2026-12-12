@@ -164,6 +164,7 @@ extension AIChatViewModel {
             // [T-auto-compact-entry] Cached-VM re-enter with no DB diff is a
             // load-completion too: run the same entry auto-compact check
             // (frontmost-only, opt-in gated, one attempt per visit).
+            restoreTurnContinuationReceipts()
             autoCompactOnEntryIfNeeded()
         }
     }
@@ -937,6 +938,7 @@ extension AIChatViewModel {
         // Case B: last history entry is assistant with toolUse parts → model called tools, but they never executed
         // Case C: last history entry is user with synthetic "Continue" message → text streaming was cancelled
         recheckCanResumeFromHistory()
+        restoreTurnContinuationReceipts()
         // [T-ios-context-usage-hint] The glow reflects the loaded history's
         // last reported usage as soon as the session is on screen.
         publishContextUsage()

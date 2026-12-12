@@ -38,6 +38,16 @@ def parts(source):
     if assembler_begin in untraced:
         assert untraced.count(assembler_begin) == untraced.count(assembler_end) == 1
         untraced = untraced.split(assembler_begin, 1)[0] + untraced.split(assembler_end, 1)[1].lstrip('\n')
+    # New request-only continuation is independently guarded, not part of the
+    # historical summary-network change. Require its exact reviewed bytes
+    # before removing ONLY this region from the old outer baseline check.
+    wire_begin = '        // BEGIN TURN CONTINUATION WIRE\n'
+    wire_end = '        // END TURN CONTINUATION WIRE\n\n'
+    if wire_begin in untraced:
+        assert untraced.count(wire_begin) == untraced.count(wire_end) == 1
+        reviewed = wire_begin + untraced.split(wire_begin, 1)[1].split(wire_end, 1)[0] + wire_end
+        assert hashlib.sha256(reviewed.encode()).hexdigest() == '1253a761d1897243e053617a76ccfc86bbe6f5389a970839ab6d67dfac3bca02', 'unreviewed continuation wire change'
+        untraced = untraced.replace(reviewed, '', 1)
     prefix, suffix = untraced.split(STREAM_BEGIN, 1)
     suffix = suffix.split(STREAM_END, 1)[1]
     return helper, stream, prefix, suffix
@@ -98,7 +108,8 @@ def contracts(source):
             and 'after.first == " " ? String(after.dropFirst()) : String(after)' in s
             and 'network?.done()\n                            continuation.yield(.finished(stopReason: nil))\n                            break' in s
             and 'network?.malformed()\n                            continue' in s
-            and s.count('continuation.yield(.finished(') == 1,
+            and s.count('continuation.yield(.finished(') == 2
+            and '_ = try summaryOutput?.finish()\n                    if summaryOutput != nil { continuation.yield(.finished(stopReason: "stop")) }' in s,
         'real_parsers_only_no_reasoning_text': 'let text = delta?["content"] as? String' in s
             and 'let text = self.parseResponsesAPITextDelta(event)' in s
             and 'let usage = self.parseResponsesAPIUsage(event)' in s and 'reasoning' not in s

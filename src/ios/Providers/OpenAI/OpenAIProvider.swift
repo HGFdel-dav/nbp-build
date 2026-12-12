@@ -1152,6 +1152,7 @@ final class OpenAIProvider: LLMProvider {
                     }
                     try Task.checkCancellation()
                     _ = try summaryOutput?.finish()
+                    if summaryOutput != nil { continuation.yield(.finished(stopReason: "stop")) }
                     network?.end(cancelled: Task.isCancelled)
                     continuation.finish()
                 } catch {
@@ -1437,6 +1438,44 @@ final class OpenAIProvider: LLMProvider {
             diagnoseFailure(.sizeGuard, error: error)
             throw error
         }
+
+        // BEGIN TURN CONTINUATION WIRE
+        // Turn handling is independent of capacity compaction. Only this scoped
+        // request may rewrite; the local transcript and identities stay unchanged.
+        if let state = ProviderTurnRun.continuationRequest, let run = ProviderTurnRun.current,
+           run.usesContinuation, !ProviderTurnRun.isRecoverySummary,
+           let context = turnCompactionContext, isResponsesAPI {
+            try Task.checkCancellation()
+            guard await run.enabled(), await context.validate() else {
+                throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged)
+            }
+            let before = ProviderTurnContinuationCodec.count(body: body, responses: true)
+            let scope = context.scope(responses: true)
+            let known = ProviderTurnHistory.shared.row(scope)
+            let anticipates = known?.continuationTrigger.map { before >= $0 } ?? false
+            let rewrite = state.forceRewrite || run.continuationActive(scope) || anticipates
+            state.record(before: before, after: before, rewritten: false)
+            if rewrite {
+                do {
+                    let result = try ProviderTurnContinuationCodec.rewrite(body, responses: true, taskIndices: state.originalTaskIndices())
+                    body = result.body
+                    try guardRequestBodySize(body, context: "turnContinuation")
+                    state.record(before: result.before, after: result.after, rewritten: true)
+                    run.activateContinuation(scope)
+                } catch is CancellationError { throw CancellationError() }
+                catch {
+                    // Unsafe/unsupported history must not fall into key/group/network retries.
+                    throw ProviderTurnLimitRejection(limit: known?.limit, confirmedServerRejection: false).stopped(.unavailable)
+                }
+            }
+            try Task.checkCancellation()
+            guard await run.enabled(), await context.validate() else {
+                throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged)
+            }
+            try Task.checkCancellation()
+        }
+
+        // END TURN CONTINUATION WIRE
 
         // Use .sortedKeys so every request with the same body produces byte-identical
         // JSON, letting DeepSeek's prefix-based disk cache match from the 0th token.

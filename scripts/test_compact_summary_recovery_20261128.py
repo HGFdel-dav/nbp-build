@@ -51,6 +51,13 @@ def main():
   assert killed,name+' escaped';print('SOURCE MUTANT REJECTED:',name)
  h=harness(x);assert '/* ACTUAL_' not in h
  if args.emit_harness:args.emit_harness.write_text(h)
+ # The existing CI entry also enforces the new safety/continuation regressions.
+ required=args.require_native or os.getenv('V64R_REQUIRE_SWIFT')=='1'
+ for name in ['test_compact_summary_task_safety_20261212.py','test_compact_resume_20261212.py','test_turn_limit_preferences_20261212.py','test_turn_continuation_codec_20261212.py']:
+  command=[os.sys.executable,'-B',str(ROOT/'scripts'/name)]
+  if required:command.append('--require-native')
+  child=subprocess.run(command,timeout=900)
+  if child.returncode:return child.returncode
  cc=shutil.which('swiftc')
  if not cc:
   print('NATIVE SKIP: missing Swift; no runtime proof, no network/model requests')

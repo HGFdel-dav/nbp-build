@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 424,
+  "build": 425,
   "publication_allowed": false,
-  "reason": "424 Gecko compatible browser candidate. One separately approved full Gecko+App build and private draft delivery only. No beta-latest update, generic publication, installation or device validation is authorized by this declaration."
+  "reason": "425 system-WebKit repair candidate. The approved original-branch build includes model pagination and cumulative compaction/turn continuation repairs; Gecko sources are retained but not built or packaged. Verified IPA is encrypted for private delivery. No beta-latest publication, installation or device validation is authorized."
 }

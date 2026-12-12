@@ -1,0 +1,316 @@
+// Intended native compilation with production branch and engine: Swift 5/6.
+// Fake raw is NOT networking and NOT the codec: it only records synthetic wire
+// counts before returning a fixed plan. Codec correctness has a separate suite.
+import Foundation
+import CryptoKit
+
+enum RuntimeStorage {
+    static let name = "TurnContinuationRuntime." + UUID().uuidString
+    static var defaults: UserDefaults { UserDefaults(suiteName: name)! }
+}
+struct AppLogger: Sendable {
+    init(category: String) {}
+    func info(_ value: String) {}
+    func error(_ value: String) {}
+}
+let logger = AppLogger(category: "RuntimeFixture")
+enum TestRole: Sendable { case user, assistant }
+struct AgentMessage: Sendable { let role: TestRole }
+struct AgentToolDefinition: Sendable {}
+enum ThinkingLevel: Sendable { case off }
+enum AgentStopReason: Sendable { case endTurn, toolUse, maxTokens, refusal }
+enum AgentBlockStart: Sendable { case text, toolUse(id: String, name: String) }
+struct ToolCallMetadata: Sendable {}
+enum AgentStreamEvent: @unchecked Sendable {
+    case textDelta(String), thinkingDelta(String), usage(Int), done(AgentStopReason)
+    case contentBlockStart(AgentBlockStart), toolInputDelta(name: String, accumulated: String)
+    case toolCallComplete(id: String, name: String, args: [String: Any], metadata: ToolCallMetadata?)
+}
+enum LLMError: Error, Sendable { case transientError(message: String, statusCode: Int?) }
+enum ProviderChatAPIFormat: Sendable { case responses, chatCompletions }
+struct ChatContext: Sendable { let scope: String; let initial: ProviderChatAPIFormat }
+struct ProviderChatAPIHistory: Sendable {
+    static let shared = Self()
+    func cached(_ scope: String) -> ProviderChatAPIFormat? { nil }
+}
+final class FakeProvider: @unchecked Sendable {
+    var turnCompactionContext: ProviderTurnContext?
+    var chatAPIContext: ChatContext?
+    var usesChatCompletionsAPI = false
+}
+struct FakeError: Error, Sendable {}
+
+/* ACTUAL_ENGINE */
+
+@MainActor final class Controls {
+    var enabled = true, valid = true, confirmed = true
+    var summaries = 0
+    var notices: [(String, Int, Int)] = []
+    let receiptSession = UUID().uuidString
+    let receipts = ProviderTurnContinuationReceipts(defaults: RuntimeStorage.defaults)
+    var receiptCount: Int { receipts.records(for: receiptSession).count }
+}
+enum Plan: Sendable {
+    case reject, normal, tools, partial, reasoningOnly, length, empty, refusal
+    case orphanTool, duplicateTool, incompleteTool, fail
+    case postReasoningReject, postUsageReject, postToolReject, postTextReject
+    case disable, invalidate, unconfirm, cancel
+}
+struct WireRecord: Sendable {
+    let endpoint: String
+    let force: Bool, active: Bool, anticipated: Bool, rewritten: Bool
+    let before: Int, after: Int
+}
+final class OpenAIAgentProvider: @unchecked Sendable {
+    let provider = FakeProvider()
+    let controls: Controls
+    var plans: [Plan]
+    var records: [WireRecord] = []
+    // Deliberately differs from AgentMessage count (100) to prove metadata use.
+    let wireBefore: Int
+    init(_ plans: [Plan], controls: Controls, before: Int = 137) {
+        self.plans = plans; self.controls = controls; self.wireBefore = before
+    }
+    /* ACTUAL_BRANCH */
+    private func streamAgentMessageUncompacted(messages: [AgentMessage], systemPrompt: String?, tools: [AgentToolDefinition], maxTokens: Int, thinkingLevel: ThinkingLevel) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        try await fakeRaw(endpoint: "ordinary")
+    }
+    private func streamResponsesAPI(messages: [AgentMessage], systemPrompt: String?, tools: [AgentToolDefinition], maxTokens: Int, thinkingLevel: ThinkingLevel) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        try await fakeRaw(endpoint: "responses")
+    }
+    private func streamChatCompletions(messages: [AgentMessage], systemPrompt: String?, tools: [AgentToolDefinition], maxTokens: Int, thinkingLevel: ThinkingLevel) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        preconditionFailure("continuation fixture must never route to chat")
+    }
+    private func fakeRaw(endpoint: String) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        guard let state = ProviderTurnRun.continuationRequest,
+              let run = ProviderTurnRun.current,
+              let context = provider.turnCompactionContext else { preconditionFailure("missing task-local request") }
+        let scope = context.scope(responses: true)
+        let active = run.continuationActive(scope)
+        let anticipated = ProviderTurnHistory.shared.row(scope)?.continuationTrigger.map { wireBefore >= $0 } ?? false
+        let rewrite = state.forceRewrite || active || anticipated
+        let after = rewrite ? 4 : wireBefore
+        state.record(before: wireBefore, after: after, rewritten: rewrite)
+        if rewrite { run.activateContinuation(scope) }
+        records.append(WireRecord(endpoint: endpoint, force: state.forceRewrite, active: active,
+            anticipated: anticipated, rewritten: rewrite, before: wireBefore, after: after))
+        let plan = plans.isEmpty ? Plan.fail : plans.removeFirst()
+        var rejection = ProviderTurnLimitRejection(limit: 100); rejection.responses = true
+        if case .reject = plan { throw rejection }
+        if case .fail = plan { throw FakeError() }
+        switch plan {
+        case .disable: await MainActor.run { controls.enabled = false }
+        case .invalidate: await MainActor.run { controls.valid = false }
+        case .unconfirm: await MainActor.run { controls.confirmed = false }
+        case .cancel: withUnsafeCurrentTask { $0?.cancel() }
+        default: break
+        }
+        return AsyncThrowingStream { output in
+            func start(_ id: String) { output.yield(.contentBlockStart(.toolUse(id: id, name: "synthetic"))) }
+            func complete(_ id: String) { output.yield(.toolCallComplete(id: id, name: "synthetic", args: [:], metadata: nil)) }
+            switch plan {
+            case .normal, .disable, .invalidate, .unconfirm, .cancel:
+                output.yield(.textDelta("synthetic answer")); output.yield(.done(.endTurn))
+            case .tools:
+                start("a"); start("b"); output.yield(.toolInputDelta(name: "synthetic", accumulated: "{}"))
+                complete("b"); complete("a"); output.yield(.done(.toolUse))
+            case .partial: output.yield(.textDelta("partial"))
+            case .reasoningOnly: output.yield(.thinkingDelta("synthetic")); output.yield(.done(.endTurn))
+            case .empty: output.yield(.textDelta(" \n")); output.yield(.done(.endTurn))
+            case .length: output.yield(.textDelta("cut off")); output.yield(.done(.maxTokens)); output.yield(.done(.endTurn))
+            case .refusal: output.yield(.textDelta("refused")); output.yield(.done(.refusal))
+            case .orphanTool: start("a"); complete("b"); output.yield(.done(.toolUse))
+            case .duplicateTool: start("a"); complete("a"); complete("a"); output.yield(.done(.toolUse))
+            case .incompleteTool: start("a"); output.yield(.done(.toolUse))
+            case .postReasoningReject: output.yield(.thinkingDelta("")); output.finish(throwing: rejection); return
+            case .postUsageReject: output.yield(.usage(0)); output.finish(throwing: rejection); return
+            case .postToolReject: start("a"); output.finish(throwing: rejection); return
+            case .postTextReject: output.yield(.textDelta("partial")); output.finish(throwing: rejection); return
+            default: preconditionFailure("unexpected synthetic plan")
+            }
+            output.finish()
+        }
+    }
+}
+
+@MainActor
+@main struct TurnContinuationRuntime {
+    static var assertions = 0
+    static var scenarios = 0
+    static func check(_ condition: @autoclosure () -> Bool, _ label: String) {
+        precondition(condition(), label); assertions += 1
+    }
+    static func messages() -> [AgentMessage] {
+        Array(repeating: AgentMessage(role: .assistant), count: 100) + [AgentMessage(role: .user)]
+    }
+    static func context(_ label: String, _ controls: Controls) -> ProviderTurnContext {
+        ProviderTurnContext(seed: RuntimeStorage.name + label, entryId: "synthetic", confirm: { controls.confirmed }, validate: { controls.valid })
+    }
+    static func run(_ controls: Controls) -> ProviderTurnRun {
+        ProviderTurnRun(session: "synthetic", usesContinuation: true,
+            notice: { scope, before, after in
+                controls.notices.append((scope, before, after))
+                check(controls.receipts.save(session: controls.receiptSession, scope: scope, before: before, after: after) != nil, "receipt save/readback")
+            },
+            enabled: { controls.enabled }, compact: { _ in controls.summaries += 1; return nil })
+    }
+    static func drain(_ agent: OpenAIAgentProvider, _ run: ProviderTurnRun) async -> Error? {
+        do {
+            try await ProviderTurnRun.$current.withValue(run) {
+                let stream = try await agent.streamAgentMessageClamped(messages: messages(), systemPrompt: "synthetic", tools: [], maxTokens: 100, thinkingLevel: .off)
+                for try await _ in stream {}
+            }
+            return nil
+        } catch { return error }
+    }
+    static func errorStop(_ error: Error?, _ stop: ProviderTurnLimitRejection.Stop) -> Bool {
+        (error as? ProviderTurnLimitRejection)?.stop == stop
+    }
+    static func row(_ context: ProviderTurnContext) -> ProviderTurnObservation? {
+        ProviderTurnHistory.shared.row(context.scope(responses: true))
+    }
+    static func scenario(_ name: String) { scenarios += 1; print("CASE PASS: " + name) }
+    static func main() async {
+        defer { RuntimeStorage.defaults.removePersistentDomain(forName: RuntimeStorage.name) }
+        do {
+            let c = Controls(), ctx = context("unobserved", Controls())
+            let a = OpenAIAgentProvider([.normal], controls: c), r = run(c)
+            a.provider.turnCompactionContext = ctx
+            let error = await drain(a, r)
+            check(error == nil && a.records.count == 1, "unobserved sends once")
+            check(!a.records[0].rewritten && !r.hasSpentRecovery(), "unobserved never rewrites")
+            check(row(ctx) == nil && (c.notices.isEmpty && c.receiptCount == 0) && c.summaries == 0, "unobserved no proof or summary")
+            scenario("unobserved no rewrite")
+        }
+        do {
+            let c = Controls(), r = run(c), ctx = context("complete-text", c)
+            let a = OpenAIAgentProvider([.reject, .normal], controls: c)
+            a.provider.turnCompactionContext = ctx
+            let error = await drain(a, r)
+            check(error == nil && a.records.count == 2, "one refusal, one retry")
+            check(a.records.map { $0.endpoint } == ["ordinary", "responses"], "retry uses Responses")
+            check(!a.records[0].rewritten && a.records[1].force && a.records[1].rewritten, "retry forces rewrite")
+            check(r.hasSpentRecovery() && c.summaries == 0, "no AI summary")
+            check(row(ctx)?.rejectedCount == 137 && row(ctx)?.continuationVerified == true, "wire count and continuation verified")
+            check(row(ctx)?.verified == false && row(ctx)?.trigger == nil, "no legacy summary verification")
+            check((c.notices.count == 1 && c.receiptCount == 1) && c.notices[0].1 == 137 && c.notices[0].2 == 4, "one notice uses wire before/after")
+            check(c.notices[0].0 == ctx.scope(responses: true), "notice scoped")
+            // A later tool loop in this SAME run must stay rewritten and not notify twice.
+            let activeAgent = OpenAIAgentProvider([.normal], controls: c, before: 12)
+            activeAgent.provider.turnCompactionContext = ctx
+            let again = await drain(activeAgent, r)
+            check(again == nil && activeAgent.records.count == 1 && activeAgent.records[0].rewritten, "same scope remains active")
+            check(activeAgent.records[0].active && !activeAgent.records[0].anticipated && !activeAgent.records[0].force, "active scope rewrites even below learned trigger")
+            check((c.notices.count == 1 && c.receiptCount == 1) && c.summaries == 0, "notice at most once per scope")
+            // New scope and endpoint cannot inherit the active/learned proof.
+            let other = context("different-scope", c)
+            a.provider.turnCompactionContext = other; a.plans = [.normal]
+            let isolated = await drain(a, r)
+            check(isolated == nil && a.records.last?.rewritten == false, "different scope isolated")
+            check(!r.continuationActive(other.scope(responses: true)) && row(other) == nil, "no inherited observation")
+            check(!r.continuationActive(ctx.scope(responses: false)), "endpoint scope isolated")
+            // A fresh run can anticipate only independently verified continuation.
+            a.provider.turnCompactionContext = ctx; a.plans = [.normal]
+            let fresh = run(c)
+            let anticipated = await drain(a, fresh)
+            check(anticipated == nil && a.records.last?.anticipated == true, "verified continuation anticipates")
+            check(a.records.last?.force == false && c.notices.count == 2, "fresh run has own notice")
+            scenario("complete text; continuation only; same/different scopes; learned next run")
+        }
+        do {
+            let c = Controls(), ctx = context("complete-tools", c), r = run(c)
+            let a = OpenAIAgentProvider([.reject, .tools, .tools], controls: c)
+            a.provider.turnCompactionContext = ctx
+            let first = await drain(a, r), second = await drain(a, r)
+            check(first == nil && second == nil, "matched multi-tool completions succeed")
+            check(row(ctx)?.continuationVerified == true && row(ctx)?.verified == false, "tool continuation proof only")
+            check(a.records.count == 3 && (c.notices.count == 1 && c.receiptCount == 1) && c.summaries == 0, "tools notify once, no summary")
+            scenario("complete matched tools callback once")
+        }
+        let incomplete: [(String, Plan)] = [
+            ("partial", .partial), ("reasoning-only", .reasoningOnly), ("length-then-end", .length),
+            ("empty", .empty), ("refusal", .refusal), ("orphan-tool", .orphanTool),
+            ("duplicate-tool", .duplicateTool), ("incomplete-tool", .incompleteTool)
+        ]
+        for (name, plan) in incomplete {
+            let c = Controls(), ctx = context(name, c), r = run(c)
+            let a = OpenAIAgentProvider([.reject, plan], controls: c)
+            a.provider.turnCompactionContext = ctx
+            let error = await drain(a, r)
+            check(errorStop(error, .retryIncomplete), name + " terminal incomplete")
+            check(a.records.count == 2 && (c.notices.isEmpty && c.receiptCount == 0) && c.summaries == 0, name + " no notice/replay/summary")
+            check(row(ctx)?.continuationVerified != true && row(ctx)?.rejectedCount == 137, name + " cannot verify or replace original count")
+            scenario(name + " no receipt")
+        }
+        for (index, plan) in [Plan.postReasoningReject, .postUsageReject, .postToolReject, .postTextReject].enumerated() {
+            for retrying in [false, true] {
+                let c = Controls(), ctx = context("post-event-\(index)-\(retrying)", c), r = run(c)
+                let a = OpenAIAgentProvider(retrying ? [.reject, plan] : [plan], controls: c)
+                a.provider.turnCompactionContext = ctx
+                let error = await drain(a, r)
+                check(error != nil && a.records.count == (retrying ? 2 : 1), "any event closes replay window")
+                check((c.notices.isEmpty && c.receiptCount == 0) && c.summaries == 0, "post-event no notice/summary")
+                check(row(ctx)?.continuationVerified != true, "post-event cannot verify")
+                check(retrying ? row(ctx)?.rejectedCount == 137 : row(ctx) == nil, "post-event does not create/rewrite evidence")
+                scenario("post-event \(index) retrying=\(retrying) no replay")
+            }
+        }
+        do {
+            let c = Controls(), ctx = context("second-rejection", c), r = run(c)
+            let a = OpenAIAgentProvider([.reject, .normal], controls: c)
+            a.provider.turnCompactionContext = ctx
+            let first = await drain(a, r)
+            check(first == nil && row(ctx)?.continuationVerified == true, "establish prior proof")
+            let priorID = row(ctx)!.observationId
+            a.plans = [.reject, .normal]
+            let second = await drain(a, r)
+            check(errorStop(second, .retryRejected) && a.records.count == 3 && a.plans.count == 1, "active rewrite rejection terminal without third replay")
+            check(row(ctx)?.observationId != priorID && row(ctx)?.continuationVerified != true, "real rejection revokes verified continuation")
+            check(row(ctx)?.rejectedCount == 4, "rewritten rejection stores after count")
+            check((c.notices.count == 1 && c.receiptCount == 1) && c.summaries == 0, "revocation adds no notice")
+            scenario("second rejection revokes verified proof")
+        }
+        do {
+            let c = Controls(), ctx = context("immediate-second-rejection", c), r = run(c)
+            let a = OpenAIAgentProvider([.reject, .reject, .normal], controls: c)
+            a.provider.turnCompactionContext = ctx
+            let error = await drain(a, r)
+            check(errorStop(error, .retryRejected) && a.records.count == 2 && a.plans.count == 1, "two refusals exhaust retry")
+            check(row(ctx)?.rejectedCount == 4 && row(ctx)?.continuationVerified != true, "second refusal uses rewritten count")
+            check((c.notices.isEmpty && c.receiptCount == 0) && c.summaries == 0, "double refusal no receipt")
+            scenario("immediate second rejection terminal")
+        }
+        for (name, plan) in [("cancel", Plan.cancel), ("disable", .disable), ("scope-invalid", .invalidate), ("confirm-invalid", .unconfirm), ("raw-failure", .fail)] {
+            let c = Controls(), ctx = context(name, c), r = run(c)
+            let a = OpenAIAgentProvider([.reject, plan], controls: c)
+            a.provider.turnCompactionContext = ctx
+            let error = await drain(a, r)
+            check(error != nil && a.records.count == 2, name + " terminal")
+            check(row(ctx)?.continuationVerified != true && (c.notices.isEmpty && c.receiptCount == 0) && c.summaries == 0, name + " no notice/proof/summary")
+            if name == "cancel" { check(error is CancellationError, "cancellation remains typed") }
+            scenario(name + " no notice")
+        }
+        for oldVerified in [false, true] {
+            let c = Controls(), ctx = context("old-summary-\(oldVerified)", c), r = run(c)
+            let observed = ProviderTurnHistory.shared.observe(scope: ctx.scope(responses: true), limit: 100, count: 137)
+            if oldVerified { check(ProviderTurnHistory.shared.verify(observed, reducedCount: 4), "establish old summary proof") }
+            let a = OpenAIAgentProvider([.normal], controls: c)
+            a.provider.turnCompactionContext = ctx
+            let error = await drain(a, r)
+            check(error == nil && a.records.count == 1 && !a.records[0].rewritten, "observation/old summary never anticipates")
+            check(row(ctx)?.continuationTrigger == nil && row(ctx)?.continuationVerified != true, "old proof separate")
+            check((c.notices.isEmpty && c.receiptCount == 0) && c.summaries == 0 && !r.hasSpentRecovery(), "old summary no preflight")
+            scenario("old summary verified=\(oldVerified) never anticipates")
+        }
+        do {
+            let c = Controls(), ctx = context("observation-identity", c), r = run(c)
+            let first = ProviderTurnHistory.shared.observe(scope: ctx.scope(responses: true), limit: 100, count: 137)
+            let newer = ProviderTurnHistory.shared.observe(scope: ctx.scope(responses: true), limit: 100, count: 4)
+            let stale = await ctx.verify(first, count: 2, run: r, continuation: true)
+            check(!stale && row(ctx)?.observationId == newer.observationId, "stale observation cannot restore proof")
+            check(!ProviderTurnHistory.shared.verify(newer, reducedCount: 4, continuation: true), "no reduction cannot verify")
+            scenario("stale observation and no reduction rejected")
+        }
+        print("NATIVE FIXTURE PASS: \(scenarios) scenarios; \(assertions) assertions; synthetic fake raw, no codec/network")
+    }
+}

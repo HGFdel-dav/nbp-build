@@ -1,6 +1,21 @@
 import Foundation
 import CryptoKit
 
+// Independent of the existing capacity-based auto-compaction preference.
+struct ProviderTurnLimitPreferences {
+    static let enabledKey = "provider.turn-limit.autoContinue.enabled.v1"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    var enabled: Bool {
+        get { defaults.bool(forKey: Self.enabledKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.enabledKey) }
+    }
+}
+
 // A non-2xx, structured server rejection, before any parser/stream is opened.
 // Never infer a retry from a generic 400, rate limit or a displayed substring.
 struct ProviderTurnLimitRejection: LocalizedError, Sendable {
@@ -194,10 +209,19 @@ struct ProviderTurnObservation: Codable, Sendable {
     let rejectedCount: Int // outbound assistant rows: proxy, NOT server accounting
     let observationId: UUID
     var verified: Bool
+    // Old summary verification is not proof that request-record continuation works.
+    var continuationVerified: Bool? = nil
     let date: Date
     var trigger: Int? {
         guard verified, rejectedCount >= 6 else { return nil }
         let boundary = min(rejectedCount, limit ?? rejectedCount)
+        guard boundary >= 6 else { return nil }
+        return boundary - max(2, boundary / 10)
+    }
+    var continuationTrigger: Int? {
+        guard continuationVerified == true, let limit, limit >= 6 else { return nil }
+        // The count is an outbound proxy, never advertised as server accounting.
+        let boundary = min(rejectedCount, limit)
         guard boundary >= 6 else { return nil }
         return boundary - max(2, boundary / 10)
     }
@@ -232,11 +256,13 @@ final class ProviderTurnHistory: @unchecked Sendable {
         rows[scope] = row; enqueueLocked(); return row
     }
     @discardableResult
-    func verify(_ observation: ProviderTurnObservation, reducedCount: Int) -> Bool {
+    func verify(_ observation: ProviderTurnObservation, reducedCount: Int, continuation: Bool = false) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !Task.isCancelled, reducedCount < observation.rejectedCount,
               rows[observation.scope]?.observationId == observation.observationId else { return false }
-        var row = observation; row.verified = true; rows[row.scope] = row; enqueueLocked()
+        var row = observation
+        if continuation { row.continuationVerified = true } else { row.verified = true }
+        rows[row.scope] = row; enqueueLocked()
         return true
     }
     private func enqueueLocked() {
@@ -256,14 +282,99 @@ final class ProviderTurnHistory: @unchecked Sendable {
     }
 }
 
+// BEGIN TURN CONTINUATION RECEIPTS
+struct ProviderTurnContinuationReceipt: Codable, Sendable {
+    let id: UUID
+    let sessionHash: String
+    let scope: String
+    let date: Date
+    let before: Int
+    let after: Int
+}
+
+/// UI-only metadata: no conversation text, keys or server session identities.
+@MainActor
+final class ProviderTurnContinuationReceipts {
+    static let shared = ProviderTurnContinuationReceipts()
+    private let defaults: UserDefaults
+    private let key = "provider.turn-limit.receipts.v1"
+    private var rows: [ProviderTurnContinuationReceipt] = []
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let stored = defaults.data(forKey: key)
+        if let stored, stored.count <= 131_072,
+           let decoded = try? JSONDecoder().decode([ProviderTurnContinuationReceipt].self, from: stored) {
+            rows = Array(decoded.filter {
+                $0.sessionHash.count == 16 && $0.scope.count == 64 &&
+                $0.before > $0.after && $0.after >= 0 && $0.before <= 1_000_000
+            }.suffix(128))
+        } else { rows = [] }
+    }
+    @discardableResult
+    func save(session: String, scope: String, before: Int, after: Int) -> ProviderTurnContinuationReceipt? {
+        guard before > after, after >= 0, before <= 1_000_000, scope.count == 64 else { return nil }
+        let value = ProviderTurnContinuationReceipt(id: UUID(), sessionHash: CompactLifecycleTrace.fingerprint(session),
+            scope: scope, date: Date(), before: before, after: after)
+        let next = Array((rows + [value]).suffix(128))
+        guard let data = try? JSONEncoder().encode(next), data.count <= 131_072 else { return nil }
+        defaults.set(data, forKey: key)
+        guard defaults.data(forKey: key) == data else { return nil }
+        rows = next
+        return value
+    }
+    func records(for session: String) -> [ProviderTurnContinuationReceipt] {
+        let hash = CompactLifecycleTrace.fingerprint(session)
+        return Array(rows.filter { $0.sessionHash == hash }.suffix(12))
+    }
+}
+// END TURN CONTINUATION RECEIPTS
+
+// BEGIN TURN CONTINUATION REQUEST
+/// Request metadata only. No body, messages, credentials or headers retained.
+final class ProviderTurnContinuationRequest: @unchecked Sendable {
+    private let lock = NSLock()
+    let forceRewrite: Bool
+    private var sent: (before: Int, after: Int, rewritten: Bool)?
+    private var taskIndices: [Int] = []
+    func recordTaskIndices(_ indices: [Int]) { lock.lock(); defer { lock.unlock() }; taskIndices = indices }
+    func originalTaskIndices() -> [Int] { lock.lock(); defer { lock.unlock() }; return taskIndices }
+    init(rewrite: Bool) { self.forceRewrite = rewrite }
+    func record(before: Int, after: Int, rewritten: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        sent = (before, after, rewritten)
+    }
+    func snapshot() -> (before: Int, after: Int, rewritten: Bool)? {
+        lock.lock(); defer { lock.unlock() }; return sent
+    }
+}
+// END TURN CONTINUATION REQUEST
+
 // Bound to ONE agent run and inherited by nested unstructured workers. The
 // compaction request is explicitly run with current=nil to prevent recursion.
 final class ProviderTurnRun: @unchecked Sendable {
     @TaskLocal static var current: ProviderTurnRun?
     @TaskLocal static var isRecoverySummary = false
+    @TaskLocal static var continuationRequest: ProviderTurnContinuationRequest?
     let compact: @MainActor (String?) async -> [AgentMessage]?
     let enabled: @MainActor () -> Bool
+    let usesContinuation: Bool
+    let continuationNotice: @MainActor (String, Int, Int) -> Void
     private let lock = NSLock()
+    private var continuationScopes = Set<String>()
+    private var continuationNotices = Set<String>()
+    func continuationActive(_ scope: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }; return continuationScopes.contains(scope)
+    }
+    func activateContinuation(_ scope: String) {
+        lock.lock(); defer { lock.unlock() }; continuationScopes.insert(scope)
+    }
+    private func takeContinuationNotice(_ scope: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }; return continuationNotices.insert(scope).inserted
+    }
+    @MainActor func reportContinuation(_ scope: String, before: Int, after: Int) {
+        guard enabled(), !Task.isCancelled, takeContinuationNotice(scope) else { return }
+        continuationNotice(scope, before, after)
+    }
     private var recoverySpent = false
     let sessionForTrace: String?
     private var currentTrace: CompactLifecycleTrace?
@@ -311,8 +422,12 @@ final class ProviderTurnRun: @unchecked Sendable {
         setCompacting(true); defer { setCompacting(false) }
         return await compact(entryId)
     }
-    init(session: String? = nil, enabled: @escaping @MainActor () -> Bool, compact: @escaping @MainActor (String?) async -> [AgentMessage]?) {
+    init(session: String? = nil, usesContinuation: Bool = false,
+         notice: @escaping @MainActor (String, Int, Int) -> Void = { _, _, _ in },
+         enabled: @escaping @MainActor () -> Bool,
+         compact: @escaping @MainActor (String?) async -> [AgentMessage]?) {
         self.sessionForTrace = session; self.enabled = enabled; self.compact = compact
+        self.usesContinuation = usesContinuation; self.continuationNotice = notice
     }
     func takeRecovery() -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -343,9 +458,9 @@ final class ProviderTurnContext: @unchecked Sendable {
         return ProviderTurnHistory.shared.observe(scope: scope(responses: rejection.responses), limit: rejection.limit, count: count)
     }
     @MainActor
-    func verify(_ observation: ProviderTurnObservation, count: Int, run: ProviderTurnRun) async -> Bool {
+    func verify(_ observation: ProviderTurnObservation, count: Int, run: ProviderTurnRun, continuation: Bool = false) async -> Bool {
         guard await validate(), confirm(), run.enabled(), !Task.isCancelled else { return false }
-        return ProviderTurnHistory.shared.verify(observation, reducedCount: count)
+        return ProviderTurnHistory.shared.verify(observation, reducedCount: count, continuation: continuation)
     }
     func scope(responses: Bool) -> String {
         let material = seed + (responses ? "|responses" : "|chat/completions")

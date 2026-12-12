@@ -12,7 +12,7 @@ AGENT = (P/'Providers/OpenAI/OpenAIAgentProvider.swift').read_text()
 RAW = (P/'Providers/OpenAI/OpenAIProvider.swift').read_text()
 VM = (P/'Agent/Chat/AIChatViewModel.swift').read_text()
 COMPACT = (P/'Agent/Chat/AIChatViewModel+Compaction.swift').read_text()
-WRAPPER = AGENT.split('    func streamAgentMessageClamped(',1)[1].split('    private func streamAgentMessageUncompacted(',1)[0]
+WRAPPER = AGENT.split('    func streamAgentMessageClamped(',1)[1].split('    /// Request-only history continuation.',1)[0]
 checks = {
  'structured symbolic code, bounded body, no substring retry': all(t in ENGINE for t in ['[400,409,422].contains(status)','body.utf8.count <= 16_384','root["error"] as? [String:Any]','== "session_turn_limit_exceeded"']),
  'reject before identity retry or parser stream': RAW.index('ProviderTurnLimitRejection.parse') < RAW.index('if identityRetry < CodexClientMask.identityRetryLimit'),
@@ -43,9 +43,43 @@ checks = {
  'no incomplete summary mislabeled as retry success': 'recoveryRun?.noteCompactionFailure(.commitFailed)' in COMPACT and 'recoveryRun?.noteCompactionFailure(.skipped)' in VM,
  'synthetic timeout is not new server refusal': 'confirmedServerRejection: false' in ENGINE and 'guard rejection.confirmedServerRejection' in WRAPPER and WRAPPER.index('guard rejection.confirmedServerRejection') < WRAPPER.index('guard let recorded = await context.observe'),
  'summary watchdog records cause before waking waiter': COMPACT.index('await progress.recordBreach(breach)') < COMPACT.index('await MainActor.run { consumeTask.cancel() }'),
- 'parent stop wins concurrent summary deadline': 'watchdog.cancel()\n            // An explicit parent cancellation' in COMPACT and 'try Task.checkCancellation()\n            // A cancellation raised BY the watchdog' in COMPACT,
- 'summary consumer cancelled with parent': 'responseText = try await withTaskCancellationHandler' in COMPACT and 'consumeTask.cancel()\n                watchdog.cancel()' in COMPACT,
+ # The summary fix can move the same cancellation join into an extracted helper.
+ 'parent stop wins concurrent summary deadline': (
+     'watchdog.cancel()\n            // An explicit parent cancellation' in COMPACT and
+     'try Task.checkCancellation()\n            // A cancellation raised BY the watchdog' in COMPACT
+ ) or all(t in COMPACT for t in [
+     'private func compactSummaryConsumerResult(',
+     'watchdog.cancel()\n    // An explicit parent cancellation wins even if a deadline fired.\n    try Task.checkCancellation()',
+     'let breach = await progress.finish()\n    try Task.checkCancellation()',
+     'return try result.get()',
+ ]),
+ 'summary consumer cancelled with parent': (
+     'responseText = try await withTaskCancellationHandler' in COMPACT and
+     'consumeTask.cancel()\n                watchdog.cancel()' in COMPACT
+ ) or all(t in COMPACT for t in [
+     'let responseText = try await compactSummaryConsumerResult(\n            consumeTask, watchdog: watchdog, progress: progress, lifecycle: lifecycle)',
+     'result = .success(try await withTaskCancellationHandler(operation:',
+     'consumeTask.cancel()\n            watchdog.cancel()',
+ ]),
 }
+
+def preflight_contracts(wrapper):
+    preflight = wrapper.split('                    while true {', 1)[0]
+    summary = 'let reduced = await run.performCompaction(context.entryId)'
+    valid = 'guard await context.validate(), await run.enabled() else { throw preflight.stopped(.scopeChanged) }'
+    nil_stop = 'guard let reduced else { throw run.compactionFailure(preflight) }'
+    reduced_stop = 'guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) else { throw preflight.stopped(.notReduced) }'
+    def ordered(*tokens):
+        return all(t in preflight for t in tokens) and [preflight.index(t) for t in tokens] == sorted(preflight.index(t) for t in tokens)
+    return {
+        'preflight reserves exactly one summary before await': preflight.count('run.takeRecovery()') == 1 and ordered('run.takeRecovery()', summary),
+        'preflight failure is unconfirmed not a server refusal': 'let preflight = ProviderTurnLimitRejection(limit: nil, responses: initialResponses, confirmedServerRejection: false)' in preflight,
+        'preflight nil preserves typed cause and is terminal': ordered(summary, nil_stop, 'history = reduced; proactiveCompacted = true'),
+        'preflight equal or larger history is terminal': ordered(summary, reduced_stop, 'history = reduced; proactiveCompacted = true'),
+        'preflight cancel and scope fences precede result use': ordered(summary, 'try Task.checkCancellation()\n                        ' + valid, nil_stop) and valid + '\n                        try Task.checkCancellation()' in preflight,
+    }
+
+checks.update(preflight_contracts(WRAPPER))
 
 def harness():
     engine = ENGINE.split('@MainActor\nenum ProviderTurnCompaction',1)[0]
@@ -61,6 +95,17 @@ def main():
     print(json.dumps({'source_contracts':checks},indent=2))
     if not all(checks.values()): return 1
     source=harness()
+    assert '/* ACTUAL_' not in source, 'unexpanded production extraction'
+    mutants = [
+        ('preflight-nil-falls-through', 'throw run.compactionFailure(preflight)', 'return'),
+        ('preflight-unreduced-falls-through', 'throw preflight.stopped(.notReduced)', 'return'),
+        ('preflight-mislabeled-server-refusal', 'let preflight = ProviderTurnLimitRejection(limit: nil, responses: initialResponses, confirmedServerRejection: false)', 'let preflight = ProviderTurnLimitRejection(limit: 100)'),
+        ('preflight-ignores-scope', 'throw preflight.stopped(.scopeChanged)', 'return'),
+    ]
+    for name, old, new in mutants:
+        assert WRAPPER.count(old) == 1, (name, 'unique mutation anchor')
+        assert not all(preflight_contracts(WRAPPER.replace(old, new)).values()), name + ' escaped source contracts'
+        print('SOURCE MUTANT REJECTED:', name)
     if args.emit_harness: Path(args.emit_harness).write_text(source)
     compiler=shutil.which('swiftc')
     if not compiler:
@@ -73,5 +118,6 @@ def main():
             if built.returncode: return built.returncode
             run=subprocess.run([str(p/'run')],timeout=60)
             if run.returncode: return run.returncode
-    return 0
+    # Existing native CI entry must also execute the new request-only branch.
+    return subprocess.run([os.sys.executable, '-B', str(ROOT/'scripts/test_turn_continuation_runtime_20261212.py'), '--require-native'], timeout=900).returncode
 if __name__=='__main__': raise SystemExit(main())

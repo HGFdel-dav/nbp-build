@@ -13,8 +13,19 @@ def part(s,a,b):return s[s.index(a):s.index(b,s.index(a))]
 
 def verify_browser_workflow(wf,gecko):
     if not gecko:
+        # Retain the RE recipe for later, but never execute it in a WK release.
+        start = wf.find('      - name: Prepare pinned Gecko engine and register project')
+        active = wf
+        if start >= 0:
+            end = wf.find('      - name:', start + 1)
+            end = len(wf) if end < 0 else end
+            retained = wf[start:end]
+            need("if: env.APP_MODE == 'build' && env.MINIS_GECKO_COMPAT_BUILD == '1'" in retained,
+                 'retained Gecko preparation must be flavor-gated')
+            need("MINIS_GECKO_COMPAT_BUILD: '0'" in wf, 'WK workflow flavor is not disabled')
+            active = wf[:start] + wf[end:]
         for forbidden in ('prepare_gecko_engine','verify_gecko_engine','integrate_gecko_project','MINIS_GECKO_CI_BUILD_APPROVED','test_gecko_browser'):
-            need(forbidden not in wf,forbidden+' in WK-only build steps')
+            need(forbidden not in active,forbidden+' in active WK-only build steps')
         return
     # Gecko needs real engine preparation, not just framework/header declarations.
     for command in ('python3 scripts/prepare_gecko_engine.py --build',
@@ -40,20 +51,21 @@ def verify():
         for forbidden in ('Gecko','Reynard','Stage Gecko engine','BrowserAutomation','Frameworks/XUL'):need(forbidden not in proj,forbidden+' in active project')
     for present in ('BrowserUseManager.swift in Sources','BrowserSheetView.swift in Sources','BrowserTabPool.swift in Sources','SessionNavigationRecovery.swift in Sources','ProviderInstanceDetailView.swift in Sources','MiniSightInAppRuntime.swift in Sources'):need(present in proj,present)
     verify_browser_workflow(wf,gecko_enabled())
-    modulemap=(ROOT/'deps/GeckoBrowser/Generated/Config/GeckoView.modulemap').read_text()
-    imports=(ROOT/'deps/GeckoBrowser/Generated/Config/GeckoEngineImports.h').read_text()
-    browser_builder=(ROOT/'scripts/prepare_gecko_engine.py').read_text()
-    project_builder=(ROOT/'scripts/integrate_gecko_project.rb').read_text()
-    for header in ('GeckoViewSwiftSupport.h','IOSBootstrap.h'):
-        need(f'header "{header}"' in modulemap, f'{header} missing from Gecko modulemap')
-        need(f'#import "{header}"' in imports, f'{header} import must resolve through framework header search paths')
-        need(f"'widget/uikit/{header}'" in browser_builder or f"'toolkit/xre/{header}'" in browser_builder,
-             f'{header} must be staged from the exact patched Gecko source')
-        need(f"{header}" in project_builder, f'{header} must be registered in the GeckoView framework target')
-    need('module * { export * }' not in modulemap, 'inferred Gecko submodules require an umbrella header')
-    driver=(ROOT/'scripts/cm406_driver.py').read_text()
-    need("'scripts/prepare_gecko_engine.py','--build'" in driver, 'approved Gecko engine build is missing from CM406 driver')
-    need("'scripts/prepare_gecko_browser.py','--project-only'" in driver, 'Gecko Xcode framework registration is missing from CM406 driver')
+    if gecko_enabled():
+        modulemap=(ROOT/'deps/GeckoBrowser/Generated/Config/GeckoView.modulemap').read_text()
+        imports=(ROOT/'deps/GeckoBrowser/Generated/Config/GeckoEngineImports.h').read_text()
+        browser_builder=(ROOT/'scripts/prepare_gecko_engine.py').read_text()
+        project_builder=(ROOT/'scripts/integrate_gecko_project.rb').read_text()
+        for header in ('GeckoViewSwiftSupport.h','IOSBootstrap.h'):
+            need(f'header "{header}"' in modulemap, f'{header} missing from Gecko modulemap')
+            need(f'#import "{header}"' in imports, f'{header} import must resolve through framework header search paths')
+            need(f"'widget/uikit/{header}'" in browser_builder or f"'toolkit/xre/{header}'" in browser_builder,
+                 f'{header} must be staged from the exact patched Gecko source')
+            need(f"{header}" in project_builder, f'{header} must be registered in the GeckoView framework target')
+        need('module * { export * }' not in modulemap, 'inferred Gecko submodules require an umbrella header')
+        driver=(ROOT/'scripts/cm406_driver.py').read_text()
+        need("'scripts/prepare_gecko_engine.py','--build'" in driver, 'approved Gecko engine build is missing from CM406 driver')
+        need("'scripts/prepare_gecko_browser.py','--project-only'" in driver, 'Gecko Xcode framework registration is missing from CM406 driver')
     for present in ('Prepare fixed iOS 15.5 SDK for source gate','-sdk "$APP_IOS_SDK"','SDKROOT="$APP_IOS_SDK"','scripts/cm406_effective_sdk.py','xcode-version: \'26.0.1\'','test_webkit_test_profile_406.py --require-swift','ci_verify_lyrics_ipa.py','test_session_navigation_20261201.py','test_quota_detail_repair_20261117.py','test -f scripts/app-release-validation-only.json'):need(present in wf,present)
     a=json.loads((ROOT/'scripts/app-release.json').read_text());v=json.loads((ROOT/'scripts/app-release-validation-only.json').read_text());need(a['build']==v['build'] and a['build']>=406 and v['publication_allowed'] is False,'test version')
     op=part(pool,'private func openWithConfiguration','    #if MINIS_GECKO_BROWSER');dl=part(man,'createWebViewWith configuration:', 'nonisolated func webViewDidClose');cl=part(pool,'func closeWebView','/// List all open tabs');wire=part(pool,'manager.newWindowHandler =','manager.closeHandler =')
