@@ -51,6 +51,9 @@ class WorkflowContract(unittest.TestCase):
             self.assertIn("os.environ.get('MINIS_IOS_SDK')", (ROOT / 'scripts' / source).read_text())
         checkout = next(x for x in self.steps if x.get('uses') == 'actions/checkout@v4')
         self.assertEqual(checkout['with']['fetch-depth'], '0')
+        preflight_checkout = next(x for x in self.wf['jobs']['preflight-linux']['steps']
+                                 if x.get('uses') == 'actions/checkout@v4')
+        self.assertEqual(preflight_checkout['with']['fetch-depth'], '0')
         job_if = self.wf['jobs']['build']['if']
         self.assertIn("github.ref == 'refs/heads/ios15-160652-four-features'", job_if)
         self.assertEqual(self.wf['jobs']['build']['runs-on'], 'macos-15')
