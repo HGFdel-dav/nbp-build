@@ -64,7 +64,7 @@ struct MCPIntegrationsView: View {
             } header: {
                 Text("Minis 内置工具")
             } footer: {
-                Text("默认只放行只读操作（截图、列 App、读日志、读文件）。终端命令、写文件、装/卸 App、点击控制需要打开上面的总开关。开启“终端命令始终允许”后，仅明确识别的 MCP run_command 不再逐条确认；它仍受总开关约束。run_command 本身可读取、修改或删除文件，也可能操作设备；单独调用的写文件、卸载 App 等其他危险工具仍逐条确认。操作指示器决定 AI 操作手机时显示胶囊还是会动的桌宠。")
+                Text("默认只放行只读操作（截图、列 App、读日志、读文件）。终端命令、写文件、装/卸 App、点击控制需要打开上面的总开关。开启“终端命令始终允许”后，明确识别的 MCP run_command 及其多行、管道、文件重定向和本地结果处理组合不再逐条确认；它仍受总开关约束。仅识别外层调用；命令替换、脚本文件等未支持写法仍会询问。run_command 本身可读取、修改或删除文件，也可能操作设备；单独调用的写文件、卸载 App 等其他危险工具仍逐条确认。操作指示器决定 AI 操作手机时显示胶囊还是会动的桌宠。")
             }
 
             if store.servers.isEmpty {
@@ -110,7 +110,7 @@ struct MCPIntegrationsView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("开启后，明确识别的 MCP run_command 将不再逐条弹窗。它可读取、修改或删除文件，也可能操作设备。仍需保持“允许 AI 操作手机（主机命令）”开启；单独调用的写文件、卸载 App 等危险工具仍逐条确认。此风险说明只在首次开启时弹出。")
+            Text("开启后，明确识别的 MCP run_command（包括多行、管道、文件重定向和本地结果处理组合）将不再逐条弹窗；仅识别外层调用；命令替换、脚本文件等未支持写法仍会询问。它可读取、修改或删除文件，也可能操作设备。仍需保持“允许 AI 操作手机（主机命令）”开启；单独调用的写文件、卸载 App 等危险工具仍逐条确认。此风险说明只在首次开启时弹出。")
         }
         // [T-ios-mcp-list-reload-on-appear] Re-read servers.json on appear so a
         // server written by minis-mcp-cli after launch shows up without an app

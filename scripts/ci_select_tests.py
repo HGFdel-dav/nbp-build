@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Portable scripts that run cheaply on ubuntu-24.04 (1/10 macOS rate) BEFORE macOS starts.
 LINUX_PREFLIGHT = [
+    'scripts/test_openai_model_pagination_20261212.py',
     'scripts/test_app_release.py',
     'scripts/test_app_release_validation.py',
     'scripts/test_private_release.py',
@@ -37,6 +38,7 @@ LINUX_PREFLIGHT = [
 
 # Always run on macOS even in smart mode (fast, release/workflow/core safety).
 MACOS_ALWAYS = [
+    'python3 scripts/test_openai_model_pagination_20261212.py --swift-only',
     'python3 scripts/test_app_release.py',
     'python3 scripts/test_app_release_validation.py',
     'python3 scripts/test_private_release.py',
@@ -123,6 +125,7 @@ GROUPS = {
     'compaction': [
         'V64R_REQUIRE_SWIFT=1 python3 scripts/test_v64r_autocompress.py',
         'V64R_REQUIRE_SWIFT=1 python3 scripts/test_turn_compaction_20261127.py',
+        'python3 scripts/test_turn_retry_entry_20261212.py --require-native',
         'python3 scripts/test_compact_trace_seams_20261128.py',
         'V64R_REQUIRE_SWIFT=1 python3 scripts/test_compact_lifecycle_trace_20261128.py',
         'V64R_REQUIRE_SWIFT=1 python3 scripts/test_compact_network_trace_20261128.py',

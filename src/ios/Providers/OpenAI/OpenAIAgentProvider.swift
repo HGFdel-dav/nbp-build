@@ -70,10 +70,23 @@ final class OpenAIAgentProvider: AgentProvider {
         messages: [AgentMessage], systemPrompt: String?, tools: [AgentToolDefinition],
         maxTokens: Int, thinkingLevel: ThinkingLevel
     ) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        try Task.checkCancellation()
         guard let context = provider.turnCompactionContext, let run = ProviderTurnRun.current,
-              await run.enabled(), await context.validate() else {
+              !ProviderTurnRun.isRecoverySummary else {
             return try await streamAgentMessageUncompacted(messages: messages, systemPrompt: systemPrompt,
                 tools: tools, maxTokens: maxTokens, thinkingLevel: thinkingLevel)
+        }
+        guard await run.enabled(), await context.validate(), await run.enabled() else {
+            try Task.checkCancellation()
+            if run.usesContinuation && run.hasSpentRecovery() {
+                throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged)
+            }
+            return try await streamAgentMessageUncompacted(messages: messages, systemPrompt: systemPrompt,
+                tools: tools, maxTokens: maxTokens, thinkingLevel: thinkingLevel)
+        }
+        if run.usesContinuation {
+            return streamWithTurnContinuation(messages: messages, systemPrompt: systemPrompt, tools: tools,
+                maxTokens: maxTokens, thinkingLevel: thinkingLevel, context: context, run: run)
         }
         let lifecycle = CompactLifecycleTrace(session: run.sessionForTrace)
         run.installTrace(lifecycle)
@@ -95,8 +108,16 @@ final class OpenAIAgentProvider: AgentProvider {
                     try Task.checkCancellation()
                     guard await context.validate() else { throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged) }
                     if await run.enabled(), let trigger = ProviderTurnHistory.shared.row(initialScope)?.trigger,
-                       ProviderTurnRun.count(history) >= trigger, run.takeProactive(initialScope), run.takeRecovery(),
-                       let reduced = await run.performCompaction(context.entryId), ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) {
+                       ProviderTurnRun.count(history) >= trigger, run.takeProactive(initialScope), run.takeRecovery() {
+                        // Reserve the one summary attempt before awaiting. A failed preflight
+                        // ends this run; never send the unchanged history with its budget spent.
+                        let preflight = ProviderTurnLimitRejection(limit: nil, responses: initialResponses, confirmedServerRejection: false)
+                        let reduced = await run.performCompaction(context.entryId)
+                        try Task.checkCancellation()
+                        guard await context.validate(), await run.enabled() else { throw preflight.stopped(.scopeChanged) }
+                        try Task.checkCancellation()
+                        guard let reduced else { throw run.compactionFailure(preflight) }
+                        guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) else { throw preflight.stopped(.notReduced) }
                         history = reduced; proactiveCompacted = true
                     }
                     while true {
@@ -199,6 +220,191 @@ final class OpenAIAgentProvider: AgentProvider {
                 worker.cancel()
             }
         }
+        }
+    }
+
+    /// Request-only history continuation. No summary call or UI progress row.
+    private static func replayKey(_ id: String) -> String {
+        let raw = id.prefix { $0 != "|" }
+        return String(raw.prefix(64))
+    }
+
+    // Called only for rewritten Responses. UI display suffixes and resource
+    // labels cannot give an already handled tool call a second identity.
+    private static func pastCalls(_ messages: [AgentMessage]) -> Set<String> {
+        var keys = Set<String>()
+        for message in messages {
+            for part in message.parts {
+                switch part {
+                case .toolUse(let id, _, _, _), .toolResult(let id, _, _, _, _, _, _, _, _):
+                    keys.insert(replayKey(id))
+                default: break
+                }
+            }
+        }
+        return keys
+    }
+
+    private func streamWithTurnContinuation(
+        messages: [AgentMessage], systemPrompt: String?, tools: [AgentToolDefinition],
+        maxTokens: Int, thinkingLevel: ThinkingLevel,
+        context: ProviderTurnContext, run: ProviderTurnRun
+    ) -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        let trace = CompactLifecycleTrace(session: run.sessionForTrace)
+        run.installTrace(trace)
+        return AsyncThrowingStream { continuation in
+            let worker = Task { [self] in
+                var terminal = "not_restored"
+                defer { trace.event("end", ["outcome": terminal]) }
+                let scope = context.scope(responses: true)
+                let count = ProviderTurnRun.count(messages)
+                var rewriting = run.continuationActive(scope)
+                var observation: ProviderTurnObservation?
+                var rejection: ProviderTurnLimitRejection?
+                var retried = false
+                var attempt: ProviderTurnContinuationRequest?
+                var emitted = false
+                do {
+                    while true {
+                        try Task.checkCancellation()
+                        guard await run.enabled(), await context.validate() else {
+                            throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged)
+                        }
+                        let request = ProviderTurnContinuationRequest(rewrite: rewriting, trace: trace)
+                        attempt = request
+                        if rewriting { run.markRewritingStream() }
+                        var exposed = false
+                        var text = false
+                        var starts = Set<String>(), calls = Set<String>()
+                        var priorCalls: Set<String>?
+                        var incoming = Set<String>()
+                        var invalidTools = false, normalEnd = false, toolEnd = false, abnormalEnd = false
+                        do {
+                            let stream = try await ProviderTurnRun.$continuationRequest.withValue(request) {
+                                if retried {
+                                    return try await streamResponsesAPI(messages: messages, systemPrompt: systemPrompt,
+                                        tools: tools, maxTokens: maxTokens, thinkingLevel: thinkingLevel)
+                                }
+                                return try await streamAgentMessageUncompacted(messages: messages, systemPrompt: systemPrompt,
+                                    tools: tools, maxTokens: maxTokens, thinkingLevel: thinkingLevel)
+                            }
+                            rewriting = rewriting || request.snapshot()?.rewritten == true
+                            for try await event in stream {
+                                try Task.checkCancellation()
+                                // Any event, including thinking/usage/tool-start, closes the replay window.
+                                exposed = true
+                                emitted = true
+                                switch event {
+                                case .textDelta(let delta): text = text || !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                case .contentBlockStart(.toolUse(let id, _)):
+                                    if request.snapshot()?.rewritten == true {
+                                        if priorCalls == nil { priorCalls = Self.pastCalls(messages) }
+                                        let key = Self.replayKey(id)
+                                        guard !key.isEmpty, priorCalls?.contains(key) == false,
+                                              incoming.insert(key).inserted else {
+                                            throw ProviderTurnLimitRejection(limit: nil, responses: true,
+                                                confirmedServerRejection: false).stopped(.brokenTools)
+                                        }
+                                    }
+                                    invalidTools = invalidTools || !starts.insert(id).inserted
+                                case .toolCallComplete(let id, _, _, _):
+                                    invalidTools = invalidTools || !starts.contains(id) || !calls.insert(id).inserted
+                                case .done(let reason):
+                                    switch reason {
+                                    case .endTurn: normalEnd = true
+                                    case .toolUse: toolEnd = true
+                                    case .maxTokens, .refusal: abnormalEnd = true
+                                    }
+                                default: break
+                                }
+                                continuation.yield(event)
+                            }
+                            try Task.checkCancellation()
+                            if let reduced = request.snapshot(), reduced.rewritten {
+                                let completeText = normalEnd && !toolEnd && text && starts.isEmpty && calls.isEmpty
+                                let completeTools = toolEnd && !normalEnd && !invalidTools && !calls.isEmpty && starts == calls
+                                guard !abnormalEnd, completeText || completeTools else {
+                                    throw (rejection ?? ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false)).stopped(.retryIncomplete)
+                                }
+                                // A queued model switch or a toggled-off preference stops
+                                // NEW recovery work, not the complete answer already here.
+                                guard await run.ownsTurn() else { throw CancellationError() }
+                                guard await context.validate() else {
+                                    throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged)
+                                }
+                                try Task.checkCancellation()
+                                var valid = true
+                                if await run.enabled(), let observation {
+                                    valid = await context.verify(observation, count: reduced.after, run: run, continuation: true)
+                                }
+                                guard valid else {
+                                    throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged)
+                                }
+                                try Task.checkCancellation()
+                                let recorded = await run.reportContinuation(scope, before: reduced.before, after: reduced.after)
+                                trace.event("verification", ["outcome":"restored", "before":String(reduced.before),
+                                    "after":String(reduced.after), "recorded":observation == nil ? "0":"1"])
+                                terminal = recorded ? "restored" : "not_restored"
+                            }
+                            continuation.finish(); return
+                        } catch let failure as ProviderTurnLimitRejection {
+                            try Task.checkCancellation()
+                            guard !exposed, failure.confirmedServerRejection, failure.stop == .notAttempted,
+                                  await run.enabled(), await run.ownsTurn(), await context.validate() else { throw failure }
+                            let sent = request.snapshot()
+                            let wasRewritten = sent?.rewritten == true
+                            let rejectedCount = wasRewritten ? (sent?.after ?? count) : (sent?.before ?? count)
+                            guard let row = await context.observe(failure, count: rejectedCount, run: run) else { throw failure }
+                            observation = row
+                            trace.event("begin", ["trigger":"turn_limit"])
+                            trace.event("rejected", ["before":String(rejectedCount), "limit":String(failure.limit ?? -1),
+                                "route":failure.responses ? "responses":"chat_completions"])
+                            // This codec currently supports self-contained Responses only.
+                            // A second refusal after rewriting revokes verification, then stops.
+                            guard failure.responses else { throw failure.stopped(.unsupportedRoute) }
+                            guard !wasRewritten, !rewriting, !retried, run.takeRecovery() else {
+                                throw failure.stopped(wasRewritten || retried || rewriting ? .retryRejected : .recoveryUsed)
+                            }
+                            run.markRewritingStream()
+                            rejection = failure; retried = true; rewriting = true
+                            run.activateContinuation(scope)
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled || error is CancellationError {
+                        terminal = "cancelled"; trace.cancel("parent_cancel")
+                        continuation.finish(throwing: CancellationError())
+                    } else if let failure = error as? ProviderTurnLimitRejection {
+                        trace.event("verification", ["outcome":"not_restored", "reason":failure.traceStop,
+                            "stage":attempt?.diagnostic().stage ?? "unknown", "retry":retried ? "1":"0"])
+                        continuation.finish(throwing: failure.afterOutput(emitted))
+                    } else if rewriting || retried || run.continuationActive(scope) {
+                        let info = attempt?.diagnostic()
+                        let cause: NSError
+                        let category: String
+                        if let llm = error as? LLMError {
+                            switch llm {
+                            case .networkError(let underlying): cause = underlying as NSError; category = "network"
+                            case .decodingError(let underlying): cause = underlying as NSError; category = "decode"
+                            case .transientError: cause = error as NSError; category = "transient"
+                            default: cause = error as NSError; category = "provider"
+                            }
+                        } else {
+                            cause = error as NSError
+                            category = cause.domain == NSURLErrorDomain ? "network" : "other"
+                        }
+                        let status = info?.http ?? (error as? LLMError)?.httpStatusCode
+                        trace.event("retry_error", ["stage":info?.stage ?? "unknown", "reason":category,
+                            "http":String(status ?? -1), "error_code":String(cause.code),
+                            "error_domain_hash":CompactLifecycleTrace.fingerprint(cause.domain)])
+                        var failure = (rejection ?? ProviderTurnLimitRejection(limit: nil, responses: true, confirmedServerRejection: false))
+                            .stopped(emitted ? .partialReply : .retryFailed, code: cause.code).afterOutput(emitted)
+                        if let status, (400...599).contains(status) { failure.httpStatus = status }
+                        continuation.finish(throwing: failure)
+                    } else { continuation.finish(throwing: error) }
+                }
+            }
+            continuation.onTermination = { _ in worker.cancel() }
         }
     }
 
@@ -792,7 +998,7 @@ final class OpenAIAgentProvider: AgentProvider {
         maxTokens: Int,
         thinkingLevel: ThinkingLevel = .off
     ) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
-        let inputMessages = convertMessagesResponsesAPI(messages)
+        let inputMessages = convertMessagesResponsesAPI(messages, continuation: ProviderTurnRun.continuationRequest)
         let responsesTools = convertToolsResponsesAPI(tools)
 
         let isCodexOAuth = !provider.forceResponsesAPI && provider.isOAuth && provider.customBaseURL == nil
@@ -1199,6 +1405,13 @@ final class OpenAIAgentProvider: AgentProvider {
                             // Use the API's actual stop reason to decide loop continuation.
                             // Codex models may emit text + function_calls in the same response;
                             // relying on hasToolCalls alone could miss edge cases.
+                            // A tool callback is not proof of a complete response.
+                            // Keep existing chat behavior, but never verify a rewritten
+                            // request from a terminal response explicitly marked incomplete.
+                            if ProviderTurnRun.continuationRequest?.snapshot()?.rewritten == true,
+                               ((apiStatus != nil && apiStatus != "completed") || apiStopReason != nil) {
+                                throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.retryIncomplete)
+                            }
                             let reason: AgentStopReason
                             if hasToolCalls {
                                 reason = .toolUse
@@ -1218,7 +1431,8 @@ final class OpenAIAgentProvider: AgentProvider {
                     }
                     continuation.finish()
                 } catch {
-                    continuation.finish(throwing: self.provider.mapError(error))
+                    let failure = (error as? ProviderTurnLimitRejection).map { $0 as Error } ?? self.provider.mapError(error)
+                    continuation.finish(throwing: failure)
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -2072,8 +2286,10 @@ final class OpenAIAgentProvider: AgentProvider {
 
     // Internal rather than private ONLY so ToolResultImageWireTests can pin the
     // tool-result image contract directly. See [T-openai-tool-result-image].
-    func convertMessagesResponsesAPI(_ messages: [AgentMessage]) -> [[String: Any]] {
+    func convertMessagesResponsesAPI(_ messages: [AgentMessage], continuation: ProviderTurnContinuationRequest? = nil) -> [[String: Any]] {
         var result: [[String: Any]] = []
+        var latestUserPositions: [Int] = []
+        var syntheticOwners: [String:String] = [:]
 
         // [T-openai-tool-result-image] Tool-result images are carried by a
         // synthetic role:"user" input_image item, because function_call_output
@@ -2104,6 +2320,16 @@ final class OpenAIAgentProvider: AgentProvider {
         }
 
         for msg in messages {
+            let realUser = msg.role == .user && msg.parts.contains { part in
+                switch part {
+                case .text(let value):
+                    let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return !text.isEmpty && !text.hasPrefix("<system-reminder>") && !text.hasPrefix("[Browser takeover]")
+                case .imageData: return true
+                default: return false
+                }
+            }
+            if realUser { latestUserPositions.removeAll(keepingCapacity: true) }
             /// [T-responses-reasoning-inherit issue #368] Whether this assistant
             /// turn already put a reasoning item on the wire. Drives the
             /// placeholder below, which only fires for a turn that carries tool
@@ -2217,7 +2443,9 @@ final class OpenAIAgentProvider: AgentProvider {
                 case .text(let text):
                     let role = msg.role == .user ? "user" : "assistant"
                     flushImageCarriers()
-                    result.append(["role": role, "content": text])
+                    let item: [String: Any] = ["role": role, "content": text]
+                    result.append(item)
+                    if realUser { latestUserPositions.append(result.count - 1) }
 
                 case .toolUse(let id, let name, let input, _):
                     let argsStr = (try? JSONSerialization.data(withJSONObject: input)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -2239,7 +2467,7 @@ final class OpenAIAgentProvider: AgentProvider {
                     if safeFcId != nil {
                         logger.info("using synthetic function_call id on replay (source id was resource-scoped)")
                     }
-                    entry["id"] = "fc_syn_\(safeCallId.suffix(24))"
+                    entry["id"] = Self.syntheticItemID(safeCallId, owners: &syntheticOwners)
                     flushImageCarriers()
                     result.append(entry)
                 case .toolResult(let id, _, let content, _, let imageData, let imageMime, _, _, _):
@@ -2286,10 +2514,12 @@ final class OpenAIAgentProvider: AgentProvider {
                         if let note = VisionGroupResolver.visionImagePathNote(linuxPath: linuxPath) {
                             content.append(["type": "input_text", "text": note])
                         }
-                        result.append([
+                        let item: [String: Any] = [
                             "role": msg.role == .user ? "user" : "assistant",
                             "content": content,
-                        ])
+                        ]
+                        result.append(item)
+                        if realUser { latestUserPositions.append(result.count - 1) }
                     }
                 }
             }
@@ -2302,7 +2532,22 @@ final class OpenAIAgentProvider: AgentProvider {
         // its carriers are flushed by the loop above; this covers any future
         // early-exit path that skips it.
         flushImageCarriers()
-        return Self.sanitizeResponsesToolPairing(result, logger: logger)
+        let sanitized = Self.sanitizeResponsesToolPairing(result, logger: logger)
+        if let continuation {
+            // Pair sanitization only edits function-call/output items. User
+            // ordinal positions preserve provenance even if a tool image has
+            // identical bytes to the user's own image.
+            let originalUsers = result.indices.filter { result[$0]["role"] as? String == "user" }
+            let sanitizedUsers = sanitized.indices.filter { sanitized[$0]["role"] as? String == "user" }
+            if originalUsers.count == sanitizedUsers.count {
+                let indices = latestUserPositions.compactMap { position -> Int? in
+                    guard let ordinal = originalUsers.firstIndex(of: position) else { return nil }
+                    return sanitizedUsers[ordinal]
+                }
+                continuation.recordTaskIndices(indices)
+            }
+        }
+        return sanitized
     }
 
     /// [T-responses-orphan-tool-output] Last gate before a Responses request
@@ -2710,6 +2955,17 @@ final class OpenAIAgentProvider: AgentProvider {
     }
 
     /// Cap a tool ID to the Responses API limit (64 chars).
+    static func syntheticItemID(_ safeCallId: String, owners: inout [String:String]) -> String {
+        let preferred = "fc_syn_\(safeCallId.suffix(24))"
+        if let owner = owners[preferred], owner != safeCallId {
+            // Separate namespace. A real repeated call_id still fails pairing.
+            let digest = SHA256.hash(data: Data(safeCallId.utf8))
+            return "fc_alt_" + digest.prefix(24).map { String(format: "%02x", $0) }.joined()
+        }
+        owners[preferred] = safeCallId
+        return preferred
+    }
+
     private static func capResponsesId(_ id: String) -> String {
         id.count <= maxResponsesAPIIdLength ? id : String(id.prefix(maxResponsesAPIIdLength))
     }

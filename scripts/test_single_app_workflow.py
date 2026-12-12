@@ -31,7 +31,7 @@ class WorkflowContract(unittest.TestCase):
     def test_fixed_branch_and_fixed_concurrency(self):
         self.assertEqual(set(self.wf['on']), {'workflow_dispatch'})
         for job in self.wf['jobs'].values():
-            self.assertIn("github.event_name == 'workflow_dispatch'", job['if'])
+            self.assertEqual(job['if'], "github.event_name == 'workflow_dispatch' && github.repository == 'HGFdel-dav/nbp-build' && github.ref == 'refs/heads/main'")
         gate = next(step for step in self.steps if step.get('id') == 'source_gate')
         self.assertIn("env.VERIFIED_TEST_MODE || 'full'", gate['env']['CI_TEST_MODE'])
         self.assertIn('env.VERIFIED_DIFF_BASE', gate['env']['CI_DIFF_BASE'])
@@ -48,10 +48,13 @@ class WorkflowContract(unittest.TestCase):
             self.assertIn("os.environ.get('MINIS_IOS_SDK')", (ROOT / 'scripts' / source).read_text())
         checkout = next(x for x in self.steps if x.get('uses') == 'actions/checkout@v4')
         self.assertEqual(checkout['with']['fetch-depth'], '0')
+        preflight_checkout = next(x for x in self.wf['jobs']['preflight-linux']['steps']
+                                 if x.get('uses') == 'actions/checkout@v4')
+        self.assertEqual(preflight_checkout['with']['fetch-depth'], '0')
         job_if = self.wf['jobs']['build']['if']
         self.assertIn("github.ref == 'refs/heads/main'", job_if)
-        self.assertEqual(self.wf['jobs']['build']['runs-on'], 'macos-15-intel')
-        self.assertEqual(self.wf['jobs']['build']['timeout-minutes'], '180')
+        self.assertEqual(self.wf['jobs']['build']['runs-on'], 'macos-15')
+        self.assertEqual(self.wf['jobs']['build']['timeout-minutes'], '360')
         self.assertNotIn('github.run_number', self.text)
         self.assertNotIn('LYRICS_BUILD', self.text)
         self.assertNotIn('Daily-Actions', self.text)

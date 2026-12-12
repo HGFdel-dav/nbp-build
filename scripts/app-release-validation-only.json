@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 424,
+  "build": 426,
   "publication_allowed": false,
-  "reason": "424 Gecko compatible browser candidate. One separately approved full Gecko+App build and private draft delivery only. No beta-latest update, generic publication, installation or device validation is authorized by this declaration."
+  "reason": "426 system-WebKit build candidate for HGFdel-dav/nbp-build. Includes reviewed local turn-continuation, retry-safety and MCP command-chain approval fixes on top of 425. No Gecko compilation, public IPA, beta-latest publication or installation. This declaration is not build authorization."
 }

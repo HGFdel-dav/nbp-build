@@ -1152,6 +1152,7 @@ final class OpenAIProvider: LLMProvider {
                     }
                     try Task.checkCancellation()
                     _ = try summaryOutput?.finish()
+                    if summaryOutput != nil { continuation.yield(.finished(stopReason: "stop")) }
                     network?.end(cancelled: Task.isCancelled)
                     continuation.finish()
                 } catch {
@@ -1438,6 +1439,75 @@ final class OpenAIProvider: LLMProvider {
             throw error
         }
 
+        // BEGIN TURN CONTINUATION WIRE
+        // Turn handling is independent of capacity compaction. Only this scoped
+        // request may rewrite; the local transcript and identities stay unchanged.
+        if let state = ProviderTurnRun.continuationRequest, let run = ProviderTurnRun.current,
+           run.usesContinuation, !ProviderTurnRun.isRecoverySummary,
+           let context = turnCompactionContext, isResponsesAPI {
+            try Task.checkCancellation()
+            guard await run.enabled(), await context.validate() else {
+                throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged)
+            }
+            let before = ProviderTurnContinuationCodec.count(body: body, responses: true)
+            let scope = context.scope(responses: true)
+            let known = ProviderTurnHistory.shared.row(scope)
+            let anticipates = known?.continuationTrigger.map { before >= $0 } ?? false
+            let rewrite = state.forceRewrite || run.continuationActive(scope) || anticipates
+            state.record(before: before, after: before, rewritten: false)
+            if rewrite {
+                run.markRewritingStream()
+                state.trace?.event("begin", ["trigger": anticipates ? "learned_limit" : "active_limit"])
+                state.trace?.event("rewrite_begin", ["before":String(before), "route":"responses"])
+                state.step("rewrite")
+                var sizeCheck = false
+                do {
+                    let result = try ProviderTurnContinuationCodec.rewrite(body, responses: true, taskIndices: state.originalTaskIndices())
+                    body = result.body
+                    sizeCheck = true
+                    state.step("size_guard")
+                    try guardRequestBodySize(body, context: "turnContinuation")
+                    state.record(before: result.before, after: result.after, rewritten: true)
+                    run.activateContinuation(scope)
+                    state.trace?.event("rewrite_end", ["outcome":"success", "before":String(result.before), "after":String(result.after)])
+                } catch is CancellationError { throw CancellationError() }
+                catch {
+                    try Task.checkCancellation()
+                    let stop: ProviderTurnLimitRejection.Stop
+                    let reason: String
+                    if let failure = error as? ProviderTurnContinuationCodec.Failure {
+                        reason = failure.rawValue
+                        switch failure {
+                        case .unsupportedAPI: stop = .unsupportedRoute
+                        case .incompleteHistory: stop = .invalidHistory
+                        case .unsupportedItem: stop = .unsupportedContent
+                        case .remoteReference: stop = .externalHistory
+                        case .invalidJSON: stop = .invalidEncoding
+                        case .incompleteTools: stop = .brokenTools
+                        case .alreadyRewritten: stop = .duplicateRecord
+                        case .noHistory: stop = .noEarlierHistory
+                        case .noSafeBoundary: stop = .noSafeCut
+                        case .budgetExceeded: stop = .historyBudget
+                        case .noReduction: stop = .notReduced
+                        }
+                    } else {
+                        stop = sizeCheck ? .requestSize : .unavailable
+                        reason = sizeCheck ? "size_guard" : "unknown"
+                    }
+                    state.trace?.event("rewrite_end", ["outcome":"failed", "reason":reason, "before":String(before)])
+                    throw ProviderTurnLimitRejection(limit: known?.limit, responses: true, confirmedServerRejection: false).stopped(stop)
+                }
+            }
+            try Task.checkCancellation()
+            guard await run.enabled(), await context.validate() else {
+                throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged)
+            }
+            try Task.checkCancellation()
+            if rewrite { state.step("encode") }
+        }
+
+        // END TURN CONTINUATION WIRE
+
         // Use .sortedKeys so every request with the same body produces byte-identical
         // JSON, letting DeepSeek's prefix-based disk cache match from the 0th token.
         // Without this, Swift's dictionary iteration order randomizes top-level /
@@ -1486,7 +1556,21 @@ final class OpenAIProvider: LLMProvider {
         let session = makeStreamingSession(rejectRedirects: chatAPIContext != nil)
         let byteStream: URLSession.AsyncBytes
         let response: URLResponse
+        // BEGIN TURN RETRY SEND
+        let retryRequest = ProviderTurnRun.continuationRequest
+        if let state = retryRequest, state.snapshot()?.rewritten == true {
+            guard let context = turnCompactionContext, let run = ProviderTurnRun.current,
+                  await context.validate(), await run.enabled(), !Task.isCancelled else {
+                session.finishTasksAndInvalidate()
+                try Task.checkCancellation()
+                throw ProviderTurnLimitRejection(limit: nil, responses: true, confirmedServerRejection: false).stopped(.scopeChanged)
+            }
+            state.step("transport")
+            state.trace?.event("retry_begin", ["route":"responses", "bytes":String(request.httpBody?.count ?? 0)])
+        }
+        // END TURN RETRY SEND
         do {
+            try Task.checkCancellation()
             (byteStream, response) = try await session.bytes(for: request)
         } catch {
             session.finishTasksAndInvalidate()
@@ -1494,6 +1578,14 @@ final class OpenAIProvider: LLMProvider {
             throw error
         }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+        // BEGIN TURN RETRY HEADERS
+        if let state = retryRequest, state.snapshot()?.rewritten == true {
+            state.step((200..<300).contains(statusCode) ? "receive" : "http_read", http: statusCode)
+            let requestID = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "x-request-id")
+            state.trace?.event("retry_headers", ["http":String(statusCode),
+                "request_hash":requestID.map { CompactLifecycleTrace.fingerprint(String($0.prefix(256))) } ?? "none"])
+        }
+        // END TURN RETRY HEADERS
 
         if !(200..<300).contains(statusCode) {
             var body = ""
@@ -1511,6 +1603,7 @@ final class OpenAIProvider: LLMProvider {
                 throw error
             }
             session.finishTasksAndInvalidate()
+            retryRequest?.step("http", http: statusCode)
             diagnoseFailure(.http, response: response as? HTTPURLResponse, responseBody: body)
             if turnCompactionContext != nil, let turnRun = ProviderTurnRun.current, await turnRun.enabled(),
                var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {

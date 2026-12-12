@@ -23,7 +23,7 @@ concurrency:
 
 env:
   IOS_DEPLOYMENT_TARGET: '15.5'
-  MINIS_GECKO_COMPAT_BUILD: '1'
+  MINIS_GECKO_COMPAT_BUILD: '0'
 
 jobs:
   preflight-linux:
@@ -34,7 +34,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: false
-          fetch-depth: 2
+          fetch-depth: 0
+      - name: Verify exact reviewed release inputs
+        run: python3 scripts/verify_app_release_inputs.py
       - name: Install isolated workflow-check dependency
         run: |
           set -euo pipefail
@@ -54,14 +56,16 @@ jobs:
   build:
     needs: [preflight-linux]
     if: github.event_name == 'workflow_dispatch' && github.repository == 'HGFdel-dav/nbp-build' && github.ref == 'refs/heads/main'
-    runs-on: macos-15-intel
+    runs-on: macos-15
     environment: private-build
-    timeout-minutes: 180
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
           fetch-depth: 0
+      - name: Verify exact reviewed release inputs
+        run: python3 scripts/verify_app_release_inputs.py
       - name: Validate single-channel release version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -172,6 +176,7 @@ jobs:
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_model_catalog_160651.py
           python3 scripts/test_v64r_text_layout.py
           python3 scripts/test_model_refresh_authoritative_160652.py
+          python3 scripts/test_openai_model_pagination_20261212.py --swift-only
           python3 scripts/test_inapp_update_160652.py
           python3 scripts/test_inapp_update_20261106.py
           python3 scripts/test_multikey_quota_failover_20261105.py
@@ -179,6 +184,7 @@ jobs:
           python3 scripts/test_stream_text_fade_source.py
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_v64r_autocompress.py
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_turn_compaction_20261127.py
+          python3 scripts/test_turn_retry_entry_20261212.py --require-native
           python3 scripts/test_compact_trace_seams_20261128.py
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_compact_lifecycle_trace_20261128.py
           V64R_REQUIRE_SWIFT=1 python3 scripts/test_compact_network_trace_20261128.py
@@ -361,7 +367,7 @@ jobs:
           bash deps/prepare_alpine_rootfs.sh
           bash deps/build_rclone_ios.sh
       - name: Prepare pinned Gecko engine and register project
-        if: env.APP_MODE == 'build'
+        if: env.APP_MODE == 'build' && env.MINIS_GECKO_COMPAT_BUILD == '1'
         env:
           MINIS_GECKO_CI_BUILD_APPROVED: '1'
           MINIS_GECKO_COMPAT_APPROVAL: build:${{ github.sha }}
@@ -438,19 +444,17 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :MinisBuildNumber' "$IPA_VERIFY_DIR/Payload/Minis.app/Info.plist")" = "${APP_BUILD}"
           shasum -a 256 "$APP_IPA" > SHA256SUMS
           python3 scripts/ci_verify_lyrics_ipa.py "$APP_IPA" ipa-verification.json "$APP_BUILD"
-      - name: Upload IPA through private authorized delivery
+      - name: Seal verified IPA for private delivery
         if: env.APP_MODE == 'build'
-        env:
-          OPENMINIS_PRIVATE_ARTIFACT_TOKEN: ${{ secrets.OPENMINIS_PRIVATE_ARTIFACT_TOKEN }}
-          OPENMINIS_PRIVATE_DELIVERY_APPROVAL: static-only:${{ github.sha }}
-          CM_TRIGGER_SOURCE: api
-          CM_REPO_SLUG: Niubiprass/OpenMinis
-          CM_BRANCH: ios15-160652-four-features
-          CM_COMMIT: ${{ github.sha }}
-          CM_PULL_REQUEST: 'false'
-        run: |
-          set -euo pipefail
-          python3 scripts/cm406_private_delivery.py upload
+        run: bash scripts/seal_origin_ipa.sh "$APP_IPA" "$RUNNER_TEMP/openminis-private.cms"
+      - name: Upload IPA delivery envelope
+        if: env.APP_MODE == 'build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenMinis-private-${{ github.sha }}
+          path: ${{ runner.temp }}/openminis-private.cms
+          if-no-files-found: error
+          retention-days: 7
       - name: Record verified package as next comparison base
         if: success() && env.APP_MODE == 'build'
         run: python3 scripts/cm406_test_base.py save "$RUNNER_TEMP/openminis-verified/last.json"

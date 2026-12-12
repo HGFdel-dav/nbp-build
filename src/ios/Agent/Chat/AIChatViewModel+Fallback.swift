@@ -40,7 +40,23 @@ extension AIChatViewModel {
         Self.retryDelaysFor(error: error, hasGroup: hasGroup)
     }
 
+    // The caller owns this run. Never borrow a later task's recovery budget.
+    private func checkTurnOwner(_ turnRun: ProviderTurnRun) throws {
+        try Task.checkCancellation()
+        guard activeTurnRecoveryRun === turnRun, sessionId == turnRun.sessionForTrace,
+              !userDidCancel, isProcessing else { throw CancellationError() }
+    }
+
+    private func checkTurnRetry(_ turnRun: ProviderTurnRun) throws {
+        try checkTurnOwner(turnRun)
+        guard !pendingModelSwitch,
+              ProviderConfigStore.shared.binding(for: sessionId ?? "") == turnExpectedBinding else {
+            throw CancellationError()
+        }
+    }
+
     func streamWithAutoRetry(
+        turnRun: ProviderTurnRun,
         provider initialProvider: any AgentProvider,
         messages: [AgentMessage],
         systemPrompt: String?,
@@ -57,6 +73,7 @@ extension AIChatViewModel {
         var pathGenerationBeforeAttempt = attemptPath.generation
         let retryDelays = delays ?? Self.retryDelays
         for attempt in 0...retryDelays.count {
+            try checkTurnRetry(turnRun)
             if attempt > 0 {
                 let delay = retryDelays[attempt - 1]
                 self.autoRetryAttempt = attempt
@@ -98,15 +115,9 @@ extension AIChatViewModel {
                 self.autoRetryCountdown = 0
                 chatMessage?.error = nil
 
-                // Re-read current model binding — user may have switched models during countdown
-                if pendingModelSwitch, let entry = resolveCurrentEntry() {
-                    let newProvider = await makeAgentProvider(for: entry)
-                    if entry.id != retryEntryId || newProvider.model.id != currentProvider.model.id {
-                        logger.info("🔄 Retry: model changed during countdown \(currentProvider.model.id) → \(newProvider.model.id)")
-                        currentProvider = newProvider
-                        retryEntryId = entry.id
-                    }
-                }
+                // A user switch invalidates this retry, including the window
+                // between clearing the countdown and opening the next request.
+                try checkTurnRetry(turnRun)
             }
             do {
                 var thinkLvl = sessionId.flatMap { ProviderConfigStore.shared.inferenceConfig(for: $0)?.thinkingLevel } ?? .off
@@ -115,19 +126,23 @@ extension AIChatViewModel {
                 // persisted level may exceed what this (possibly re-resolved)
                 // model accepts, and the protocol-extension clamp only knows
                 // the catalog max, not the entry-level override.
-                if let entry = resolveCurrentEntry() {
+                if let entry = retryEntryId.flatMap({ ProviderConfigStore.shared.entry(for: $0) }) {
                     thinkLvl = min(thinkLvl, entry.effectiveMaxThinkingLevel)
                 }
                 let requestMessages = Self.limitedMessages(messages, entryId: retryEntryId)
                 attemptPath = NetworkMonitor.shared.pathSnapshot()
                 pathGenerationBeforeAttempt = attemptPath.generation
-                let stream = try await currentProvider.streamAgentMessage(
-                    messages: requestMessages,
-                    systemPrompt: systemPrompt,
-                    tools: tools,
-                    maxTokens: maxTokens,
-                    thinkingLevel: thinkLvl
-                )
+                try checkTurnRetry(turnRun)
+                turnRun.beginStream()
+                let stream = try await ProviderTurnRun.$current.withValue(turnRun) {
+                    try await currentProvider.streamAgentMessage(
+                        messages: requestMessages,
+                        systemPrompt: systemPrompt,
+                        tools: tools,
+                        maxTokens: maxTokens,
+                        thinkingLevel: thinkLvl
+                    )
+                }
                 self.autoRetryAttempt = 0
                 self.autoRetryIsNetwork = false
                 self.autoRetryNetworkHint = ""
@@ -221,6 +236,7 @@ extension AIChatViewModel {
     /// `streamWithAutoRetry`; if retries are exhausted, also fallback to the next
     /// model in the group.
     func streamWithGroupFallback(
+        turnRun: ProviderTurnRun,
         provider initialProvider: any AgentProvider,
         messages: [AgentMessage],
         baseSystemPrompt: String,
@@ -244,6 +260,8 @@ extension AIChatViewModel {
         }
 
         while true {
+            try checkTurnOwner(turnRun)
+            if currentEntryId != activeEntryId { try checkTurnRetry(turnRun) }
             do {
                 logger.info("🔀ROUTE trying entry=\(currentEntryId ?? "nil") provider=\(currentProvider.name) tried=\(triedEntries)")
                 // First attempt: call provider directly (no auto-retry) so we can
@@ -264,13 +282,17 @@ extension AIChatViewModel {
                 }
                 let requestMessages = Self.limitedMessages(messages, entryId: currentEntryId)
                 let requestPath = NetworkMonitor.shared.pathSnapshot()
-                let stream = try await currentProvider.streamAgentMessage(
-                    messages: requestMessages,
-                    systemPrompt: currentSystemPrompt,
-                    tools: tools,
-                    maxTokens: maxTok,
-                    thinkingLevel: thinkLvl
-                )
+                try checkTurnOwner(turnRun)
+                turnRun.beginStream()
+                let stream = try await ProviderTurnRun.$current.withValue(turnRun) {
+                    try await currentProvider.streamAgentMessage(
+                        messages: requestMessages,
+                        systemPrompt: currentSystemPrompt,
+                        tools: tools,
+                        maxTokens: maxTok,
+                        thinkingLevel: thinkLvl
+                    )
+                }
                 let observedStream = Self.networkObservedStream(
                     stream, scope: (currentEntryId ?? currentProvider.name) + "|" + currentProvider.model.id,
                     generation: requestPath.generation, network: requestPath.kind)
@@ -294,7 +316,9 @@ extension AIChatViewModel {
                         primarySource: .group(groupId: groupId, resolvedEntryId: currentEntryId),
                         subModelSource: ProviderConfigStore.shared.binding(for: sid)?.subModelSource
                     )
+                    try checkTurnRetry(turnRun)
                     ProviderConfigStore.shared.setBinding(binding, for: sid)
+                    turnExpectedBinding = binding
                     if let entry = ProviderConfigStore.shared.entry(for: currentEntryId) {
                         Task { await ChatStore.shared.updateSessionModelId(sid, modelId: entry.model.id) }
                     }
@@ -359,6 +383,7 @@ extension AIChatViewModel {
                 // continue loop — will try next entry immediately
             } catch {
                 if error is ProviderTurnLimitRejection { throw error }
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
                 // Check if group uses "always" fallback strategy — if so, treat all
                 // errors as immediately fallbackable (skip auto-retry on current model).
                 let groupFallbackStrategy = activeGroupId
@@ -431,6 +456,7 @@ extension AIChatViewModel {
                 let retryModel = currentEntryId.flatMap { ProviderConfigStore.shared.entry(for: $0)?.model } ?? model
                 do {
                     let stream = try await streamWithAutoRetry(
+                        turnRun: turnRun,
                         provider: currentProvider,
                         messages: messages,
                         systemPrompt: currentSystemPrompt,
@@ -454,7 +480,9 @@ extension AIChatViewModel {
                                 primarySource: .group(groupId: groupId, resolvedEntryId: currentEntryId),
                                 subModelSource: ProviderConfigStore.shared.binding(for: sid)?.subModelSource
                             )
+                            try checkTurnRetry(turnRun)
                             ProviderConfigStore.shared.setBinding(binding, for: sid)
+                            turnExpectedBinding = binding
                             if let entry = ProviderConfigStore.shared.entry(for: currentEntryId) {
                                 Task { await ChatStore.shared.updateSessionModelId(sid, modelId: entry.model.id) }
                             }
@@ -462,6 +490,8 @@ extension AIChatViewModel {
                     }
                     return stream
                 } catch {
+                    if error is ProviderTurnLimitRejection { throw error }
+                    if error is CancellationError || Task.isCancelled { throw CancellationError() }
                     // Auto-retry exhausted — attempt group fallback
                     logger.error("🔀ROUTE auto-retry exhausted for entry=\(currentEntryId ?? "nil"), attempting group fallback")
                     if let eid = currentEntryId, let entry = ProviderConfigStore.shared.entry(for: eid) {
@@ -518,6 +548,7 @@ extension AIChatViewModel {
     /// is silently failing (e.g. Anthropic overloaded returning empty SSE) and the
     /// group should advance to a different provider (e.g. OpenAI).
     func streamWithGroupFallbackUntilContent(
+        turnRun: ProviderTurnRun,
         provider: any AgentProvider,
         messages: [AgentMessage],
         baseSystemPrompt: String,
@@ -532,24 +563,30 @@ extension AIChatViewModel {
     ) async throws -> StreamResult {
         // Track entries we've gotten empty responses from to avoid infinite loops.
         var emptyResponseEntries: Set<String> = []
+        var nextProvider = provider
+        var nextPrompt = systemPrompt
+        var nextModel = model
 
         while true {
+            try checkTurnRetry(turnRun)
             let fbStream = try await streamWithGroupFallback(
-                provider: provider,
+                turnRun: turnRun,
+                provider: nextProvider,
                 messages: messages,
                 baseSystemPrompt: baseSystemPrompt,
-                systemPrompt: systemPrompt,
+                systemPrompt: nextPrompt,
                 tools: tools,
-                model: model,
+                model: nextModel,
                 lastContextTokens: lastContextTokens,
                 chatMessage: chatMessage,
                 activeGroupId: &activeGroupId,
                 activeEntryId: &activeEntryId
             )
             let result = try await processStreamEvents(
+                turnRun: turnRun,
                 stream: fbStream,
                 msgIdx: msgIdx,
-                provider: provider
+                provider: nextProvider
             )
 
             // Empty-response detection: HTTP 200 + stream finished, but no text,
@@ -562,9 +599,12 @@ extension AIChatViewModel {
             let hasReasoning = !(result.reasoningContent ?? "").isEmpty
             let isEmpty = result.assistantText.isEmpty && result.toolEntries.isEmpty
                 && !hasReasoning && !result.isStreamInterrupted
-                && result.stopReason != .maxTokens
+                && result.stopReason != .maxTokens && result.stopReason != .refusal
 
             guard isEmpty else { return result }
+            if turnRun.isRewritingStream() {
+                throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.retryIncomplete)
+            }
 
             // Empty response — record this entry and force-fail so the next
             // streamWithGroupFallback call advances to a different entry.
@@ -575,17 +615,19 @@ extension AIChatViewModel {
                 fallbackReasons.append((model: entry.model.displayName, instance: inst, reason: AppLocalized("Empty response")))
             }
 
-            emptyResponseEntries.insert(entryKey)
+            guard emptyResponseEntries.insert(entryKey).inserted else {
+                throw LLMError.providerError(message: "备用模型再次返回空回复，已停止重试。")
+            }
 
             // Check if we've exhausted all entries
             if let gid = activeGroupId, let group = ProviderConfigStore.shared.group(for: gid) {
                 let available = group.memberEntryIds.filter { !emptyResponseEntries.contains($0) }
                 if available.isEmpty {
                     logger.error("🔀ROUTE-CONTENT all entries returned empty, giving up")
-                    return result  // Return the empty result — caller will surface the error
+                    throw LLMError.providerError(message: "没有可继续尝试的模型，未收到有效回复。")
                 }
             } else {
-                return result  // No group context — can't fallback further
+                throw LLMError.providerError(message: "没有可继续尝试的模型，未收到有效回复。")
             }
 
             // Clear the incomplete in-flight tail before trying the next entry.
@@ -617,7 +659,17 @@ extension AIChatViewModel {
                 let nextEid = ModelGroupRouter.nextFallback(
                     group: group, currentEntryId: currentEid, store: ProviderConfigStore.shared
                 )
-                if let nextEid, !emptyResponseEntries.contains(nextEid) {
+                if let nextEid, !emptyResponseEntries.contains(nextEid),
+                   let nextEntry = ProviderConfigStore.shared.entry(for: nextEid) {
+                    try checkTurnRetry(turnRun)
+                    nextProvider = await makeAgentProvider(for: nextEntry)
+                    try checkTurnRetry(turnRun)
+                    let oldPrefix = baseSystemPrompt + Self.modelPromptFragments(nextModel)
+                    nextModel = nextEntry.model
+                    if let previous = nextPrompt, previous.hasPrefix(oldPrefix) {
+                        nextPrompt = baseSystemPrompt + Self.modelPromptFragments(nextModel)
+                            + String(previous.dropFirst(oldPrefix.count))
+                    }
                     logger.info("🔀ROUTE-CONTENT manually advancing: \(currentEid) → \(nextEid)")
                     activeEntryId = nextEid
                     // [T-ios-switch-model-fallback-clobber] A pending user switch owns
@@ -629,12 +681,16 @@ extension AIChatViewModel {
                             primarySource: .group(groupId: gid, resolvedEntryId: nextEid),
                             subModelSource: ProviderConfigStore.shared.binding(for: sid)?.subModelSource
                         )
+                        try checkTurnRetry(turnRun)
                         ProviderConfigStore.shared.setBinding(binding, for: sid)
+                        turnExpectedBinding = binding
                     }
                 } else {
                     logger.error("🔀ROUTE-CONTENT no more untried entries")
-                    return result
+                    throw LLMError.providerError(message: "备用模型均未返回有效回复，已停止重试。")
                 }
+            } else {
+                throw LLMError.providerError(message: "备用模型已不可用，未收到有效回复。")
             }
         }
     }

@@ -34,13 +34,25 @@ transport=File.join(deps,'Transport/Sources')
 tg=p.main_group.children.find{|g|g.display_name=='MGB transport'} || p.main_group.new_group('MGB transport','../../deps/GeckoBrowser/Transport/Sources')
 %w[MGBSystemContext.m MGBGeckoBridge.mm MGBHandshake.m MGBTransportLease.m MGBConnectionEvents.m].each{|f|raise "Missing real transport source #{f}" unless File.file?(File.join(transport,f))}
 Dir.glob(File.join(transport,'MGB*.{m,mm}')).sort.each{|f|source(fw,ref(tg,File.basename(f)))}
-public_headers=%w[MGBHandshake.h MGBHandshakeCore.h MGBTransportLease.h MGBSystemContext.h MGBGeckoBridge.h MGBIsolationPolicy.h MGBGPUActivity.h GeckoViewSwiftSupport.h IOSBootstrap.h]
+engine_headers = %w[GeckoViewSwiftSupport.h IOSBootstrap.h]
+# These headers are staged from the patched engine before CI registers this project.
+engine_headers.each do |name|
+  staged = File.join(deps, 'Generated/Stage/GeckoView', name)
+  if ENV['MINIS_GECKO_CI_BUILD_APPROVED'] == '1' || File.exist?(File.join(deps, 'Engine/PROVENANCE.json'))
+    raise "Missing staged engine header: #{name}" unless File.file?(staged)
+  end
+  tg.files.select { |entry| entry.path == name }.each do |stale|
+    fw.headers_build_phase.files.select { |entry| entry.file_ref == stale }.each(&:remove_from_project)
+    stale.remove_from_project
+  end
+end
+public_headers=%w[MGBHandshake.h MGBHandshakeCore.h MGBTransportLease.h MGBSystemContext.h MGBGeckoBridge.h MGBIsolationPolicy.h MGBGPUActivity.h]
 public_headers.each do |name|
  f=ref(tg,name);bf=fw.headers_build_phase.files.find{|x|x.file_ref==f} || fw.headers_build_phase.add_file_reference(f)
  bf.settings={'ATTRIBUTES'=>['Public']}
 end
 mp=File.join(deps,'Generated/Config/GeckoView.modulemap');ms=File.read(mp)
-public_headers.each{|h|ms=ms.sub('  export *',"  header \"#{h}\"\n  export *") unless ms.include?("header \"#{h}\"")};File.write(mp,ms)
+(public_headers + engine_headers).each{|h|ms=ms.sub('  export *',"  header \"#{h}\"\n  export *") unless ms.include?("header \"#{h}\"")};File.write(mp,ms)
 raise 'Legacy endpoint bootstrap active' if File.read(File.join(deps,'Generated/Stage/Helper/Helper.swift')).include?('ReynardXPCListenerEndpoint')
 raise 'Unsafe Helper main active' if File.read(File.join(deps,'Generated/Stage/Helper/main.m')).match?(/method_setImplementation|hook_do_nothing|dlsym|int\s+NSExtensionMain/)
 %w[Helper.swift main.m].each{|f|source(helper,ref(group,'Stage/Helper/'+f))}

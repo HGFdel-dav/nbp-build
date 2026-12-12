@@ -6,6 +6,29 @@ private let logger = AppLogger(category: "AIChatVM")
 
 extension AIChatViewModel {
 
+    /// Resolve a *present* marker row. Hidden rows have no divider of
+    /// their own, even if their sort order falls inside a merged bubble.
+    /// Only v2 assistant continuations use the inclusive source range.
+    static func restoredCompactAnchor(_ raw: RawMessage, from rows: [RawMessage], in ui: [ChatMessage],
+                                      allowMerged: Bool) -> (index: Int?, reason: String) {
+        if raw.isInternalBridge { return (nil, "internal_bridge") }
+        if raw.isToolResultOnly { return (nil, "tool_result_only") }
+        if rows.contains(where: { $0.sortOrder == raw.sortOrder && $0.id != raw.id }) {
+            return (nil, "ambiguous_sort")
+        }
+        let index: Int?
+        if allowMerged && raw.role == .assistant {
+            index = Self.uiIndexForAnchorRaw(raw, in: ui)
+        } else {
+            index = ui.firstIndex { $0.sourceSortOrder == raw.sortOrder }
+        }
+        guard let index else { return (nil, raw.role == .user ? "user_no_ui" : "assistant_no_ui") }
+        let row = ui[index]
+        guard (raw.role == .user && row.role == .user) ||
+              (raw.role == .assistant && row.role == .assistant) else { return (nil, "role_mismatch") }
+        return (index, row.sourceSortOrder == raw.sortOrder ? "exact" : "merged")
+    }
+
     /// [T-ios-longsession-coldload #278] How many trailing assistant messages
     /// Phase 2b pre-renders during a cold session load.
     ///
@@ -164,6 +187,7 @@ extension AIChatViewModel {
             // [T-auto-compact-entry] Cached-VM re-enter with no DB diff is a
             // load-completion too: run the same entry auto-compact check
             // (frontmost-only, opt-in gated, one attempt per visit).
+            restoreTurnContinuationReceipts()
             autoCompactOnEntryIfNeeded()
         }
     }
@@ -500,12 +524,14 @@ extension AIChatViewModel {
             logger.info("[Compact] marker: id=\(marker.id.prefix(8)) fkmId=\(marker.firstKeptMessageId?.prefix(8) ?? "nil") bmId=\(marker.boundaryMessageId?.prefix(8) ?? "nil") lcmId=\(marker.lastCompactedMessageId?.prefix(8) ?? "nil") fkSO=\(marker.firstKeptSortOrder) compactedCount=\(marker.compactedCount) summary=\(marker.summary.count)chars createdAt=\(marker.createdAt)")
             logger.info("[Compact] DB: totalRaw=\(rawMessages.count) range=\(rawMessages.first?.sortOrder ?? -1)...\(rawMessages.last?.sortOrder ?? -1)")
             logger.info("[Compact] Memory: history=\(loadedHistory.count) uiMessages=\(loadedUIMessages.count)")
-            // Diag: locate marker.lcmId in rawMessages so we can see the exact
-            // sortOrder that needs to match a UI msg.sourceSortOrder later.
-            if let lcmId = marker.lastCompactedMessageId,
-               let lcmRaw = rawMessages.first(where: { $0.id == lcmId }) {
-                let uiHit = loadedUIMessages.firstIndex(where: { $0.sourceSortOrder == lcmRaw.sortOrder })
-                logger.info("[Compact] marker.lcmId → raw.sortOrder=\(lcmRaw.sortOrder) role=\(lcmRaw.role) → UIIdx=\(uiHit.map(String.init) ?? "MISS")")
+            // One lookup for the diagnostic and the actual divider. Checking
+            // only sourceSortOrder here used to report a false MISS on merges.
+            let lcmRaw = marker.lastCompactedMessageId.flatMap { id in rawMessages.first(where: { $0.id == id }) }
+            let lcmUI = lcmRaw.map {
+                Self.restoredCompactAnchor($0, from: rawMessages, in: loadedUIMessages, allowMerged: marker.version >= 2)
+            }
+            if let lcmRaw, let lcmUI {
+                logger.info("[Compact] marker.lcmId → raw.sortOrder=\(lcmRaw.sortOrder) role=\(lcmRaw.role) → UIIdx=\(lcmUI.index.map(String.init) ?? "MISS") reason=\(lcmUI.reason)")
             } else {
                 logger.info("[Compact] marker.lcmId → \(marker.lastCompactedMessageId == nil ? "nil (marker has no lcmId)" : "NOT in rawMessages — orphaned id")")
             }
@@ -563,15 +589,8 @@ extension AIChatViewModel {
             // sits AFTER that UI row; everything before is grayed; the
             // active anchor + new messages live below.
             if marker.version >= 2 {
-                // Match by INCLUSIVE source-sort-order range. Phase 2 may have
-                // folded multiple raw assistant continuation rows into a
-                // single UI message — its sourceSortOrder is the FIRST raw's
-                // sortOrder, lastSourceSortOrder is the LAST. The marker's
-                // anchor can sit anywhere inside that range and still belongs
-                // to that UI message.
-                let lcmRaw = marker.lastCompactedMessageId.flatMap { id in rawMessages.first(where: { $0.id == id }) }
                 if let lcmId = marker.lastCompactedMessageId, let lcmRaw,
-                   let lcmUIIdx = Self.uiIndexForAnchorRaw(lcmRaw, in: loadedUIMessages) {
+                   let lcmUIIdx = lcmUI?.index {
                     insertIdx = lcmUIIdx + 1
                     boundaryResolutionPath = "v2(lcmId)"
                     logger.info("[Compact] Phase2.5 v2 OK: divider after UIIdx=\(lcmUIIdx) (lcmId=\(lcmId.prefix(8)) raw.sortOrder=\(lcmRaw.sortOrder), UI range=[\(loadedUIMessages[lcmUIIdx].sourceSortOrder ?? -1)…\(loadedUIMessages[lcmUIIdx].lastSourceSortOrder ?? -1)]) → insertIdx=\(insertIdx)/uiCount=\(loadedUIMessages.count)")
@@ -604,18 +623,22 @@ extension AIChatViewModel {
                     // lcmRaw present but UI failed to map it (UI-fold edge
                     // case, not a corrupt marker). Don't rewrite — that would
                     // silently shrink grayed range. Place divider at top.
-                    logger.warning("[Compact] Phase2.5 v2 unresolved (UI miss with lcmRaw present): marker.id=\(marker.id.prefix(8)) lcmId=\(marker.lastCompactedMessageId?.prefix(8) ?? "nil") raw.sortOrder=\(lcmRaw?.sortOrder ?? -1) uiCount=\(loadedUIMessages.count) — placing divider at top, no graying")
+                    logger.warning("[Compact] Phase2.5 v2 unresolved (UI miss with lcmRaw present): marker.id=\(marker.id.prefix(8)) lcmId=\(marker.lastCompactedMessageId?.prefix(8) ?? "nil") raw.sortOrder=\(lcmRaw?.sortOrder ?? -1) uiCount=\(loadedUIMessages.count) reason=\(lcmUI?.reason ?? "unknown") — placing divider at top, no graying")
                     insertIdx = 0
                     boundaryResolutionPath = "v2(uiMiss→noGray)"
                 }
             } else if boundaryMsgId == nil && marker.firstKeptMessageId == nil && marker.boundaryMessageId == nil {
                 // compactAll marker — use lastCompactedMessageId for cutoff.
-                if let lcmId = marker.lastCompactedMessageId,
-                   let lcmRaw = rawMessages.first(where: { $0.id == lcmId }),
-                   let lcmUIIdx = loadedUIMessages.firstIndex(where: { $0.sourceSortOrder == lcmRaw.sortOrder }) {
+                if let lcmRaw, let lcmUIIdx = lcmUI?.index {
                     insertIdx = lcmUIIdx + 1
                     boundaryResolutionPath = "compactAll(lastCompactedMessageId)"
-                    logger.info("[Compact] Phase2.5 compactAll OK: divider after UIIdx=\(lcmUIIdx) (lcmId=\(lcmId.prefix(8)) raw.sortOrder=\(lcmRaw.sortOrder)) → insertIdx=\(insertIdx)/uiCount=\(loadedUIMessages.count)")
+                    logger.info("[Compact] Phase2.5 compactAll OK: divider after UIIdx=\(lcmUIIdx) (lcmId=\(lcmRaw.id.prefix(8)) raw.sortOrder=\(lcmRaw.sortOrder)) → insertIdx=\(insertIdx)/uiCount=\(loadedUIMessages.count)")
+                } else if lcmRaw != nil {
+                    // A hidden row is not an orphan. Never replace a valid
+                    // raw id by a date or a guessed number of user turns.
+                    insertIdx = 0
+                    boundaryResolutionPath = "compactAll(uiMiss→noGray)"
+                    logger.warning("[Compact] Phase2.5 compactAll UI miss reason=\(lcmUI?.reason ?? "unknown") — placing divider at top, no graying")
                 } else {
                     // Diagnostic: explain WHICH stage of resolution failed.
                     // Used to silently slide divider to messages.count, manifesting
@@ -625,15 +648,7 @@ extension AIChatViewModel {
                     // — the underlying messages were re-indexed by a v1→v2 sync
                     // migration, leaving the marker's lcmId orphaned.
                     let lcmIdStr = marker.lastCompactedMessageId?.prefix(8) ?? "nil"
-                    let rawHit = marker.lastCompactedMessageId.flatMap { id in rawMessages.first(where: { $0.id == id }) }
-                    let stage: String
-                    if marker.lastCompactedMessageId == nil {
-                        stage = "marker.lcmId is nil"
-                    } else if rawHit == nil {
-                        stage = "lcmId not in rawMessages(count=\(rawMessages.count))"
-                    } else {
-                        stage = "lcmId raw.sortOrder=\(rawHit!.sortOrder) not matched by any UI msg.sourceSortOrder (loadedUI.count=\(loadedUIMessages.count))"
-                    }
+                    let stage = marker.lastCompactedMessageId == nil ? "marker.lcmId is nil" : "lcmId not in rawMessages(count=\(rawMessages.count))"
                     let uiTail = loadedUIMessages.suffix(5).enumerated().map { (off, m) -> String in
                         let abs = loadedUIMessages.count - 5 + off
                         return "[\(abs)] role=\(m.role) sortOrder=\(m.sourceSortOrder.map(String.init) ?? "nil")"
@@ -681,7 +696,7 @@ extension AIChatViewModel {
                 }
             } else if let mid = boundaryMsgId,
                let bmRaw = rawMessages.first(where: { $0.id == mid }),
-               let bmUIIdx = loadedUIMessages.firstIndex(where: { $0.sourceSortOrder == bmRaw.sortOrder }) {
+               let bmUIIdx = Self.restoredCompactAnchor(bmRaw, from: rawMessages, in: loadedUIMessages, allowMerged: false).index {
                 insertIdx = bmUIIdx  // divider BEFORE boundary (boundary message is first active)
             } else {
                 // Total resolution failure: don't gray anything, but still show divider at top for the summary.
@@ -937,6 +952,7 @@ extension AIChatViewModel {
         // Case B: last history entry is assistant with toolUse parts → model called tools, but they never executed
         // Case C: last history entry is user with synthetic "Continue" message → text streaming was cancelled
         recheckCanResumeFromHistory()
+        restoreTurnContinuationReceipts()
         // [T-ios-context-usage-hint] The glow reflects the loaded history's
         // last reported usage as soon as the session is on screen.
         publishContextUsage()
@@ -2234,7 +2250,14 @@ extension AIChatViewModel {
             }
             logger.verbose("[CompactDiag] eAH v2 layout: preAnchorSent=[\(preAnchorTags.joined(separator: ","))] | SUMMARY injected into first postAnchor user | postAnchorAbsIdx=[\(postAnchorTags.joined(separator: ","))]")
 
-            if let firstUserOffset = postAnchor.firstIndex(where: { $0.role == .user }) {
+            // Tool results use the user role too. Keep the entire answer group
+            // adjacent to its calls; insert at the next user message without results.
+            if let firstUserOffset = postAnchor.firstIndex(where: { message in
+                message.role == .user && !message.parts.contains { part in
+                    if case .toolResult = part { return true }
+                    return false
+                }
+            }) {
                 // Splice: copy prefix as-is, mutate the first user, copy rest.
                 if firstUserOffset > 0 {
                     result.append(contentsOf: postAnchor[0..<firstUserOffset])

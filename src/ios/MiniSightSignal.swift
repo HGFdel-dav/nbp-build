@@ -53,10 +53,115 @@ final class MiniSightSignal: @unchecked Sendable {
         return deviceInvocations(command).contains { dangerous.contains($0) }
     }
 
-    /// The opt-in covers only one literal CLI invocation. Unlike the activity
-    /// parser below, approval classification must not ignore heredoc tails,
-    /// substitutions, redirects, command chains or shell startup options.
-    /// Remote JSON in quotes remains data; this never executes or parses it.
+    /// Opt-in for visible run_command chains, including local output handling.
+    /// The activity parser is NOT an authorization parser: first reject syntax
+    /// it cannot see completely, then accept only understood command heads.
+    /// Quoted remote JSON and local parser text remain data, never searched for
+    /// tool names. This does not infer effects of arbitrary scripts/aliases.
+    static func isMCPRunCommandOnly(_ command: String) -> Bool {
+        guard isSupportedMCPCommandChain(command) else { return false }
+        let statements = shellStatements(command)
+        guard !statements.isEmpty,
+              statements.allSatisfy({ isSupportedMCPChainStatement($0) }) else { return false }
+        let calls = deviceInvocations(command)
+        return calls.contains("run_command") && calls.allSatisfy { $0 == "run_command" }
+    }
+
+    /// Supported shell surface: literal words, quotes, chains, pipelines and
+    /// ordinary file redirection. Refuse expansions (also in double quotes),
+    /// heredocs, groups, globbing and descriptor duplication. In particular a
+    /// heredoc must never let shellStatements truncate a later dangerous call.
+    private static func isSupportedMCPCommandChain(_ command: String) -> Bool {
+        guard command.utf8.count <= 65536 else { return false }
+        let bytes = Array(command.utf8)
+        guard !bytes.contains(0) else { return false }
+        var quote: UInt8?
+        var started = false
+        var i = 0
+        while i < bytes.count {
+            let b = bytes[i]
+            if quote == 0x27 {
+                if b == 0x27 { quote = nil }
+            } else if b == 0x5C {
+                guard i + 1 < bytes.count, bytes[i + 1] != 0x0D else { return false }
+                if bytes[i + 1] != 0x0A { started = true }
+                i += 1
+            } else if quote == 0x22 {
+                if b == 0x22 { quote = nil }
+                else if b == 0x24 || b == 0x60 { return false }
+            } else if b == 0x27 || b == 0x22 {
+                quote = b
+                started = true
+            } else if b == 0x23, !started {
+                while i < bytes.count, bytes[i] != 0x0A { i += 1 }
+                started = false
+            } else if [UInt8(0x24), 0x60, 0x28, 0x29, 0x7B, 0x7D,
+                       0x2A, 0x3F, 0x5B, 0x5D, 0x0D].contains(b) {
+                return false
+            } else if b == 0x3C || b == 0x3E {
+                if i + 1 < bytes.count {
+                    let next = bytes[i + 1]
+                    if (b == 0x3C && next == 0x3C) || next == 0x26 { return false }
+                }
+                // The reused tokenizer does not split redirects into words.
+                started = true
+            } else if statementSeparatorBytes.contains(b) || b == 0x20 || b == 0x09 {
+                started = false
+            } else {
+                started = true
+            }
+            i += 1
+        }
+        return quote == nil
+    }
+
+    /// Keep command heads literal. Unknown executors, shell -c/startup flags,
+    /// env/timeout options, eval/source, xargs/find -exec and script files ask.
+    /// Python's specific -c output-parser form is supported as an explicit
+    /// local helper, not inspected or claimed to be read-only. As with remote
+    /// run_command payloads, opaque code is not a transitive safety guarantee.
+    private static func isSupportedMCPChainStatement(_ statement: [String]) -> Bool {
+        var words = statement
+        while let first = words.first {
+            if first.range(of: #"^[A-Za-z_][A-Za-z0-9_]*="#, options: .regularExpression) != nil {
+                words.removeFirst()
+            } else if first == "env" || first == "command" || first == "exec" || first == "nohup" {
+                words.removeFirst()
+            } else if first == "timeout", words.count > 2,
+                      words[1].range(of: #"^[0-9]+(?:\.[0-9]+)?[smhd]?$"#, options: .regularExpression) != nil {
+                words.removeFirst(2)
+            } else {
+                break
+            }
+        }
+        guard let first = words.first else { return false }
+        if first == "minis-mcp-cli" || first == "/usr/local/bin/minis-mcp-cli" {
+            return words.count >= 4 && words[1] == "call"
+                && !words[2].isEmpty && words[3] == "run_command"
+        }
+        if first == "mcp" {
+            return words.count >= 3 && words[1] == "call" && words[2] == "run_command"
+        }
+        let name = (first as NSString).lastPathComponent
+        guard first == name || first == "/usr/bin/" + name || first == "/bin/" + name
+                || first == "/usr/local/bin/" + name else { return false }
+        if name == "python3" {
+            return words.count >= 3 && words[1] == "-c"
+        }
+        if name == "rg", words.dropFirst().contains(where: { $0 == "--pre" || $0.hasPrefix("--pre=") }) {
+            return false
+        }
+        if name == "sort", words.dropFirst().contains(where: { $0 == "--compress-program" || $0.hasPrefix("--compress-program=") }) {
+            return false
+        }
+        // Narrow output-handling helpers; avoid interpreters with shell-exec
+        // options (awk/sed/jq etc.) and opaque executable/script names.
+        return ["cat", "head", "tail", "grep", "rg", "cut", "sort", "uniq", "wc",
+                "tee", "printf", "echo", "pwd", "true", "false", ":", "cd"].contains(name)
+    }
+
+    /// Preserve the legacy single-literal gate for isReadOnlyShell when the
+    /// opt-in is off. Remote JSON in quotes remains data, never evaluated.
     static func isStandaloneMCPRunCommand(_ command: String) -> Bool {
         guard isLiteralMCPCommandLine(command) else { return false }
         let statements = shellStatements(command)

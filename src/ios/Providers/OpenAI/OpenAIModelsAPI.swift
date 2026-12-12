@@ -305,10 +305,9 @@ enum OpenAIModelsAPI {
         guard let start = request.url else {
             throw LLMError.providerError(message: "Missing models URL")
         }
-        // Page only when the caller asked for a page size — that also confirms
-        // the endpoint understands paging. A page count on its own means nothing:
-        // the last page legitimately has fewer rows, and the whole list may be
-        // two entries.
+        // Keep the existing caller opt-in, but a requested page size does not
+        // prove paging exists: the response must explicitly advertise it.
+        // Neither a row count nor last_id alone is a completeness signal.
         let askedForPaging = URLComponents(url: start, resolvingAgainstBaseURL: false)?
             .queryItems?.contains { $0.name == "limit" || $0.name == "page_size" } ?? false
 
@@ -331,13 +330,8 @@ enum OpenAIModelsAPI {
                 throw LLMError.decodingError(underlying: NSError(domain: "OpenAIModelsAPI", code: -1,
                     userInfo: [NSLocalizedDescriptionKey: "Missing data array in response"]))
             }
-            guard askedForPaging else {
-                return ModelPage(items: rows, next: nil, advertisedNext: false)
-            }
-            let hasMore = (json["has_more"] as? Bool) ?? (json["hasMore"] as? Bool) ?? false
-            let cursorRaw = json["last_id"] ?? json["next_cursor"] ?? json["next_page_token"] ?? json["next"]
-            let next = nextPageURL(base: url, cursor: cursorRaw)
-            return ModelPage(items: rows, next: next, advertisedNext: hasMore || next != nil)
+            return OpenAIModelPagination.page(items: rows, json: json, base: url,
+                                              pagingEnabled: askedForPaging)
         }
 
         // For official OpenAI endpoints, filter to chat-capable models only.
@@ -422,28 +416,6 @@ enum OpenAIModelsAPI {
             logger.info("First model raw JSON:\n\(debugStr)")
         }
         return enriched
-    }
-
-    /// Build the next page URL from whatever cursor shape a compatible relay
-    /// used. Only cursor-carrying parameters are rewritten; page size and auth
-    /// stay as they were.
-    private static func nextPageURL(base: URL, cursor raw: Any?) -> URL? {
-        if let absolute = ModelPagination.absolute(raw, relativeTo: base),
-           absolute.absoluteString != base.absoluteString,
-           URLComponents(url: absolute, resolvingAgainstBaseURL: false)?.query != nil {
-            return absolute
-        }
-        guard let token = raw as? String, !token.isEmpty,
-              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
-        let cursorNames = ["after", "before", "page", "offset", "page_token", "cursor"]
-        var items = components.queryItems ?? []
-        if let index = items.firstIndex(where: { cursorNames.contains($0.name) }) {
-            items[index].value = token
-        } else {
-            items.append(URLQueryItem(name: "after", value: token))
-        }
-        components.queryItems = items
-        return components.url
     }
 
     /// Strip `_input` / `_output` suffix and lowercase. Provider APIs are inconsistent —

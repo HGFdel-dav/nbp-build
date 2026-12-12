@@ -573,6 +573,19 @@ extension AIChatViewModel {
             appendSystemInfo("Cannot compact while processing.", icon: "arrow.down.right.and.arrow.up.left")
             return
         }
+        // A repair compact leaves the paused task and all its tool results
+        // native; only older, tool-paired history may be summarized.
+        if currentCompactionResumeTicket() != nil {
+            guard let target = compactionResumeTarget() else {
+                appendSystemInfo("没有可安全整理的更早历史，原任务和工具结果已保留。", icon: "arrow.down.right.and.arrow.up.left")
+                return
+            }
+            startCompactTask(origin: .slashCommand) { [self] in
+                await compactBefore(target.uiId, explicitRawAnchor: target.rawId)
+            }
+            return
+        }
+        invalidateCompactionResume()
         let activeMessages = messages.filter {
             $0.role != .compactDivider && $0.role != .systemInfo && !$0.isCompactedHistory && !$0.isQueued
         }
@@ -956,11 +969,9 @@ extension AIChatViewModel {
             return recordOutcome(.skipped)
         }
         guard let sessionId else { return recordOutcome(.skipped) }
-        // [T-ios-compact-model-fallback] Per-RUN state: a model that was out of
-        // quota an hour ago may be fine now, so the burn list must not persist
-        // across compactions. `isCompacting` above makes runs non-overlapping,
-        // so a plain reset here is safe.
-        Self.compactFailedEntryIds.removeAll()
+        // Own the failure list in this invocation. Different view models may
+        // compact across the same await; starting one must not reset another.
+        let summaryRun = CompactSummaryRunState()
 
         // Find the boundary UI message.
         guard let boundaryIndex = messages.firstIndex(where: { $0.id == chatMessageId }) else { return recordOutcome(.skipped) }
@@ -1187,7 +1198,7 @@ extension AIChatViewModel {
             try Task.checkCancellation()
             summary = try await CompactLifecycle.$current.withValue(trace) {
                 try await generateCompactSummaryWithSplitting(
-                    messages: toCompact, statusMsg: statusMsg, previousSummary: previousSummaryText)
+                    messages: toCompact, statusMsg: statusMsg, run: summaryRun, previousSummary: previousSummaryText)
             }
             try Task.checkCancellation()
         } catch is CancellationError {
@@ -1320,7 +1331,8 @@ extension AIChatViewModel {
             return recordOutcome(Task.isCancelled ? .cancelled : .failed)
         }
 
-        trace.event("commit_end", ["persisted":"1", "readback":"1", "marker_hash":CompactLifecycleTrace.fingerprint(marker.id)])
+        let markerHash = CompactLifecycleTrace.fingerprint(marker.id)
+        trace.event("commit_end", ["persisted":"1", "readback":"1", "marker_hash":markerHash])
         guard !Task.isCancelled, self.sessionId == sessionId, validity?() != false else {
             trace.cancel("scope_invalidated")
             // Delete only THIS attempt's marker, never an older/manual marker.
@@ -1444,6 +1456,23 @@ extension AIChatViewModel {
         // drain instead of the loop) and run a second loop concurrently.
         compactionQueueBlockedSessionId = nil
         if !wasProcessingOnEntry && !Task.isCancelled {
+            // Scheduling is not proof of a resumed loop. The MainActor task
+            // still has to revalidate the ticket, marker, scope and tools.
+            let handoff: String
+            if promptQueue.isEmpty {
+                if schedulePostCompactResume() {
+                    handoff = "scheduled"
+                } else if postCompactDrainPending {
+                    handoff = "pending"
+                } else {
+                    handoff = compactionResumeTicket == nil ? "no_ticket" : "invalid_ticket"
+                }
+            } else {
+                // New queued instructions take precedence over the paused run.
+                invalidateCompactionResume()
+                handoff = "queue_priority"
+            }
+            logger.info("[CompactResume] marker_hash=\(markerHash) handoff=\(handoff)")
             schedulePostCompactDrain()
         }
         return recordOutcome(.success)
@@ -1492,6 +1521,7 @@ extension AIChatViewModel {
     private func generateCompactSummaryWithSplitting(
         messages: [AgentMessage],
         statusMsg: ChatMessage,
+        run: CompactSummaryRunState,
         previousSummary: String? = nil,
         depth: Int = 0
     ) async throws -> String {
@@ -1512,7 +1542,7 @@ extension AIChatViewModel {
 
         do {
             try Task.checkCancellation()
-            let summary = try await generateCompactSummary(conversationText: conversationText, statusMsg: statusMsg)
+            let summary = try await generateCompactSummary(conversationText: conversationText, statusMsg: statusMsg, run: run)
             segmentOK = true
             return summary
         } catch let error where Self.isSegmentRetryableError(error) && messages.count >= 2 && depth < 3 {
@@ -1551,12 +1581,12 @@ extension AIChatViewModel {
             // first-pass compaction in screenshots and bug reports.
             statusMsg.content = "Retry segments \(firstHalf.count)+\(secondHalf.count)..."
 
-            let summary1 = try await generateCompactSummaryWithSplitting(messages: firstHalf, statusMsg: statusMsg, previousSummary: previousSummary, depth: depth + 1)
+            let summary1 = try await generateCompactSummaryWithSplitting(messages: firstHalf, statusMsg: statusMsg, run: run, previousSummary: previousSummary, depth: depth + 1)
             try Task.checkCancellation()
             // Carry the accumulated context into EVERY recursive continuation.
             // Returning the last rolling summary avoids duplicating previousSummary
             // at every leaf and lets newer decisions supersede older ones.
-            let summary2 = try await generateCompactSummaryWithSplitting(messages: secondHalf, statusMsg: statusMsg, previousSummary: summary1, depth: depth + 1)
+            let summary2 = try await generateCompactSummaryWithSplitting(messages: secondHalf, statusMsg: statusMsg, run: run, previousSummary: summary1, depth: depth + 1)
             try Task.checkCancellation()
             segmentOK = true
             return summary2
@@ -1621,15 +1651,6 @@ extension AIChatViewModel {
 
     // MARK: - [T-ios-compact-model-fallback] Model fallback for compaction
 
-    /// Entries whose compact call has already failed in THIS compaction run.
-    ///
-    /// Two jobs. It stops the fallback loop cycling back onto a model that just
-    /// returned 429/402/5xx, and — because it outlives the loop for the
-    /// duration of the run — it also stops a re-resolve (the user switching
-    /// group mid-compact, or the split path re-entering) from picking the same
-    /// dead entry again. Cleared at the start of every compaction.
-    private static var compactFailedEntryIds: Set<String> = []
-
     /// Candidate entries to try for a compact call, best first.
     ///
     /// Mirrors the chat path's routing rather than inventing a second policy:
@@ -1642,7 +1663,7 @@ extension AIChatViewModel {
     /// Entries that already failed this run are dropped, not merely
     /// deprioritised — retrying a model that just reported an exhausted quota
     /// spends a round-trip to learn what we were told a moment ago.
-    private func compactFallbackCandidates(startingAt first: ModelEntry) -> [ModelEntry] {
+    private func compactFallbackCandidates(startingAt first: ModelEntry, run: CompactSummaryRunState) -> [ModelEntry] {
         let store = ProviderConfigStore.shared
         var ordered: [ModelEntry] = [first]
         var seen: Set<String> = [first.id]
@@ -1680,11 +1701,7 @@ extension AIChatViewModel {
             appendGroupMembers(store.defaultPrimaryGroupId)
         }
 
-        let usable = ordered.filter { !Self.compactFailedEntryIds.contains($0.id) }
-        // Never return empty: if every candidate is burned, let the caller try
-        // the primary once more and surface its real error rather than a
-        // synthetic "no model" that hides what actually happened.
-        return usable.isEmpty ? [first] : usable
+        return run.usableCandidates(ordered, startingAt: first)
     }
 
     /// Generate a compact summary, walking model candidates when one is
@@ -1700,7 +1717,7 @@ extension AIChatViewModel {
     ///
     /// Each candidate gets its own attempt, so a model that dies first cannot
     /// consume the budget of the ones after it.
-    private func generateCompactSummary(conversationText: String, statusMsg: ChatMessage? = nil) async throws -> String {
+    private func generateCompactSummary(conversationText: String, statusMsg: ChatMessage? = nil, run: CompactSummaryRunState) async throws -> String {
         // Resolve the model entry the same way the chat path does — this falls back to the
         // default group when the session has no binding (e.g. sessions synced from iCloud on
         // another device, whose provider binding doesn't travel with the CloudKit record).
@@ -1713,7 +1730,7 @@ extension AIChatViewModel {
             throw NSError(domain: "Compact", code: -1, userInfo: [NSLocalizedDescriptionKey: "No model available for summarization"])
         }
 
-        let candidates = compactFallbackCandidates(startingAt: primary)
+        let candidates = compactFallbackCandidates(startingAt: primary, run: run)
         var lastError: Error?
         for (idx, entry) in candidates.enumerated() {
             CompactLifecycle.current?.event("candidate", ["candidate":String(idx+1), "candidates":String(candidates.count),
@@ -1740,7 +1757,8 @@ extension AIChatViewModel {
             } catch let error as LLMError where error.isFallbackable || error.isServerCapacityTransient {
                 // Quota / auth / capacity: this model cannot serve the request
                 // at all, so move on rather than retrying or splitting.
-                Self.compactFailedEntryIds.insert(entry.id)
+                try Task.checkCancellation()
+                run.recordFailure(entry.id)
                 lastError = error
                 logger.warning("[Compact] candidate \(entry.model.id) failed (fallbackable): \(error.localizedDescription)")
                 continue
@@ -1819,14 +1837,11 @@ extension AIChatViewModel {
         // existing split-in-half path takes over and each half is re-checked
         // here — the pre-flight and the split retry cooperate rather than
         // duplicate each other.
-        let compactOutputReserve = 1024
         let inputEstimate = ContextSizeMeter.estimateTokens(conversationText)
             + ContextSizeMeter.estimateTokens(systemPrompt) + 200
         let outputCeiling = CompactSummaryBudget.ceiling(window: contextWindow, input: inputEstimate,
             declared: entry.overrides.maxOutputTokens ?? entry.model.maxOutputTokens)
-        guard outputCeiling >= compactOutputReserve else {
-            throw LLMError.providerError(message: "compact input too large for model/context output reserve")
-        }
+        try CompactSummaryInputSizeError.validate(outputCeiling: outputCeiling)
         let firstOutputTokens = CompactSummaryBudget.initial(ceiling: outputCeiling)
         let summaryStarted = ProcessInfo.processInfo.systemUptime
         var outputRetryUsed = false
@@ -1896,6 +1911,7 @@ extension AIChatViewModel {
                     systemPrompt: systemPrompt, maxTokens: maxOutputTokens, temperature: nil)
             }
             var text = ""
+            var termination = CompactSummaryTermination()
             var didTag = false
             for try await chunk in stream {
                 try Task.checkCancellation()
@@ -1916,10 +1932,16 @@ extension AIChatViewModel {
                 case .text(let delta):
                     text += delta
                     statusMsg?.content = "Compacting conversation... (\(text.count) chars)"
-                case .finished, .usage, .started:
+                case .finished(let stopReason):
+                    try termination.observe(stopReason)
+                case .usage, .started:
                     break
                 }
             }
+            // Cancellation may end AsyncThrowingStream iteration with nil.
+            // Do not turn a cancelled consumer's partial text into success.
+            try Task.checkCancellation()
+            try termination.finish()
             return text
         }
 
@@ -1930,7 +1952,7 @@ extension AIChatViewModel {
                 if let breach = await progress.breach() {
                     // Publish the deadline reason before cancellation can wake
                     // the waiter; otherwise it may observe no breach reason.
-                    await progress.recordBreach(breach)
+                    guard await progress.recordBreach(breach) else { return }
                     switch breach {
                     case .stalled: lifecycle?.cancel("summary_stall")
                     case .overall: lifecycle?.cancel("summary_overall")
@@ -1941,32 +1963,8 @@ extension AIChatViewModel {
             }
         }
 
-        let responseText: String
-        do {
-            responseText = try await withTaskCancellationHandler(operation: {
-                let text = try await consumeTask.value
-                try Task.checkCancellation()
-                return text
-            }, onCancel: {
-                lifecycle?.cancel("parent_cancel")
-                consumeTask.cancel()
-                watchdog.cancel()
-            })
-            watchdog.cancel()
-        } catch {
-            watchdog.cancel()
-            // An explicit parent cancellation wins even if a deadline fired
-            // concurrently; do not relabel the user's Stop as a timeout.
-            try Task.checkCancellation()
-            // A cancellation raised BY the watchdog is a timeout, not a user
-            // stop — surface it as such so the caller reports something
-            // actionable instead of a silent "cancelled".
-            if let breach = await progress.breachReason() {
-                logger.error("[Compact] summary stream timed out (\(breach.logLabel))")
-                throw LLMError.transientError(message: breach.userMessage)
-            }
-            throw error
-        }
+        let responseText = try await compactSummaryConsumerResult(
+            consumeTask, watchdog: watchdog, progress: progress, lifecycle: lifecycle)
 
         guard !responseText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             CompactLifecycle.current?.event("summary_end", ["outcome":"failed", "reason":"empty_summary", "chars":"0"])
@@ -2000,6 +1998,90 @@ extension AIChatViewModel {
         AgentMessage(role: .user, parts: [.text(compactSummaryWrappedText(summary))])
     }
 }
+
+// BEGIN COMPACT SUMMARY TASK SAFETY
+
+/// The provider must finish normally, not merely return a nonempty prefix.
+/// OpenAI's assembler validates its own EOF then emits the same stop marker.
+struct CompactSummaryTermination {
+    private var completed = false
+
+    mutating func observe(_ reason: String?) throws {
+        guard let reason else { return }
+        switch reason.lowercased() {
+        case "stop", "end_turn", "completed", "stop_sequence": completed = true
+        case "length", "max_tokens", "max_output_tokens": throw CompactSummaryFailure.outputLimit
+        case "refusal", "content_filter": throw CompactSummaryFailure.refused
+        default: throw CompactSummaryFailure.incomplete
+        }
+    }
+
+    func finish() throws {
+        guard completed else { throw CompactSummaryFailure.incomplete }
+    }
+}
+
+/// Shared by the segments of ONE invocation, never by view model instances.
+@MainActor
+final class CompactSummaryRunState {
+    private var failedEntryIds: Set<String> = []
+
+    func recordFailure(_ id: String) { failedEntryIds.insert(id) }
+
+    func usableCandidates(_ ordered: [ModelEntry], startingAt first: ModelEntry) -> [ModelEntry] {
+        let usable = ordered.filter { !failedEntryIds.contains($0.id) }
+        // Preserve the existing all-failed behavior: surface the primary's
+        // real error instead of inventing a "no model" failure.
+        return usable.isEmpty ? [first] : usable
+    }
+}
+
+/// A local input budget failure says nothing about the entry's availability.
+/// Keep it outside LLMError.providerError so the caller can split, then try
+/// the smaller input against the same ordered candidates.
+struct CompactSummaryInputSizeError: LocalizedError {
+    var errorDescription: String? { "compact input too large for model/context output reserve" }
+
+    static func validate(outputCeiling: Int) throws {
+        guard outputCeiling >= 1024 else { throw CompactSummaryInputSizeError() }
+    }
+}
+
+/// AsyncThrowingStream cancellation may return normally. Seal both exits
+/// against the deadline, then re-check parent cancellation AFTER the actor hop.
+/// The provider's own assembler remains responsible for protocol completeness.
+@MainActor
+private func compactSummaryConsumerResult(
+    _ consumeTask: Task<String, Error>,
+    watchdog: Task<Void, Never>,
+    progress: CompactStreamProgress,
+    lifecycle: CompactLifecycleTrace?
+) async throws -> String {
+    let result: Result<String, Error>
+    do {
+        result = .success(try await withTaskCancellationHandler(operation: {
+            try await consumeTask.value
+        }, onCancel: {
+            lifecycle?.cancel("parent_cancel")
+            consumeTask.cancel()
+            watchdog.cancel()
+        }))
+    } catch {
+        result = .failure(error)
+    }
+    watchdog.cancel()
+    // An explicit parent cancellation wins even if a deadline fired.
+    try Task.checkCancellation()
+    let breach = await progress.finish()
+    try Task.checkCancellation()
+    if let breach {
+        lifecycle?.event("summary_end", ["outcome":"failed", "reason":"timeout"])
+        throw LLMError.transientError(message: breach.userMessage)
+    }
+    return try result.get()
+}
+
+// END COMPACT SUMMARY TASK SAFETY
 
 // MARK: - Compact stream deadlines
 
@@ -2043,6 +2125,7 @@ actor CompactStreamProgress {
     private let startedAt = Date()
     private var lastChunkAt = Date()
     private var recorded: Breach?
+    private var finished = false
 
     init(overallLimit: TimeInterval, stallLimit: TimeInterval) {
         self.overallLimit = overallLimit
@@ -2056,6 +2139,8 @@ actor CompactStreamProgress {
     /// sleep was stretched by background throttling still decides correctly;
     /// it only detects later, never wrongly.
     func breach() -> Breach? {
+        guard !finished else { return nil }
+        if let recorded { return recorded }
         let now = Date()
         let sinceChunk = now.timeIntervalSince(lastChunkAt)
         if sinceChunk >= stallLimit { return .stalled(sinceChunk) }
@@ -2064,8 +2149,22 @@ actor CompactStreamProgress {
         return nil
     }
 
-    /// Remember why the consumer was cancelled, so the catch can tell a timeout
-    /// apart from a user-initiated Stop (both arrive as CancellationError).
-    func recordBreach(_ b: Breach) { recorded = b }
-    func breachReason() -> Breach? { recorded }
+    /// Only a live attempt can be timed out. Recording and sealing happen on
+    /// this actor, so a late watchdog cannot revoke a completed attempt.
+    @discardableResult
+    func recordBreach(_ b: Breach) -> Bool {
+        guard !finished else { return false }
+        if recorded == nil { recorded = b }
+        return true
+    }
+
+    /// Re-check the actual deadline even when the consumer returned normally
+    /// before the watchdog's next poll, and seal success/error exactly once.
+    func finish() -> Breach? {
+        if !finished {
+            if recorded == nil { recorded = breach() }
+            finished = true
+        }
+        return recorded
+    }
 }

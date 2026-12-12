@@ -53,7 +53,8 @@ class PublicGeckoPipeline(unittest.TestCase):
   self.assertLess(names.index('Build native libraries'),names.index(NAME))
   self.assertLess(names.index(NAME),names.index('Build fixed v64 repair source'))
   self.assertLess(names.index('Build fixed v64 repair source'),names.index('Package without adding elevated entitlements'))
-  self.assertEqual(self.step['if'],"env.APP_MODE == 'build'")
+  self.assertEqual(self.step['if'],"env.APP_MODE == 'build' && env.MINIS_GECKO_COMPAT_BUILD == '1'")
+  self.assertEqual(self.wf['env']['MINIS_GECKO_COMPAT_BUILD'], '0')
   self.assertEqual(self.step['env'],{'MINIS_GECKO_CI_BUILD_APPROVED':'1','MINIS_GECKO_COMPAT_APPROVAL':'build:${{ github.sha }}'})
   self.assertNotIn('continue-on-error',self.step);self.assertNotIn('cache-hit',self.step['run'])
  def test_exact_existing_preparation_chain_runs_once(self):
@@ -83,11 +84,12 @@ class PublicGeckoPipeline(unittest.TestCase):
   self.assertEqual(set(self.wf['on']),{'workflow_dispatch'})
   self.assertEqual(self.wf['jobs']['build']['environment'],'private-build')
   gate=next(s for s in self.steps if s.get('id')=='source_gate');self.assertEqual(gate['continue-on-error'],'false')
-  upload=next(s for s in self.steps if s.get('name')=='Upload IPA through private authorized delivery')
-  self.assertEqual(upload['env']['OPENMINIS_PRIVATE_ARTIFACT_TOKEN'],'${{ secrets.OPENMINIS_PRIVATE_ARTIFACT_TOKEN }}')
-  self.assertEqual(upload['run'].strip().splitlines()[-1],'python3 scripts/cm406_private_delivery.py upload')
+  seal=next(s for s in self.steps if s.get('name')=='Seal verified IPA for private delivery')
+  upload=next(s for s in self.steps if s.get('name')=='Upload IPA delivery envelope')
+  self.assertEqual(seal['run'],'bash scripts/seal_origin_ipa.sh "$APP_IPA" "$RUNNER_TEMP/openminis-private.cms"')
+  self.assertLess(self.steps.index(seal),self.steps.index(upload))
+  self.assertEqual(upload['with']['path'],'${{ runner.temp }}/openminis-private.cms')
   for s in self.steps:
-   if s is not upload:self.assertNotIn('OPENMINIS_PRIVATE_ARTIFACT_TOKEN',str(s.get('env',{})))
    if s.get('uses','').startswith('actions/upload-artifact@'):
     for line in s['with']['path'].splitlines():
      self.assertNotIn('.ipa',line.lower());self.assertNotIn('Payload',line);self.assertNotIn('DerivedData',line)

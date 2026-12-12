@@ -47,8 +47,22 @@ ok('static func isStandaloneMCPRunCommand' in SIGNAL
    and 'literalBannedBytes.contains(b)' in SIGNAL
    and 'statementSeparatorBytes.contains(b)' in SIGNAL
    and 'guard quote == nil else { return [] }' in SIGNAL
-   and 'return quote == nil' in SIGNAL,
-   "只对无Shell复合语法的单一run_command免确认，且按UTF-8字节而非字素簇识别")
+   and 'return quote == nil' in SIGNAL
+   and 'guard MiniSightSignal.isStandaloneMCPRunCommand(raw)' in DEV,
+   "旧只读入口保留单条literal约束与UTF-8字节识别")
+ok('static func isMCPRunCommandOnly' in SIGNAL
+   and 'guard isSupportedMCPCommandChain(command)' in SIGNAL
+   and 'statements.allSatisfy({ isSupportedMCPChainStatement($0) })' in SIGNAL
+   and 'calls.contains("run_command") && calls.allSatisfy { $0 == "run_command" }' in SIGNAL
+   and 'MiniSightSignal.isMCPRunCommandOnly(command)' in DEV,
+   "新免确认入口先约束可见语法再复用实际调用分类")
+ok('if b == 0x24 || b == 0x60 { return false }' in SIGNAL
+   and '(b == 0x3C && next == 0x3C) || next == 0x26' in SIGNAL,
+   "复杂替换与heredoc不会落入活动解析器的漏扫路径")
+ok('if Task.isCancelled || self.userDidCancel' in TOOLS
+   and 'try Task.checkCancellation()' in TOOLS
+   and 'if commandCancelledByUser || Task.isCancelled' in TOOLS,
+   "共同执行入口仍有Stop与任务取消保护（静态检查）")
 ok('result.append(words[2])' in SIGNAL,
    "mcp call <tool> 以真实工具名进入同一危险分类")
 ok('let bytes = Array(inner.utf8)' in DEV
@@ -72,8 +86,10 @@ ok('static func confirm(_ command: String) async -> Bool' in APPROVAL
 ok('"write_file", "uninstall_app"' in DEV
    and '"mcp-root", "mcp-appinst", "mcp-ldid"' in SIGNAL,
    "写文件卸载和原生越狱操作仍在独立危险分类")
-ok('Text("MCP run_command' in MCP or '仅明确识别的 MCP run_command' in MCP,
-   "页面说明命令范围和行为风险")
+ok('明确识别的 MCP run_command' in MCP
+   and '多行、管道、文件重定向和本地结果处理组合' in MCP
+   and '仅识别外层调用；命令替换、脚本文件等未支持写法仍会询问' in MCP,
+   "页面说明组合命令范围、保留询问边界和行为风险")
 ok("MiniSightSettingsView()" in MCP and "操作指示器" in MCP,
    "操作指示器已移到 MCP")
 ok("允许 AI 操作手机" not in DEV and "MiniSightSettingsView()" not in DEV,
@@ -89,7 +105,8 @@ ok("allowsFullSwipe" in MCP or "ForEach(store.servers)" in MCP,
    "外部 MCP 列表仍在")
 
 FLOW = (ROOT / ".github/workflows/openminis-app.yml").read_text()
-ok("CURRENT_PROJECT_VERSION=160652" in FLOW and "refs/heads/main" in FLOW,
+ok("CURRENT_PROJECT_VERSION=160652" in FLOW and "github.ref == 'refs/heads/main'" in FLOW
+   and "github.repository == 'HGFdel-dav/nbp-build'" in FLOW,
    "dedicated build uses 160652 on the public build repository main branch")
 
 def native_source():
@@ -132,6 +149,68 @@ def native_source():
         test('MiniSightSignal.isStandaloneMCPRunCommand', text, True, 'literal-good-' + str(i))
     for i, text in enumerate(rejected):
         test('MiniSightSignal.isStandaloneMCPRunCommand', text, False, 'literal-bad-' + str(i))
+    # These expectations run ONLY in the extracted production Swift fixture.
+    # Python emits them; it does not emulate the policy or prove their results.
+    screenshot = ("minis-mcp-cli call 越狱mcp run_command --input "
+                  "'{\"command\":\"uname -a\"}' > /tmp/mcp-result.json ; "
+                  "python3 -c 'import json; print(json.load(open(\"/tmp/mcp-result.json\")))'")
+    chain_allowed = allowed + [
+        screenshot, direct + '\ncat /tmp/result', direct + ' | cat',
+        direct + ' > /tmp/result', direct + ' >> /tmp/result',
+        direct + '>/tmp/result', direct + ' < /tmp/input',
+        direct + ' && mcp call run_command \'{}\' || echo failed',
+        direct + '\n' + direct, direct + ' & cat /tmp/result',
+        direct + ' | tee /tmp/result | wc -c',
+        direct + ' "\\$(write_file)"', direct + ' "\\`mcp-root\\`"',
+        'env LANG=C timeout 10 ' + direct,
+        'command ' + direct, 'exec ' + direct, 'nohup ' + direct,
+        direct + ' \\\n > /tmp/result', direct + ' >\u0301probe',
+        direct + ' # mcp call write_file x\ncat /tmp/result',
+        direct + '; echo \"write_file uninstall_app mcp-root\"',
+        direct + "; printf '%s' 'minis-mcp-cli call S write_file x'",
+        direct + "; python3 -c 'print(\"mcp-root write_file uninstall_app\")'",
+        "minis-mcp-cli call S run_command --input '{\"command\":\"echo $(mcp-root) ; write_file\"}'",
+        'mcp call run_command \'{"command":"echo <<EOF"}\'',
+        direct + '; echo \'$(mcp-root true)\'',
+    ]
+    chain_rejected = [
+        '', 'echo run_command', "echo 'minis-mcp-cli call S run_command x'",
+        "python3 -c 'print(\"minis-mcp-cli call S run_command x\")'",
+        direct + '; mcp call write_file x', direct + '\nmcp call uninstall_app x',
+        direct + ' | minis-mcp-cli call S write_file x',
+        direct + ' && minis-mcp-cli call S uninstall_app x',
+        direct + '; mcp call write_\'file\' x',
+        direct + '; env mcp-root true', direct + '; /usr/local/bin/mcp-appinst x',
+        direct + '; mcp-ldid x', direct + '; mcp-root --help',
+        direct + '; mcp call get_app_info x',
+        direct + '; cat <<EOF\ndata\nEOF\nmcp call write_file x',
+        direct + '; python3 <<\'PY\'\nprint(1)\nPY\nmcp-root true',
+        direct + ' "$(mcp call write_file x)"',
+        direct + '; echo "`mcp-root true`"',
+        direct + '; echo `\u0301; mcp-root true; :`',
+        direct + '; cat <(mcp-root true)', direct + '; echo $TOOL',
+        direct + '; sh -c \'mcp call write_file x\'',
+        direct + '; sh -lc \'mcp-root true\'',
+        direct + '; env -i mcp-root true', direct + '; timeout --signal=KILL 2 mcp-root true',
+        direct + '; command -- mcp-root true',
+        direct + '; eval \'mcp-root true\'', direct + '; . /tmp/opaque.sh',
+        direct + '; /tmp/opaque.sh', direct + '; python3 /tmp/opaque.py',
+        direct + '; python3 -m opaque', direct + '; xargs mcp-root',
+        direct + '; rg --pre mcp-root needle /tmp/result',
+        direct + '; rg --pre=mcp-root needle /tmp/result',
+        direct + '; sort --compress-program mcp-root /tmp/result',
+        direct + '; sort --compress-program=mcp-root /tmp/result',
+        direct + '; find /tmp -exec mcp-root {} \\;',
+        direct + '; { mcp-root true; }', direct + '; (mcp-root true)',
+        direct + ' 2>&1', direct + '; echo *', direct + '; echo \'unterminated',
+        direct + '\r\nmcp call write_file x', direct + '\x00', direct + ' \\',
+        direct + ';\u0301; mcp-root true',
+        '/tmp/' + direct, '*/' + direct, 'x' * 65537,
+    ]
+    for i, text in enumerate(chain_allowed):
+        test('MiniSightSignal.isMCPRunCommandOnly', text, True, 'chain-good-' + str(i))
+    for i, text in enumerate(chain_rejected):
+        test('MiniSightSignal.isMCPRunCommandOnly', text, False, 'chain-bad-' + str(i))
     for i, text in enumerate([direct, "mcp call run_command '{}'", "mcp call write_'file' '{}'",
                              "minis-mcp-cli call S write_'file' '{}'", "mcp call uninstall_app '{}'",
                              "minis-mcp-cli call S run_'command' '{}'", 'mcp-root true',
@@ -145,8 +224,13 @@ def native_source():
              'check(HostAccessPermission.hasAcknowledgedCommandExecutionWarning, false, "default-warning-unacknowledged")',
              'HostAccessPermission.setCommandExecutionAlwaysAllowed(true)']
     test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', direct, False, 'master-off-even-with-stale-opt-in')
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', screenshot, False, 'master-off-chain')
     code += ['HostAccessPermission.setEnabled(true)']
     test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', direct, True, 'opt-in-matches')
+    for i, text in enumerate(chain_allowed):
+        test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', text, True, 'opt-in-chain-good-' + str(i))
+    for i, text in enumerate(chain_rejected):
+        test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', text, False, 'opt-in-chain-bad-' + str(i))
     test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', rejected[0], False, 'opt-in-refuses-mixed')
     test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', "mcp call write_file '{}'", False, 'opt-in-refuses-write-file')
     code += ['HostAccessPermission.setEnabled(false)',
@@ -158,6 +242,13 @@ def native_source():
              'check(HostAccessPermission.isCommandExecutionAlwaysAllowed, true, "confirmed-opt-in-persisted")',
              'HostAccessPermission.setCommandExecutionAlwaysAllowed(false)']
     test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', direct, False, 'explicit-disable')
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', screenshot, False, 'explicit-disable-chain')
+    reader = 'mcp call run_command \'{"command":"uname -a"}\''
+    test('MiniSightSignal.isStandaloneMCPRunCommand', reader, True, 'legacy-reader-outer-gate')
+    test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', reader, False, 'legacy-reader-no-new-shortcut-opt-in-off')
+    test('HostAccessPermission.isReadOnlyShell', reader + ' > /tmp/result', False, 'legacy-chain-opt-in-off')
+    test('HostAccessPermission.isReadOnlyShell', screenshot, False, 'legacy-parser-combination-opt-in-off')
+    test('HostAccessPermission.isReadOnlyShell', 'mcp call run_command \'{"command":"rm /tmp/result"}\'', False, 'legacy-writer-opt-in-off')
     code += ['print("MCP_APPROVAL_NATIVE_PASS assertions=\\(assertions)")', '}', 'runFixture()']
     return '\n'.join(code) + '\n'
 

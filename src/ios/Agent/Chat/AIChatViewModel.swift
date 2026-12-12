@@ -2727,6 +2727,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Session ID for persistence integration. Set by the view on appear.
     var sessionId: String? {
         didSet {
+            if oldValue != sessionId { invalidateCompactionResume() }
             // A helper shares its parent's pool; never restamp it with the
             // child's id (that would move tab persistence to the child).
             if helperConfig == nil { browserTabPool.sessionId = sessionId }
@@ -2865,6 +2866,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     var compactTask: Task<Void, Never>?
     var activeCompactionTrace: CompactLifecycleTrace?
     var activeTurnRecoveryRun: ProviderTurnRun?
+    var turnExpectedBinding: SessionModelBinding?
 
     /// [T-ios-compact-task-binding] Which entry point started the compaction
     /// `compactTask` is currently holding.
@@ -2986,6 +2988,128 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         guard let sessionId else { return false }
         return compactionQueueBlockedSessionId == sessionId
     }
+    // BEGIN COMPACTION RESUME
+    /// Ephemeral permission to continue ONLY the run paused by compaction.
+    /// Not persisted: loading an old conversation never restarts old work.
+    struct CompactionResumeTicket {
+        let session: String
+        let run: UUID
+        let userRawId: String
+        let tailRawId: String?
+        let historyCount: Int
+        let markerIdBefore: String?
+        let binding: SessionModelBinding?
+        let configRevision: UInt
+        let authRevision: UInt
+    }
+    var compactionResumeTicket: CompactionResumeTicket?
+    var compactionContinuationEpoch = UUID()
+
+    func invalidateCompactionResume() {
+        compactionResumeTicket = nil
+        compactionContinuationEpoch = UUID()
+    }
+
+    private func armCompactionResume() {
+        guard !Task.isCancelled, !userDidCancel, !pendingModelSwitch,
+              helperConfig == nil, remoteDeviceId == nil, let sessionId,
+              let user = agentHistory.last(where: { Self.isUserBubbleEntry($0) }),
+              let userRawId = user.dbMessageId else { return }
+        compactionResumeTicket = CompactionResumeTicket(
+            session: sessionId, run: learnedTurnRunToken, userRawId: userRawId,
+            tailRawId: agentHistory.last?.dbMessageId, historyCount: agentHistory.count,
+            markerIdBefore: cachedLatestMarker?.id,
+            binding: ProviderConfigStore.shared.binding(for: sessionId),
+            configRevision: ProviderConfigStore.shared.configRevision,
+            authRevision: ProviderConfigStore.shared.authRevision)
+        canResume = true
+    }
+
+    /// Checked again AFTER summarization: Stop/new input/model changes may
+    /// invalidate this while the summary request is suspended.
+    func currentCompactionResumeTicket() -> CompactionResumeTicket? {
+        guard let ticket = compactionResumeTicket, !userDidCancel, !pendingModelSwitch,
+              sessionId == ticket.session, learnedTurnRunToken == ticket.run,
+              ProviderConfigStore.shared.binding(for: ticket.session) == ticket.binding,
+              ProviderConfigStore.shared.configRevision == ticket.configRevision,
+              ProviderConfigStore.shared.authRevision == ticket.authRevision,
+              agentHistory.count >= ticket.historyCount, ticket.historyCount > 0,
+              agentHistory[ticket.historyCount - 1].dbMessageId == ticket.tailRawId,
+              agentHistory.last(where: { Self.isUserBubbleEntry($0) })?.dbMessageId == ticket.userRawId else { return nil }
+        // persistErrorInfo may append an empty assistant carrier AFTER the
+        // loop's catch armed this ticket. It carries no new model/tool work.
+        guard agentHistory.dropFirst(ticket.historyCount).allSatisfy({
+            $0.role == .assistant && $0.parts.isEmpty &&
+                ($0.reasoningContent ?? "").isEmpty && $0.reasoningEcho == nil
+        }) else { return nil }
+        return ticket
+    }
+
+    /// Keep the unfinished task and its already-completed tool results native.
+    func compactionResumeTarget() -> (uiId: UUID, rawId: String)? {
+        guard let ticket = currentCompactionResumeTicket(), compactionResumeToolsArePaired() else { return nil }
+        return budgetCompactionTarget(before: ticket.userRawId)
+    }
+
+    private func compactionResumeToolsArePaired() -> Bool {
+        var pending = Set<String>()
+        var seenCalls = Set<String>()
+        for message in agentHistory {
+            for part in message.parts {
+                switch part {
+                case .toolUse(let id, _, _, _):
+                    let key = Self.pairingKey(id)
+                    guard !key.isEmpty, seenCalls.insert(key).inserted else { return false }
+                    pending.insert(key)
+                case .toolResult(let id, _, _, _, _, _, _, _, _):
+                    guard pending.remove(Self.pairingKey(id)) != nil else { return false }
+                default: break
+                }
+            }
+        }
+        return pending.isEmpty
+    }
+
+    @discardableResult
+    func resumeAfterSuccessfulCompaction() -> Bool {
+        guard !Task.isCancelled, !isProcessing, !isCompacting, !isQueueBlockedByCompaction,
+              promptQueue.isEmpty, !postCompactDrainPending,
+              let ticket = currentCompactionResumeTicket(),
+              AIChatViewModel.activeSessionId == ticket.session,
+              let taskIndex = agentHistory.firstIndex(where: { $0.dbMessageId == ticket.userRawId }),
+              let marker = cachedLatestMarker, marker.version >= 2,
+              marker.id != ticket.markerIdBefore,
+              let anchor = marker.lastCompactedMessageId,
+              let anchorIndex = agentHistory.firstIndex(where: { $0.dbMessageId == anchor }),
+              anchorIndex < taskIndex, compactionResumeToolsArePaired() else { return false }
+        // Consume synchronously: a second completion cannot launch another run.
+        invalidateCompactionResume()
+        canResume = true
+        resume(afterCompaction: true)
+        return true
+    }
+    /// Hand off only after compactBefore's defers restored idle state. Keep the
+    /// handoff on currentTask so Stop can cancel even before it starts running.
+    @discardableResult
+    func schedulePostCompactResume() -> Bool {
+        guard promptQueue.isEmpty, !postCompactDrainPending,
+              currentCompactionResumeTicket() != nil else { return false }
+        postCompactDrainPending = true
+        currentTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.postCompactDrainPending = false
+            guard !Task.isCancelled else { return }
+            if !self.promptQueue.isEmpty {
+                self.invalidateCompactionResume()
+                self.schedulePostCompactDrain()
+                return
+            }
+            _ = self.resumeAfterSuccessfulCompaction()
+        }
+        return true
+    }
+    // END COMPACTION RESUME
+
     /// When non-nil, the next send() acts as an edit: truncates conversation from this
     /// message index and re-sends. Cleared after the edit is applied.
     @Published var editingMessageIndex: Int?
@@ -3137,6 +3261,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             return
         }
 
+        // Accepted new input supersedes any paused compaction task.
+        invalidateCompactionResume()
         // New work is a good point to retry a queue paused by a failed import.
         queuePreparationBlocked = false
 
@@ -3827,6 +3953,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Resume an interrupted agent loop. Injects a "Continue" user message
     /// into agentHistory so the model knows to pick up where it left off.
     func resume() {
+        // [T-auto-compact-entry] User-initiated recovery re-arms entry checking.
+        didCheckAutoCompactOnEntry = false
+        resume(afterCompaction: false)
+    }
+
+    private func resume(afterCompaction: Bool) {
         guard !isProcessing, canResume else { return }
         // [T-auto-compact-entry] User-initiated recovery is a new turn: re-arm
         // the entry auto-compact check for the next session visit.
@@ -3843,11 +3975,32 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // the user bubble. Take a separate path that asks for the reply from
         // scratch instead of bailing here, which is what left the session with
         // no recovery affordance whatsoever.
-        guard let lastMsg = messages.last else { return }
+        let lastContent = afterCompaction ? messages.last(where: {
+            $0.role != .compactDivider && $0.role != .systemInfo && !$0.isQueued
+        }) : messages.last
+        guard let lastMsg = lastContent else { return }
         if lastMsg.role != .assistant {
             guard lastMsg.role == .user else { return }
-            resumeUnansweredUserTurn()
+            invalidateCompactionResume()
+            resumeUnansweredUserTurn(afterCompaction: afterCompaction)
             return
+        }
+        invalidateCompactionResume()
+        let automaticSession = sessionId
+        let automaticRun = learnedTurnRunToken
+        let automaticEpoch = compactionContinuationEpoch
+        let automaticConfig = ProviderConfigStore.shared.configRevision
+        let automaticAuth = ProviderConfigStore.shared.authRevision
+        let automaticBinding = ProviderConfigStore.shared.binding(for: automaticSession ?? "")
+        let automaticScopeValid: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && !self.userDidCancel && !self.pendingModelSwitch &&
+                self.sessionId == automaticSession && AIChatViewModel.activeSessionId == automaticSession &&
+                self.learnedTurnRunToken == automaticRun &&
+                self.compactionContinuationEpoch == automaticEpoch &&
+                ProviderConfigStore.shared.configRevision == automaticConfig &&
+                ProviderConfigStore.shared.authRevision == automaticAuth &&
+                ProviderConfigStore.shared.binding(for: automaticSession ?? "") == automaticBinding
         }
 
         // [T-ios-retry-keyboard] Same origin as retry(): continuing an
@@ -3883,13 +4036,17 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // ends with tool_result (user role) and is valid for the next API call.
         if agentHistory.last?.role == .assistant {
             let continueMsg = AgentMessage(role: .user, parts: [
-                .text("<system-reminder>The user stopped the previous response but now wants to continue. Pick up exactly where you left off.</system-reminder>")
+                .text(afterCompaction
+                    ? "<system-reminder>Context compaction completed. Continue the same unfinished user task using the recorded tool results; completed tool actions have already run and must not be repeated.</system-reminder>"
+                    : "<system-reminder>The user stopped the previous response but now wants to continue. Pick up exactly where you left off.</system-reminder>")
             ])
             let continueIdx = agentHistory.count
             agentHistory.append(continueMsg)
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                if afterCompaction && !automaticScopeValid() { return }
                 if let pid = await self.persistAgentMessage(continueMsg), continueIdx < self.agentHistory.count {
+                    if afterCompaction && !automaticScopeValid() { return }
                     self.agentHistory[continueIdx].dbMessageId = pid
                 }
             }
@@ -3901,7 +4058,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // streamed underneath them. Runs BEFORE the index is captured: the sweep
         // can remove empty carrier rows, which would shift `messages.count`.
         clearSupersededErrors(reason: "resume", keeping: lastMsg)
-        let existingMsgIdx = messages.count - 1
+        guard let existingMsgIdx = messages.firstIndex(where: { $0.id == lastMsg.id }) else { return }
         let existingBlockCount = lastMsg.blocks.count
         isProcessing = true
 
@@ -3912,7 +4069,16 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             guard let self else { return }
 
             while self.kernelStatus == .booting {
+                if afterCompaction && !automaticScopeValid() { break }
                 try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            if afterCompaction && !automaticScopeValid() {
+                if !Task.isCancelled, self.sessionId == automaticSession,
+                   self.learnedTurnRunToken == automaticRun {
+                    self.isProcessing = false
+                    self.endBackgroundProcessing()
+                }
+                return
             }
             if case .failed(let msg) = self.kernelStatus {
                 self.errorMessage = "Kernel not available: \(msg)"
@@ -3928,12 +4094,22 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 try await concurrency.acquireSlot(sessionId: resumeSid)
                 self.isSuspended = false
             } catch {
+                if afterCompaction && (Task.isCancelled || self.sessionId != automaticSession ||
+                    self.learnedTurnRunToken != automaticRun || self.compactionContinuationEpoch != automaticEpoch) { return }
                 self.isSuspended = false
                 self.isProcessing = false
                 self.endBackgroundProcessing()
                 return
             }
             defer { concurrency.releaseSlot(sessionId: resumeSid) }
+            if afterCompaction && !automaticScopeValid() {
+                if !Task.isCancelled, self.sessionId == automaticSession,
+                   self.learnedTurnRunToken == automaticRun {
+                    self.isProcessing = false
+                    self.endBackgroundProcessing()
+                }
+                return
+            }
 
             do {
                 try await self.runAgentLoop(resumingAt: existingMsgIdx, committedBlocks: existingBlockCount)
@@ -4006,8 +4182,27 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     ///
     /// The result is that Resume on this session means "answer my last
     /// message", which is what the user is actually asking for.
-    private func resumeUnansweredUserTurn() {
-        guard let lastUser = messages.last, lastUser.role == .user else { return }
+    private func resumeUnansweredUserTurn(afterCompaction: Bool = false) {
+        let lastContent = afterCompaction ? messages.last(where: {
+            $0.role != .compactDivider && $0.role != .systemInfo && !$0.isQueued
+        }) : messages.last
+        guard let lastUser = lastContent, lastUser.role == .user else { return }
+        let automaticSession = sessionId
+        let automaticRun = learnedTurnRunToken
+        let automaticEpoch = compactionContinuationEpoch
+        let automaticConfig = ProviderConfigStore.shared.configRevision
+        let automaticAuth = ProviderConfigStore.shared.authRevision
+        let automaticBinding = ProviderConfigStore.shared.binding(for: automaticSession ?? "")
+        let automaticScopeValid: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && !self.userDidCancel && !self.pendingModelSwitch &&
+                self.sessionId == automaticSession && AIChatViewModel.activeSessionId == automaticSession &&
+                self.learnedTurnRunToken == automaticRun &&
+                self.compactionContinuationEpoch == automaticEpoch &&
+                ProviderConfigStore.shared.configRevision == automaticConfig &&
+                ProviderConfigStore.shared.authRevision == automaticAuth &&
+                ProviderConfigStore.shared.binding(for: automaticSession ?? "") == automaticBinding
+        }
         logger.info("[OrphanTail] resume on unanswered user turn — requesting a fresh reply session=\(self.sessionId ?? "nil") history=\(self.agentHistory.count)")
 
         // Same origin marker as retry()/resume(): this turn was started by the
@@ -4032,7 +4227,16 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             guard let self else { return }
 
             while self.kernelStatus == .booting {
+                if afterCompaction && !automaticScopeValid() { break }
                 try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            if afterCompaction && !automaticScopeValid() {
+                if !Task.isCancelled, self.sessionId == automaticSession,
+                   self.learnedTurnRunToken == automaticRun {
+                    self.isProcessing = false
+                    self.endBackgroundProcessing()
+                }
+                return
             }
             if case .failed(let msg) = self.kernelStatus {
                 self.errorMessage = "Kernel not available: \(msg)"
@@ -4048,12 +4252,22 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 try await concurrency.acquireSlot(sessionId: sid)
                 self.isSuspended = false
             } catch {
+                if afterCompaction && (Task.isCancelled || self.sessionId != automaticSession ||
+                    self.learnedTurnRunToken != automaticRun || self.compactionContinuationEpoch != automaticEpoch) { return }
                 self.isSuspended = false
                 self.isProcessing = false
                 self.endBackgroundProcessing()
                 return
             }
             defer { concurrency.releaseSlot(sessionId: sid) }
+            if afterCompaction && !automaticScopeValid() {
+                if !Task.isCancelled, self.sessionId == automaticSession,
+                   self.learnedTurnRunToken == automaticRun {
+                    self.isProcessing = false
+                    self.endBackgroundProcessing()
+                }
+                return
+            }
 
             do {
                 try await self.runAgentLoop()
@@ -4959,6 +5173,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// the switch to the next request rather than the next turn.
     @MainActor
     func cancelWorkBoundToPreviousModel(reason: String) {
+        invalidateCompactionResume()
         let hasLoop = currentTask != nil
         let retryLadderLive = autoRetryAttempt > 0 || autoRetryCountdown > 0
         let hadLoop = hasLoop && retryLadderLive
@@ -5018,6 +5233,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     }
 
     func cancel() {
+        invalidateCompactionResume()
         activeCompactionTrace?.cancel("user_stop")
         activeTurnRecoveryRun?.lifecycle()?.cancel("user_stop")
         let lastBlocks = (messages.last?.role == .assistant) ? messages.last!.blocks.count : -1
@@ -6138,6 +6354,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     }
 
     private func runAgentLoop(resumingAt existingMsgIdx: Int? = nil, committedBlocks: Int? = nil) async throws {
+        // A new run owns any future compaction pause, never a stale ticket.
+        invalidateCompactionResume()
+        let resumeEpoch = compactionContinuationEpoch
         do {
             try await runAgentLoopCore(resumingAt: existingMsgIdx, committedBlocks: committedBlocks)
         } catch {
@@ -6149,6 +6368,16 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             // exactly as before.
             let text = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
             noteContextOverflow(errorText: text, modelId: nil)
+            if let rejection = error as? ProviderTurnLimitRejection,
+               !rejection.exposedOutput, resumeEpoch == compactionContinuationEpoch {
+                switch rejection.stop {
+                case .summaryFailed, .commitFailed, .skipped, .notReduced, .retryRejected,
+                     .retryFailed, .retryIncomplete, .firstOutputTimeout, .summaryTimeout,
+                     .historyBudget, .requestSize:
+                    armCompactionResume()
+                default: break
+                }
+            }
             throw error
         }
     }
@@ -6470,11 +6699,23 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         learnedTurnRunToken = learnedRunToken
         let learnedSession = sessionId
         let learnedBinding = ProviderConfigStore.shared.binding(for: learnedSession ?? "")
-        let learnedRun = ProviderTurnRun(session: learnedSession, enabled: { [weak self] in
+        turnExpectedBinding = learnedBinding
+        let learnedRun = ProviderTurnRun(session: learnedSession, usesContinuation: true,
+        notice: { [weak self] scope, before, after in
+            guard let self, !Task.isCancelled, !self.userDidCancel, !self.pendingModelSwitch,
+                  self.sessionId == learnedSession, self.learnedTurnRunToken == learnedRunToken,
+                  self.isProcessing, ProviderTurnLimitPreferences().enabled,
+                  ProviderConfigStore.shared.binding(for: learnedSession ?? "") == self.turnExpectedBinding else { return }
+            self.recordTurnContinuation(scope: scope, before: before, after: after)
+        }, enabled: { [weak self] in
             guard let self else { return false }
-            return !Task.isCancelled && self.autoCompactEnabled && self.isProcessing &&
+            return !Task.isCancelled && !self.userDidCancel && ProviderTurnLimitPreferences().enabled && self.isProcessing &&
                 self.sessionId == learnedSession && self.learnedTurnRunToken == learnedRunToken &&
-                !self.pendingModelSwitch && ProviderConfigStore.shared.binding(for: learnedSession ?? "") == learnedBinding
+                !self.pendingModelSwitch && ProviderConfigStore.shared.binding(for: learnedSession ?? "") == self.turnExpectedBinding
+        }, ownsTurn: { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && !self.userDidCancel && self.isProcessing &&
+                self.sessionId == learnedSession && self.learnedTurnRunToken == learnedRunToken
         }, compact: { [weak self] entryId in
             guard let self, !Task.isCancelled, self.autoCompactEnabled, self.isProcessing,
                   self.sessionId == learnedSession, self.learnedTurnRunToken == learnedRunToken,
@@ -6490,7 +6731,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                             guard let self else { return false }
                             return !Task.isCancelled && self.autoCompactEnabled && self.isProcessing &&
                                 self.sessionId == learnedSession && self.learnedTurnRunToken == learnedRunToken &&
-                                !self.pendingModelSwitch && ProviderConfigStore.shared.binding(for: learnedSession ?? "") == learnedBinding
+                                !self.pendingModelSwitch && ProviderConfigStore.shared.binding(for: learnedSession ?? "") == self.turnExpectedBinding
                         }, recoveryRun: recoveryRun)
                 }
             }
@@ -6516,6 +6757,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         activeTurnRecoveryRun = learnedRun
         defer {
             if activeTurnRecoveryRun === learnedRun { activeTurnRecoveryRun = nil }
+            if learnedTurnRunToken == learnedRunToken { turnExpectedBinding = nil }
         }
         // [T-ctx-measure-outbound] Set when an in-loop compaction left the
         // outbound request no smaller; cleared when a response arrives (new
@@ -6542,10 +6784,18 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             // the fallback entry it just moved to).
             if pendingModelSwitch {
                 pendingModelSwitch = false
+                let switchedBinding = ProviderConfigStore.shared.binding(for: learnedSession ?? "")
                 if let newEntry = resolveCurrentEntry(), newEntry.id != activeEntryId {
                     let oldEntryId = activeEntryId
                     let promptModel = ProviderConfigStore.shared.entry(for: activeEntryId ?? "")?.model ?? activeModel
-                    provider = await makeAgentProvider(for: newEntry)
+                    let replacement = await makeAgentProvider(for: newEntry)
+                    try Task.checkCancellation()
+                    guard activeTurnRecoveryRun === learnedRun, !userDidCancel,
+                          sessionId == learnedSession, !pendingModelSwitch,
+                          ProviderConfigStore.shared.binding(for: learnedSession ?? "") == switchedBinding else {
+                        throw CancellationError()
+                    }
+                    provider = replacement
                     activeEntryId = newEntry.id
                     activeGroupId = nil
                     if let sid = sessionId,
@@ -6568,6 +6818,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     noteEffectiveEntry(activeEntryId)
                     logger.info("🔀 model switch applied at next request: \(oldEntryId ?? "nil") → \(newEntry.id) turn=\(turnCount + 1)")
                 }
+                turnExpectedBinding = switchedBinding
             }
             // [T-agent-wrapup-turn] A helper that reaches its last permitted
             // round (or whose budget the parent has called time on) must not
@@ -6788,6 +7039,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         break loopLabel
                     }
                     if compactOutcome == .failed {
+                        armCompactionResume()
                         compactionQueueBlockedSessionId = sessionId
                         appendSystemInfo("Compaction failed. Retry compaction in this conversation when the model or connection is available. Original messages and queued prompts are retained.", icon: "arrow.down.right.and.arrow.up.left")
                         canResume = true
@@ -7028,6 +7280,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             }
             let stream = try await ProviderTurnRun.$current.withValue(learnedRun) {
                 let upstream = try await streamWithGroupFallback(
+                    turnRun: learnedRun,
                     provider: provider,
                     messages: contextHistory,
                     baseSystemPrompt: baseSystemPrompt,
@@ -7039,7 +7292,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     activeGroupId: &activeGroupId,
                     activeEntryId: &activeEntryId
                 )
-                if self.autoCompactEnabled,
+                if self.autoCompactEnabled || learnedRun.enabled(),
                    let selectedEntry = activeEntryId.flatMap({ ProviderConfigStore.shared.entry(for: $0) }),
                    let selectedInstance = ProviderConfigStore.shared.instance(for: selectedEntry.providerInstanceId),
                    selectedInstance.credentialType == .apiKey,
@@ -7197,6 +7450,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             let streamResult: StreamResult
             do {
                 let result = try await processStreamEvents(
+                    turnRun: learnedRun,
                     stream: stream,
                     msgIdx: msgIdx,
                     provider: provider
@@ -7254,6 +7508,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         msgIdx = resynced
                     }
                     let reminderStream = try await streamWithAutoRetry(
+                        turnRun: learnedRun,
                         provider: provider,
                         messages: applyRequestImageBudget(tailIsToolResult ? historyWithEmptyToolResultReminder() : historyWithEmptyCallbackReminder()),
                         systemPrompt: userSystemPrompt,
@@ -7262,6 +7517,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         chatMessage: messages[msgIdx]
                     )
                     let reminderResult = try await processStreamEvents(
+                        turnRun: learnedRun,
                         stream: reminderStream,
                         msgIdx: msgIdx,
                         provider: provider
@@ -7279,6 +7535,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     streamResult = result
                 }
             } catch let streamError as LLMError where streamError.isRetryable || streamError.isFallbackable {
+                try Task.checkCancellation()
+                if learnedRun.isRewritingStream() {
+                    throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.retryIncomplete).afterOutput(true)
+                }
                 // [T-fallback-midstream-fallbackable] `isRetryable` and
                 // `isFallbackable` are DISJOINT sets (see LLMError's two
                 // switches): retryable = networkError/transientError,
@@ -7343,6 +7603,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     }
                     msgIdx = resynced
                     streamResult = try await streamWithGroupFallbackUntilContent(
+                        turnRun: learnedRun,
                         provider: provider,
                         messages: applyRequestImageBudget(effectiveAgentHistory()),
                         baseSystemPrompt: baseSystemPrompt,
@@ -7366,6 +7627,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     msgIdx = resynced
                     do {
                         let retryStream = try await streamWithAutoRetry(
+                            turnRun: learnedRun,
                             provider: provider,
                             messages: applyRequestImageBudget(effectiveAgentHistory()),
                             systemPrompt: userSystemPrompt,
@@ -7374,6 +7636,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                             chatMessage: messages[msgIdx]
                         )
                         let retryResult = try await processStreamEvents(
+                            turnRun: learnedRun,
                             stream: retryStream,
                             msgIdx: msgIdx,
                             provider: provider
@@ -7386,6 +7649,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         }
                         streamResult = retryResult
                     } catch let retryError as LLMError where retryError.isFallbackable || retryError.isRetryable {
+                        try Task.checkCancellation()
+                        if learnedRun.isRewritingStream() {
+                            throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.retryIncomplete).afterOutput(true)
+                        }
                         // Auto-retry exhausted or still empty — attempt group fallback.
                         logger.error("🔀STREAM retries exhausted, attempting group fallback: \(retryError.localizedDescription)")
                         if let eid = activeEntryId, let entry = ProviderConfigStore.shared.entry(for: eid) {
@@ -7417,6 +7684,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         // Use streamWithGroupFallbackUntilContent to keep cycling through
                         // group entries until one returns non-empty content.
                         streamResult = try await streamWithGroupFallbackUntilContent(
+                            turnRun: learnedRun,
                             provider: provider,
                             messages: applyRequestImageBudget(effectiveAgentHistory()),
                             baseSystemPrompt: baseSystemPrompt,
@@ -7437,6 +7705,30 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             let streamEnd = Date()
             let assistantText = streamResult.assistantText
             let toolEntries = streamResult.toolEntries
+            if learnedRun.isRewritingStream(), !toolEntries.isEmpty {
+                try Task.checkCancellation()
+                guard learnedRun.ownsTurn() else { throw CancellationError() }
+                // The request may have used limited history. Check the local
+                // ledger as well, before committing or dispatching any tool.
+                var fresh = Set<String>()
+                for entry in toolEntries {
+                    let key = String(Self.pairingKey(entry.id).prefix(64))
+                    guard !key.isEmpty, fresh.insert(key).inserted else {
+                        throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.brokenTools)
+                    }
+                }
+                for old in agentHistory {
+                    for part in old.parts {
+                        switch part {
+                        case .toolUse(let id, _, _, _), .toolResult(let id, _, _, _, _, _, _, _, _):
+                            if fresh.contains(String(Self.pairingKey(id).prefix(64))) {
+                                throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.brokenTools)
+                            }
+                        default: break
+                        }
+                    }
+                }
+            }
             let stopReason = streamResult.stopReason
             turnUsage = streamResult.turnUsage
             let billingEntry = ProviderConfigStore.shared.entry(for: activeEntryId ?? entry.id)
@@ -7847,6 +8139,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             }
             #endif
 
+            if learnedRun.isRewritingStream() {
+                try Task.checkCancellation()
+                guard learnedRun.ownsTurn() else { throw CancellationError() }
+            }
             // Reset the global stop-signal once for the whole batch.
             // Concurrent tool tasks (below) only READ this flag; resetting
             // inside any single task would race-clear a stop initiated for
@@ -8454,6 +8750,35 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         ProviderConfigStore.shared.setInferenceConfig(cfg, for: sid)
         pendingThinkingLevel = nil
         return true
+    }
+
+    /// Completion receipts are metadata only and never enter agentHistory.
+    func recordTurnContinuation(scope: String, before: Int, after: Int) {
+        guard let sessionId else { return }
+        if let receipt = ProviderTurnContinuationReceipts.shared.save(session: sessionId,
+                scope: scope, before: before, after: after) {
+            showTurnContinuationReceipt(receipt)
+        } else {
+            appendSystemInfo("已自动整理历史，任务已续接（记录保存失败）", icon: "checkmark.circle")
+        }
+    }
+
+    private func showTurnContinuationReceipt(_ receipt: ProviderTurnContinuationReceipt) {
+        let identity = "turn-continuation." + receipt.id.uuidString
+        guard let row = messages.last(where: { $0.role == .assistant }),
+              !messages.contains(where: { $0.blocks.contains(where: { $0.toolUseId == identity }) }) else { return }
+        let time = DateFormatter.localizedString(from: receipt.date, dateStyle: .none, timeStyle: .short)
+        // An info block does not shift the streaming row's stable index or
+        // replace the tail needed by Retry/Resume. It never enters agentHistory.
+        row.blocks.append(AssistantBlock(kind: .info,
+            content: "✓ 已自动整理历史，任务已续接 · " + time, toolUseId: identity))
+    }
+
+    func restoreTurnContinuationReceipts() {
+        guard let sessionId else { return }
+        for receipt in ProviderTurnContinuationReceipts.shared.records(for: sessionId) {
+            showTurnContinuationReceipt(receipt)
+        }
     }
 
     /// Append an ephemeral system info message (not sent to LLM).

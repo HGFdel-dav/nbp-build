@@ -1,6 +1,21 @@
 import Foundation
 import CryptoKit
 
+// Independent of the existing capacity-based auto-compaction preference.
+struct ProviderTurnLimitPreferences {
+    static let enabledKey = "provider.turn-limit.autoContinue.enabled.v1"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    var enabled: Bool {
+        get { defaults.bool(forKey: Self.enabledKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.enabledKey) }
+    }
+}
+
 // A non-2xx, structured server rejection, before any parser/stream is opened.
 // Never infer a retry from a generic 400, rate limit or a displayed substring.
 struct ProviderTurnLimitRejection: LocalizedError, Sendable {
@@ -8,6 +23,20 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
     var responses = false
     var confirmedServerRejection = true
     enum Stop: String, Sendable {
+        case unsupportedRoute = "当前接口不支持自动整理，未切换接口或重发"
+        case invalidHistory = "历史记录不完整或编号重复，未重发"
+        case unsupportedContent = "历史中有无法安全保留的内容，未重发"
+        case externalHistory = "历史依赖服务端记录，无法在本机安全整理"
+        case invalidEncoding = "历史数据无法完整转换，未重发"
+        case brokenTools = "工具调用与结果不完整或编号重复，未重发"
+        case duplicateRecord = "历史中已有续接记录，未重复整理"
+        case noEarlierHistory = "没有可单独整理的早期记录"
+        case noSafeCut = "找不到能保留当前任务和工具结果的分界点"
+        case historyBudget = "历史超过安全整理范围，可尝试手动摘要"
+        case requestSize = "整理后请求仍超过大小或内存限制，可尝试手动摘要"
+        case streamStalled = "续接时等待后续回复超时，未再次发送"
+        case partialReply = "续接已收到部分内容后中断，未自动重发"
+        case recoveryUsed = "本次任务已尝试过轮数恢复，未再次发送"
         case notAttempted = "尚未完成压缩恢复"
         case unavailable = "没有可安全压缩的历史，或会话状态已变化"
         case summaryFailed = "生成摘要失败"
@@ -17,18 +46,39 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
         case notReduced = "压缩后有效回复数未减少，未重发"
         case scopeChanged = "压缩期间会话或供应商配置已变化，未重发"
         case retryRejected = "压缩后重发仍被服务商轮数限制拒绝"
-        case retryFailed = "压缩后重发失败"
-        case retryIncomplete = "压缩后回复未正常完整结束"
+        case retryFailed = "整理后的请求失败"
+        case retryIncomplete = "整理后的回复未正常完整结束"
         case firstOutputTimeout = "等待恢复后的首个回复超时"
         case summaryTimeout = "压缩摘要等待超时"
     }
     var stop: Stop = .notAttempted
     var causeCode: Int? = nil
+    var httpStatus: Int? = nil
+    var exposedOutput = false
+    func afterOutput(_ exposed: Bool) -> Self {
+        var copy = self
+        copy.exposedOutput = exposedOutput || exposed
+        return copy
+    }
     func stopped(_ reason: Stop, code: Int? = nil) -> Self {
         var result = self; result.stop = reason; result.causeCode = code; return result
     }
     var traceStop: String {
         switch stop {
+        case .unsupportedRoute: return "unsupported_route"
+        case .invalidHistory: return "invalid_history"
+        case .unsupportedContent: return "unsupported_content"
+        case .externalHistory: return "external_history"
+        case .invalidEncoding: return "invalid_encoding"
+        case .brokenTools: return "broken_tools"
+        case .duplicateRecord: return "duplicate_record"
+        case .noEarlierHistory: return "no_earlier_history"
+        case .noSafeCut: return "no_safe_cut"
+        case .historyBudget: return "history_budget"
+        case .requestSize: return "request_size"
+        case .streamStalled: return "stream_stalled"
+        case .partialReply: return "partial_reply"
+        case .recoveryUsed: return "recovery_used"
         case .notAttempted: return "not_attempted"
         case .unavailable: return "unavailable"
         case .summaryFailed: return "summary_failed"
@@ -45,7 +95,7 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
         }
     }
     var errorDescription: String? {
-        let detail = causeCode.map { "（错误码 \($0)）" } ?? ""
+        let detail = httpStatus.map { "（HTTP \($0)）" } ?? causeCode.map { "（错误码 \($0)）" } ?? ""
         let prefix = confirmedServerRejection ? "服务商明确拒绝：会话回复轮数已达上限。" : "自动恢复已停止："
         return "\(prefix)\(stop.rawValue)\(detail)，已停止；不会反复压缩或轮换 Key。"
     }
@@ -92,11 +142,12 @@ final class CompactLifecycleTrace: @unchecked Sendable {
     private var active = false, ended = false
     private var sequence = 0, segments = 0, networks = 0, lateNetworkEvents = 0
     private var origin = "unknown"
-    private static let stages: Set<String> = ["begin", "rejected", "compact_begin", "compact_end", "segment_begin", "segment_end", "split", "candidate", "summary_begin", "summary_end", "network_start", "network_headers", "network_first_event", "network_end", "network_cancel", "commit_begin", "commit_end", "rollback", "history", "retry_begin", "verification", "cancel", "end"]
+    private static let stages: Set<String> = ["begin", "rejected", "compact_begin", "compact_end", "segment_begin", "segment_end", "split", "candidate", "summary_begin", "summary_end", "network_start", "network_headers", "network_first_event", "network_end", "network_cancel", "commit_begin", "commit_end", "rollback", "history", "retry_begin", "rewrite_begin", "rewrite_end", "retry_headers", "retry_error", "verification", "cancel", "end"]
     private static let numeric: Set<String> = ["network", "segment", "depth", "count", "left", "right", "chars", "bytes", "http", "events", "text_events", "text_chars", "reasoning_events", "usage_events", "unknown_events", "malformed_events", "error_code", "elapsed_ms", "before", "after", "recorded", "persisted", "readback", "cancelled", "candidate", "candidates", "limit", "output_tokens", "retry"]
     private static let hashes: Set<String> = ["provider_hash", "model_hash", "host_hash", "request_hash", "error_domain_hash", "marker_hash", "parent_hash"]
     private static let labels: Set<String> = ["trigger", "purpose", "route", "finish", "outcome", "cancel_origin", "reason", "stage"]
-    private static let words: Set<String> = ["unknown", "none", "manual", "before_send", "capacity", "turn_limit", "learned_limit", "summary", "compact_summary", "tool_calls", "recovery", "chat_completions", "responses", "other", "success", "failed", "skipped", "cancelled", "summary_saved", "restored", "not_restored", "not_attempted", "unavailable", "summary_failed", "not_reduced", "scope_changed", "empty_summary", "invalid_response", "incomplete_stream", "size", "retry_rejected", "retry_failed", "retry_incomplete", "user_stop", "model_switch", "first_output_timeout", "summary_stall", "summary_overall", "scope_invalidated", "parent_cancel", "network_cancel", "cancel", "eof", "done", "completed", "incomplete", "length", "stop", "content_filter", "refusal", "error", "timeout", "configuration_changed", "commit_failed", "rollback_failed", "output_limit", "output_retry"]
+    private static let words: Set<String> = ["unknown", "none", "manual", "before_send", "capacity", "turn_limit", "learned_limit", "summary", "compact_summary", "tool_calls", "recovery", "chat_completions", "responses", "other", "success", "failed", "skipped", "cancelled", "summary_saved", "restored", "not_restored", "not_attempted", "unavailable", "summary_failed", "not_reduced", "scope_changed", "empty_summary", "invalid_response", "incomplete_stream", "size", "retry_rejected", "retry_failed", "retry_incomplete", "user_stop", "model_switch", "first_output_timeout", "summary_stall", "summary_overall", "scope_invalidated", "parent_cancel", "network_cancel", "cancel", "eof", "done", "completed", "incomplete", "length", "stop", "content_filter", "refusal", "error", "timeout", "configuration_changed", "commit_failed", "rollback_failed", "output_limit", "output_retry",
+        "unsupported_route", "invalid_history", "unsupported_content", "external_history", "invalid_encoding", "broken_tools", "duplicate_record", "no_earlier_history", "no_safe_cut", "history_budget", "request_size", "stream_stalled", "partial_reply", "recovery_used", "rewrite", "encode", "transport", "headers", "receive", "http", "http_read", "network", "provider", "decode", "transient", "stream", "stream_stall", "size_guard", "rewritten", "retry_open", "active_limit", "retry_body", "continuation_unsupported_api", "continuation_incomplete_history", "continuation_unsupported_item", "continuation_remote_reference", "continuation_invalid_json", "continuation_incomplete_tools", "continuation_already_rewritten", "continuation_no_history", "continuation_no_safe_boundary", "continuation_budget_exceeded", "continuation_no_reduction"]
     init(session: String?) { sessionHash = Self.fingerprint(session ?? "unknown") }
     static func fingerprint(_ value: String) -> String {
         String(SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16))
@@ -111,7 +162,7 @@ final class CompactLifecycleTrace: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }; return origin
     }
     func cancel(_ value: String) {
-        let ranks = ["unknown":0, "network_cancel":1, "parent_cancel":2, "scope_invalidated":3, "first_output_timeout":4, "summary_stall":4, "summary_overall":4, "model_switch":5, "user_stop":6]
+        let ranks = ["unknown":0, "network_cancel":1, "parent_cancel":2, "scope_invalidated":3, "first_output_timeout":4, "stream_stall":4, "summary_stall":4, "summary_overall":4, "model_switch":5, "user_stop":6]
         lock.lock()
         guard !ended else { lock.unlock(); return }
         if let rank = ranks[value], rank > (ranks[origin] ?? 0) { origin = value }
@@ -194,10 +245,19 @@ struct ProviderTurnObservation: Codable, Sendable {
     let rejectedCount: Int // outbound assistant rows: proxy, NOT server accounting
     let observationId: UUID
     var verified: Bool
+    // Old summary verification is not proof that request-record continuation works.
+    var continuationVerified: Bool? = nil
     let date: Date
     var trigger: Int? {
         guard verified, rejectedCount >= 6 else { return nil }
         let boundary = min(rejectedCount, limit ?? rejectedCount)
+        guard boundary >= 6 else { return nil }
+        return boundary - max(2, boundary / 10)
+    }
+    var continuationTrigger: Int? {
+        guard continuationVerified == true, let limit, limit >= 6 else { return nil }
+        // The count is an outbound proxy, never advertised as server accounting.
+        let boundary = min(rejectedCount, limit)
         guard boundary >= 6 else { return nil }
         return boundary - max(2, boundary / 10)
     }
@@ -232,11 +292,13 @@ final class ProviderTurnHistory: @unchecked Sendable {
         rows[scope] = row; enqueueLocked(); return row
     }
     @discardableResult
-    func verify(_ observation: ProviderTurnObservation, reducedCount: Int) -> Bool {
+    func verify(_ observation: ProviderTurnObservation, reducedCount: Int, continuation: Bool = false) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !Task.isCancelled, reducedCount < observation.rejectedCount,
               rows[observation.scope]?.observationId == observation.observationId else { return false }
-        var row = observation; row.verified = true; rows[row.scope] = row; enqueueLocked()
+        var row = observation
+        if continuation { row.continuationVerified = true } else { row.verified = true }
+        rows[row.scope] = row; enqueueLocked()
         return true
     }
     private func enqueueLocked() {
@@ -256,14 +318,134 @@ final class ProviderTurnHistory: @unchecked Sendable {
     }
 }
 
+// BEGIN TURN CONTINUATION RECEIPTS
+struct ProviderTurnContinuationReceipt: Codable, Sendable {
+    let id: UUID
+    let sessionHash: String
+    let scope: String
+    let date: Date
+    let before: Int
+    let after: Int
+}
+
+/// UI-only metadata: no conversation text, keys or server session identities.
+@MainActor
+final class ProviderTurnContinuationReceipts {
+    static let shared = ProviderTurnContinuationReceipts()
+    private let defaults: UserDefaults
+    private let key = "provider.turn-limit.receipts.v1"
+    private var rows: [ProviderTurnContinuationReceipt] = []
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let stored = defaults.data(forKey: key)
+        if let stored, stored.count <= 131_072,
+           let decoded = try? JSONDecoder().decode([ProviderTurnContinuationReceipt].self, from: stored) {
+            rows = Array(decoded.filter {
+                $0.sessionHash.count == 16 && $0.scope.count == 64 &&
+                $0.before > $0.after && $0.after >= 0 && $0.before <= 1_000_000
+            }.suffix(128))
+        } else { rows = [] }
+    }
+    @discardableResult
+    func save(session: String, scope: String, before: Int, after: Int) -> ProviderTurnContinuationReceipt? {
+        guard before > after, after >= 0, before <= 1_000_000, scope.count == 64 else { return nil }
+        let value = ProviderTurnContinuationReceipt(id: UUID(), sessionHash: CompactLifecycleTrace.fingerprint(session),
+            scope: scope, date: Date(), before: before, after: after)
+        let next = Array((rows + [value]).suffix(128))
+        guard let data = try? JSONEncoder().encode(next), data.count <= 131_072 else { return nil }
+        defaults.set(data, forKey: key)
+        guard defaults.data(forKey: key) == data else { return nil }
+        rows = next
+        return value
+    }
+    func records(for session: String) -> [ProviderTurnContinuationReceipt] {
+        let hash = CompactLifecycleTrace.fingerprint(session)
+        return Array(rows.filter { $0.sessionHash == hash }.suffix(12))
+    }
+}
+// END TURN CONTINUATION RECEIPTS
+
+// BEGIN TURN CONTINUATION REQUEST
+/// Request metadata only. No body, messages, credentials or headers retained.
+final class ProviderTurnContinuationRequest: @unchecked Sendable {
+    private let lock = NSLock()
+    let forceRewrite: Bool
+    private var sent: (before: Int, after: Int, rewritten: Bool)?
+    private var taskIndices: [Int] = []
+    func recordTaskIndices(_ indices: [Int]) { lock.lock(); defer { lock.unlock() }; taskIndices = indices }
+    func originalTaskIndices() -> [Int] { lock.lock(); defer { lock.unlock() }; return taskIndices }
+    let trace: CompactLifecycleTrace?
+    init(rewrite: Bool, trace: CompactLifecycleTrace? = nil) {
+        self.forceRewrite = rewrite
+        self.trace = trace
+    }
+    // One object per actual attempt. Never recover stage data from another task.
+    private var phase = "retry_open"
+    private var status: Int?
+    func step(_ value: String, http: Int? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        phase = value
+        if let http { status = http }
+    }
+    func diagnostic() -> (stage: String, http: Int?) {
+        lock.lock(); defer { lock.unlock() }; return (phase, status)
+    }
+    func record(before: Int, after: Int, rewritten: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        sent = (before, after, rewritten)
+    }
+    func snapshot() -> (before: Int, after: Int, rewritten: Bool)? {
+        lock.lock(); defer { lock.unlock() }; return sent
+    }
+}
+// END TURN CONTINUATION REQUEST
+
 // Bound to ONE agent run and inherited by nested unstructured workers. The
 // compaction request is explicitly run with current=nil to prevent recursion.
 final class ProviderTurnRun: @unchecked Sendable {
     @TaskLocal static var current: ProviderTurnRun?
     @TaskLocal static var isRecoverySummary = false
+    @TaskLocal static var continuationRequest: ProviderTurnContinuationRequest?
     let compact: @MainActor (String?) async -> [AgentMessage]?
     let enabled: @MainActor () -> Bool
+    /// Still owns the in-flight answer: same run/session, not stopped.
+    /// Deliberately excludes a queued model switch or the feature toggle:
+    /// those stop NEW recovery work, not the answer already on the wire.
+    let ownsTurn: @MainActor () -> Bool
+    let usesContinuation: Bool
+    let continuationNotice: @MainActor (String, Int, Int) -> Void
     private let lock = NSLock()
+    private var continuationScopes = Set<String>()
+    private var continuationNotices = Set<String>()
+    func continuationActive(_ scope: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }; return continuationScopes.contains(scope)
+    }
+    func activateContinuation(_ scope: String) {
+        lock.lock(); defer { lock.unlock() }; continuationScopes.insert(scope)
+    }
+    private func takeContinuationNotice(_ scope: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }; return continuationNotices.insert(scope).inserted
+    }
+    @MainActor @discardableResult
+    func reportContinuation(_ scope: String, before: Int, after: Int) -> Bool {
+        guard enabled(), !Task.isCancelled, takeContinuationNotice(scope) else { return false }
+        continuationNotice(scope, before, after)
+        return true
+    }
+    // Per stream, unlike the recovery budget which lives for the whole agent run.
+    // Set before starting a rewrite, including verified proactive continuation.
+    private var rewritingStream = false
+    func beginStream() {
+        lock.lock(); defer { lock.unlock() }
+        rewritingStream = false
+        currentTrace = nil
+    }
+    func markRewritingStream() {
+        lock.lock(); defer { lock.unlock() }; rewritingStream = true
+    }
+    func isRewritingStream() -> Bool {
+        lock.lock(); defer { lock.unlock() }; return rewritingStream
+    }
     private var recoverySpent = false
     let sessionForTrace: String?
     private var currentTrace: CompactLifecycleTrace?
@@ -311,8 +493,15 @@ final class ProviderTurnRun: @unchecked Sendable {
         setCompacting(true); defer { setCompacting(false) }
         return await compact(entryId)
     }
-    init(session: String? = nil, enabled: @escaping @MainActor () -> Bool, compact: @escaping @MainActor (String?) async -> [AgentMessage]?) {
+    init(session: String? = nil, usesContinuation: Bool = false,
+         notice: @escaping @MainActor (String, Int, Int) -> Void = { _, _, _ in },
+         enabled: @escaping @MainActor () -> Bool,
+         ownsTurn: (@MainActor () -> Bool)? = nil,
+         compact: @escaping @MainActor (String?) async -> [AgentMessage]?) {
         self.sessionForTrace = session; self.enabled = enabled; self.compact = compact
+        // Default keeps older callers exactly as strict as before.
+        self.ownsTurn = ownsTurn ?? enabled
+        self.usesContinuation = usesContinuation; self.continuationNotice = notice
     }
     func takeRecovery() -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -343,9 +532,9 @@ final class ProviderTurnContext: @unchecked Sendable {
         return ProviderTurnHistory.shared.observe(scope: scope(responses: rejection.responses), limit: rejection.limit, count: count)
     }
     @MainActor
-    func verify(_ observation: ProviderTurnObservation, count: Int, run: ProviderTurnRun) async -> Bool {
+    func verify(_ observation: ProviderTurnObservation, count: Int, run: ProviderTurnRun, continuation: Bool = false) async -> Bool {
         guard await validate(), confirm(), run.enabled(), !Task.isCancelled else { return false }
-        return ProviderTurnHistory.shared.verify(observation, reducedCount: count)
+        return ProviderTurnHistory.shared.verify(observation, reducedCount: count, continuation: continuation)
     }
     func scope(responses: Bool) -> String {
         let material = seed + (responses ? "|responses" : "|chat/completions")
@@ -428,7 +617,7 @@ final class ProviderTurnOpenGate: @unchecked Sendable {
                         let summaryExpired = summary >= summaryTimeout
                         guard summaryExpired || max(0, elapsed - summary) >= firstOutputTimeout else { continue }
                         run?.lifecycle()?.cancel(summaryExpired ? "summary_overall" : "first_output_timeout")
-                        if run?.hasSpentRecovery() == true {
+                        if run?.isRewritingStream() == true || (run?.usesContinuation == false && run?.hasSpentRecovery() == true) {
                             continuation.finish(throwing: ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(summaryExpired ? .summaryTimeout : .firstOutputTimeout))
                         } else {
                             continuation.finish(throwing: LLMError.transientError(message: "等待模型首个回复超时，请重试。", statusCode: nil))

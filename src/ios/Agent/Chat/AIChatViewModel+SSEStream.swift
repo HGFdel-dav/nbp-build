@@ -359,6 +359,7 @@ extension AIChatViewModel {
     /// Process SSE stream events on a background thread, dispatching batched UI updates to MainActor.
     /// This keeps CFNetwork HTTP/2 HPACK decoding and JSON parsing off the main thread.
     nonisolated func processStreamEvents(
+        turnRun: ProviderTurnRun,
         stream: AsyncThrowingStream<AgentStreamEvent, Error>,
         msgIdx: Int,
         provider: any AgentProvider
@@ -482,6 +483,14 @@ extension AIChatViewModel {
                         + "sinceLastEvent=\(String(format: "%.1f", sinceLastEvent))s eventsThisStream=\(eventSeq) "
                         + "appState=\(appState) iterStart=\(Self.diagTimestamp(iterationStartedAt)) firedAt=\(Self.diagTimestamp(firedAt))"
                     )
+                    try Task.checkCancellation()
+                    // The outer ladder must not resubmit the original rejected
+                    // request, even if the rewrite emitted only usage so far.
+                    if turnRun.isRewritingStream() {
+                        turnRun.lifecycle()?.cancel("stream_stall")
+                        throw ProviderTurnLimitRejection(limit: nil, responses: true, confirmedServerRejection: false)
+                            .stopped(.streamStalled).afterOutput(eventSeq > 0)
+                    }
                     // [T-ios-stream-stall-no-retry] An LLMError so the agent
                     // loop's retryable-error gate catches it — see the header
                     // comment at the top of this file.

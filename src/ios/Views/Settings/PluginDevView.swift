@@ -57,7 +57,7 @@ enum HostAccessPermission {
 
     static func shouldSkipCommandExecutionConfirmation(for command: String) -> Bool {
         isEnabled && isCommandExecutionAlwaysAllowed
-            && MiniSightSignal.isStandaloneMCPRunCommand(command)
+            && MiniSightSignal.isMCPRunCommandOnly(command)
     }
 
     /// Dangerous tool names still require the host-access master switch.

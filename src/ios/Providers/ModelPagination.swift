@@ -57,3 +57,55 @@ enum ModelPagination {
         return URL(string: t, relativeTo: base)?.absoluteURL
     }
 }
+
+/// OpenAI-compatible relays may paginate even though OpenAI's /models does not.
+/// Keep this Foundation-only helper beside ModelPagination so offline tests use
+/// the production decision and URL builder, without networking or app stubs.
+/// [T-openai-model-pagination-explicit-end] A last_id describes this page; it
+/// only becomes a continuation cursor when has_more/hasMore explicitly says so.
+enum OpenAIModelPagination {
+    static func page<Item>(items: [Item], json: [String: Any], base: URL,
+                           pagingEnabled: Bool) -> ModelPage<Item> {
+        let hasMore = (json["has_more"] as? Bool) ?? (json["hasMore"] as? Bool)
+        guard pagingEnabled, hasMore != false else {
+            return ModelPage(items: items, next: nil, advertisedNext: false)
+        }
+        // Explicit next fields work even without a has_more flag. Skip null or
+        // blank fields rather than letting them mask a later usable cursor.
+        var cursor = ["next_cursor", "next_page_token", "next"]
+            .compactMap { nonemptyString(json[$0]) }.first
+        if cursor == nil, hasMore == true {
+            cursor = nonemptyString(json["last_id"])
+        }
+        let next = nextPageURL(base: base, cursor: cursor)
+        // true + no usable cursor MUST reach collect's incomplete-list error.
+        return ModelPage(items: items, next: next, advertisedNext: hasMore == true || next != nil)
+    }
+
+    private static func nonemptyString(_ raw: Any?) -> String? {
+        guard let value = raw as? String else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Preserve compatible-relay URL/token handling: only cursor parameters
+    /// change; page size and other query items stay intact for token cursors.
+    private static func nextPageURL(base: URL, cursor raw: String?) -> URL? {
+        if let absolute = ModelPagination.absolute(raw, relativeTo: base),
+           absolute.absoluteString != base.absoluteString,
+           URLComponents(url: absolute, resolvingAgainstBaseURL: false)?.query != nil {
+            return absolute
+        }
+        guard let token = raw,
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        let cursorNames = ["after", "before", "page", "offset", "page_token", "cursor"]
+        var items = components.queryItems ?? []
+        if let index = items.firstIndex(where: { cursorNames.contains($0.name) }) {
+            items[index].value = token
+        } else {
+            items.append(URLQueryItem(name: "after", value: token))
+        }
+        components.queryItems = items
+        return components.url
+    }
+}

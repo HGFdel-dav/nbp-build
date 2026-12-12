@@ -36,8 +36,14 @@ final class OpenAIAgentProvider: @unchecked Sendable {
     var opened = 0
     var endpoints: [String] = []
     var counts: [Int] = []
+    var receivedToolStarts = 0
     init(_ plans: [Plan]) { self.plans = plans }
     /* ACTUAL_WRAPPER */
+    // This fixture covers the preserved summary branch only. The request-record
+    // branch has its own production-extracted runtime fixture.
+    private func streamWithTurnContinuation(messages: [AgentMessage], systemPrompt: String?, tools: [AgentToolDefinition], maxTokens: Int, thinkingLevel: ThinkingLevel, context: ProviderTurnContext, run: ProviderTurnRun) -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        preconditionFailure("continuation belongs to its dedicated fixture")
+    }
     private func streamAgentMessageUncompacted(messages: [AgentMessage], systemPrompt: String?, tools: [AgentToolDefinition], maxTokens: Int, thinkingLevel: ThinkingLevel) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
         try open(messages, endpoint: "ordinary")
     }
@@ -84,10 +90,18 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             try await ProviderTurnRun.$current.withValue(run) {
                 let upstream = try await agent.streamAgentMessageClamped(messages: messages(count), systemPrompt: "system", tools: [], maxTokens: 128, thinkingLevel: .off)
                 let stream = try await ProviderTurnOpenGate.prime(upstream)
-                for try await _ in stream {}
+                for try await event in stream {
+                    if case .contentBlockStart(.toolUse) = event { agent.receivedToolStarts += 1 }
+                }
             }
             return nil
         } catch { return error }
+    }
+    static func learnedContext(_ seed: String, validate: @escaping @MainActor () async -> Bool = { true }) -> ProviderTurnContext {
+        let context = ProviderTurnContext(seed: seed, entryId: "e", validate: validate)
+        let row = ProviderTurnHistory.shared.observe(scope: context.scope(responses: false), limit: 100, count: 100)
+        check(ProviderTurnHistory.shared.verify(row, reducedCount: 3), "preflight learned scope verified")
+        return context
     }
     static func main() async {
         let body = #"{"error":{"code":"session_turn_limit_exceeded","type":"invalid_request_error","message":"当前会话模型已回复 100 轮，达到上限。This conversation has reached 100 model turns."}}"#
@@ -176,6 +190,79 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             let error = await drain(agent, count: 100, run: run)
             check(error != nil && agent.opened == 1, "nonshrinking compact not resent")
         }
+        // A failed preflight must finish before any provider/tool event. The
+        // spent reservation stays terminal; user recovery starts a fresh run.
+        let preflightStops: [ProviderTurnLimitRejection.Stop?] = [nil, .summaryFailed, .skipped, .cancelled, .commitFailed, .notReduced, .summaryTimeout]
+        for stop in preflightStops {
+            let agent = OpenAIAgentProvider([.tool])
+            let context = learnedContext(base + "preflight-failure-" + String(cases))
+            agent.provider.turnCompactionContext = context
+            var compacts = 0
+            let run = ProviderTurnRun(enabled: { true }, compact: { id in
+                check(id == "e", "preflight entry forwarded")
+                compacts += 1
+                if let stop {
+                    ProviderTurnRun.current?.noteCompactionFailure(stop,
+                        error: stop == .summaryFailed ? NSError(domain: "synthetic", code: 7) : nil)
+                }
+                return nil
+            })
+            let error = await drain(agent, count: 90, run: run)
+            let rejection = error as? ProviderTurnLimitRejection
+            check(rejection?.confirmedServerRejection == false && rejection?.limit == nil,
+                  "preflight failure is not a server rejection")
+            check(rejection?.stop == (stop ?? .unavailable), "preflight exact failure stage preserved")
+            check(rejection?.causeCode == (stop == .summaryFailed ? 7 : nil), "preflight numeric cause preserved")
+            check(agent.opened == 0 && agent.receivedToolStarts == 0 && compacts == 1,
+                  "failed preflight sends no old history or tools")
+            check(run.hasSpentRecovery() && !run.takeRecovery(), "failed preflight has no same-run second summary")
+            let scope = context.scope(responses: false)
+            check(ProviderTurnHistory.shared.row(scope)?.rejectedCount == 100 &&
+                  ProviderTurnHistory.shared.row(scope)?.verified == true,
+                  "synthetic failure is not learned as a new rejection")
+            let freshAgent = OpenAIAgentProvider([.reject(100, false), .normal])
+            freshAgent.provider.turnCompactionContext = context
+            var freshCompacts = 0
+            let freshRun = ProviderTurnRun(enabled: { true }, compact: { _ in
+                freshCompacts += 1; return messages(3)
+            })
+            check(!freshRun.hasSpentRecovery(), "new run starts with its own recovery budget")
+            // Below the learned trigger: exercise a genuinely later HTTP refusal.
+            let freshError = await drain(freshAgent, count: 89, run: freshRun)
+            check(freshError == nil && freshCompacts == 1 && freshAgent.counts == [89, 3] &&
+                  freshAgent.endpoints == ["ordinary", "chat"],
+                  "fresh run can recover a real refusal after failed preflight")
+        }
+        for unchanged in [90, 91] {
+            let agent = OpenAIAgentProvider([.tool])
+            agent.provider.turnCompactionContext = learnedContext(base + "preflight-not-reduced-" + String(unchanged))
+            var compacts = 0
+            let run = ProviderTurnRun(enabled: { true }, compact: { _ in compacts += 1; return messages(unchanged) })
+            let error = await drain(agent, count: 90, run: run) as? ProviderTurnLimitRejection
+            check(error?.stop == .notReduced && error?.confirmedServerRejection == false,
+                  "equal or larger preflight history reports unconfirmed notReduced")
+            check(agent.opened == 0 && agent.receivedToolStarts == 0 && compacts == 1,
+                  "unreduced preflight never sends unchanged history or tools")
+        }
+        for returnsHistory in [false, true] {
+            let agent = OpenAIAgentProvider([.tool])
+            var valid = true
+            agent.provider.turnCompactionContext = learnedContext(base + "preflight-scope-" + String(returnsHistory), validate: { valid })
+            let run = ProviderTurnRun(enabled: { true }, compact: { _ in
+                valid = false; return returnsHistory ? messages(3) : nil
+            })
+            let error = await drain(agent, count: 90, run: run) as? ProviderTurnLimitRejection
+            check(error?.stop == .scopeChanged && error?.confirmedServerRejection == false && agent.opened == 0,
+                  "scope invalidated during preflight prevents all sends")
+        }
+        do {
+            let agent = OpenAIAgentProvider([.tool])
+            var enabled = true
+            agent.provider.turnCompactionContext = learnedContext(base + "preflight-disabled")
+            let run = ProviderTurnRun(enabled: { enabled }, compact: { _ in enabled = false; return messages(3) })
+            let error = await drain(agent, count: 90, run: run) as? ProviderTurnLimitRejection
+            check(error?.stop == .scopeChanged && agent.opened == 0, "disabled during preflight prevents all sends")
+        }
         do {
             let agent = OpenAIAgentProvider([.normal])
             let context = ProviderTurnContext(seed: base + "preempt", entryId: nil, validate: { true })
@@ -186,6 +273,48 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             let run = ProviderTurnRun(enabled: { true }, compact: { _ in compacts += 1; return messages(3) })
             let error = await drain(agent, count: 90, run: run)
             check(error == nil && agent.counts == [3] && compacts == 1, "verified scope anticipates before HTTP")
+        }
+        for first in [Plan.normal, .tool] {
+            let agent = OpenAIAgentProvider([first, .reject(100, false), .normal])
+            agent.provider.turnCompactionContext = learnedContext(base + "preflight-success-" + String(cases))
+            var compacts = 0
+            let run = ProviderTurnRun(enabled: { true }, compact: { _ in compacts += 1; return messages(3) })
+            let firstError = await drain(agent, count: 90, run: run)
+            check(firstError == nil && agent.counts == [3] && run.hasSpentRecovery(), "successful preflight consumes one run budget")
+            let nextError = await drain(agent, count: 90, run: run) as? ProviderTurnLimitRejection
+            check(nextError?.confirmedServerRejection == true && nextError?.stop == .notAttempted,
+                  "later real refusal retains its server identity")
+            check(agent.opened == 2 && compacts == 1 && agent.endpoints == ["ordinary", "ordinary"],
+                  "successful preflight then refusal never generates a second summary or resend")
+            var expectedTools = 0
+            if case .tool = first { expectedTools = 1 }
+            check(agent.receivedToolStarts == expectedTools, "tool start delivered once across subsequent refusal")
+        }
+        do {
+            let agent = OpenAIAgentProvider([.reject(100, false), .normal])
+            agent.provider.turnCompactionContext = learnedContext(base + "preflight-immediate-refusal")
+            var compacts = 0
+            let run = ProviderTurnRun(enabled: { true }, compact: { _ in compacts += 1; return messages(3) })
+            let error = await drain(agent, count: 90, run: run) as? ProviderTurnLimitRejection
+            check(error?.confirmedServerRejection == true && compacts == 1 && agent.counts == [3],
+                  "real refusal immediately after successful preflight cannot spend another budget")
+        }
+        for returnsHistory in [false, true] {
+            let agent = OpenAIAgentProvider([.tool])
+            agent.provider.turnCompactionContext = learnedContext(base + "preflight-cancel-" + String(returnsHistory))
+            let entered = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
+            let run = ProviderTurnRun(enabled: { !Task.isCancelled }, compact: { _ in
+                entered.continuation.yield(())
+                for await _ in release.stream { break }
+                return returnsHistory ? messages(3) : nil
+            })
+            let task = Task { await drain(agent, count: 90, run: run) }
+            for await _ in entered.stream { break }
+            task.cancel(); release.continuation.finish(); entered.continuation.finish()
+            let error = await task.value
+            check(error is CancellationError && agent.opened == 0 && agent.receivedToolStarts == 0,
+                  "parent cancellation during preflight is cancellation without any send")
         }
         do {
             let agent = OpenAIAgentProvider([.reject(100,false), .normal])
