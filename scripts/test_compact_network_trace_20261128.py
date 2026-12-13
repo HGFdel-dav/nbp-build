@@ -45,6 +45,10 @@ def before_turn426(path, text, *, check_file=True):
 # END TURN426 PROJECTION
 def parts(source):
     # Retain the deliberate local mutations in the summary code for the separate checks below.
+    # Undo exactly the reviewed API/capacity additions first; retain every old
+    # 426/425/summary-network hash and mutation check below without rebaselining.
+    from test_api_capacity_projection_20261213 import project_new_api_capacity
+    source = project_new_api_capacity(str(PROVIDER.relative_to(ROOT)), source, check_file=False)
     source = before_turn426(str(PROVIDER.relative_to(ROOT)), source, check_file=False)
     helper = source.split(BEGIN, 1)[1].split(END, 1)[0]
     stream = source.split(STREAM_BEGIN, 1)[1].split(STREAM_END, 1)[0]

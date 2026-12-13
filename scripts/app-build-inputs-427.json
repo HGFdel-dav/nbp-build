@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "build": 427,
-  "parent": "d3abfc499fca2a8f97405be0000f27e4e3547e3e",
+  "parent": "f94a803b706aab9c998964901de12ca306d8ec98",
   "excluded_manifest_path": "scripts/app-build-inputs-427.json",
   "files": {
     ".gitattributes": {
@@ -11437,7 +11437,7 @@
     "scripts/test_compact_network_trace_20261128.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "d2d6010bf3c9023141b3163b6ba92c0c86e4dbfa"
+      "git_blob": "99cff4f886ba0e254c515d19367e4f976157450a"
     },
     "scripts/test_compact_orphan_toolcall.swift": {
       "mode": "100755",
@@ -11982,7 +11982,7 @@
     "scripts/test_multikey_scope_20261207.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "c78337c8f73f38823ceb7887746c158da53c05dc"
+      "git_blob": "49ef8fcb8087481a441291ac9753ca7000f0ae22"
     },
     "scripts/test_music_animation_clock_20261128.py": {
       "mode": "100644",
@@ -12202,7 +12202,7 @@
     "scripts/test_provider_consumption_20261117.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "b8a65405969d23b684a582e581b267736976b214"
+      "git_blob": "63e060b26555418e5903ebb0eeed680062d6668a"
     },
     "scripts/test_provider_currency_160651.py": {
       "mode": "100644",

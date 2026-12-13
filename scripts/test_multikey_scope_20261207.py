@@ -79,6 +79,17 @@ def stage_guards():
     return request, turn
 
 
+def task_format_boundary():
+    # This suite does not drive a full agent task. Supply only its TaskLocal
+    # carrier, with the exact production working-format methods (no rewrite).
+    return ('\nfinal class ProviderTurnRun: @unchecked Sendable {\n'
+            '    @TaskLocal static var current: ProviderTurnRun?\n'
+            '    private let lock = NSLock()\n'
+            '    private var workingChatFormats: [String: String] = [:]\n'
+            + declaration(TURN, 'func workingChatFormat(') + '\n'
+            + declaration(TURN, 'func acceptWorkingChatFormat(') + '\n}\n')
+
+
 def harness():
     support = (FIX / 'multikey_scope_support_20261207.swift').read_text()
     assert support.count('// PRODUCTION MEMBERS') == 1
@@ -88,6 +99,7 @@ def harness():
     # only its context carrier is synthetic (history/recovery are out of scope).
     return ('// Generated from CURRENT production, never a Python business model.\n'
             + '\n'.join(top(MULTI, m) for m in TOP_MARKERS) + '\n' + support
+            + task_format_boundary()
             + '\n// BEGIN EXACT ProviderChatAPI.swift\n' + CHAT
             + '\n// END EXACT ProviderChatAPI.swift\n@MainActor\n'
             + top(TURN, 'enum ProviderTurnCompaction {')

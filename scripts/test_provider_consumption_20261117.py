@@ -71,6 +71,7 @@ def harness():
     # Include its real Foundation-only error declaration, not a dummy replacement.
     turn = (P / 'Providers/ProviderTurnCompaction.swift').read_text()
     base += '\n' + top(turn, 'struct ProviderTurnLimitRejection:')
+    base += '\n' + top(CHAT_API, 'struct ProviderContextCapacityRejection:')
     base += '\n' + A[A.index('// MARK: - Protocol'):]
     helpers = support()
     helpers = helpers[helpers.index('// Remaining synthetic'):]  # replacements already installed above
@@ -128,6 +129,8 @@ class SourceContracts(unittest.TestCase):
         turn = (P / 'Providers/ProviderTurnCompaction.swift').read_text()
         self.assertIn(top(turn, 'struct ProviderTurnLimitRejection:'), text)
         self.assertEqual(text.count('struct ProviderTurnLimitRejection:'), 1)
+        self.assertIn(top(CHAT_API, 'struct ProviderContextCapacityRejection:'), text)
+        self.assertEqual(text.count('struct ProviderContextCapacityRejection:'), 1)
         self.assertEqual(text.count('enum ProviderChatAPI {'), 1)
         self.assertIn(top(support(), '@MainActor enum ProviderChatAPI {'), text)
         self.assertIn(decl(F, '    static func makeAgentProvider(\n'), text)
