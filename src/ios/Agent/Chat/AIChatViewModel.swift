@@ -7315,28 +7315,39 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 logger.warning("🔀STREAM round-start: msgIdx resynced → \(resynced) (count=\(messages.count))")
                 msgIdx = resynced
             }
-            let stream = try await ProviderTurnRun.$current.withValue(learnedRun) {
-                let upstream = try await streamWithGroupFallback(
-                    turnRun: learnedRun,
-                    provider: provider,
-                    messages: contextHistory,
-                    baseSystemPrompt: baseSystemPrompt,
-                    systemPrompt: userSystemPrompt,
-                    tools: tools,
-                    model: activeModel,
-                    lastContextTokens: dispatchInputTokens,
-                    chatMessage: messages[msgIdx],
-                    activeGroupId: &activeGroupId,
-                    activeEntryId: &activeEntryId
-                )
-                if self.autoCompactEnabled || learnedRun.enabled(),
-                   let selectedEntry = activeEntryId.flatMap({ ProviderConfigStore.shared.entry(for: $0) }),
-                   let selectedInstance = ProviderConfigStore.shared.instance(for: selectedEntry.providerInstanceId),
-                   selectedInstance.credentialType == .apiKey,
-                   [.openAI, .openAIResponses].contains(selectedInstance.providerType) {
-                    return try await ProviderTurnOpenGate.prime(upstream)
+            let stream: AsyncThrowingStream<AgentStreamEvent, Error>
+            do {
+                stream = try await ProviderTurnRun.$current.withValue(learnedRun) {
+                    let upstream = try await streamWithGroupFallback(
+                        turnRun: learnedRun,
+                        provider: provider,
+                        messages: contextHistory,
+                        baseSystemPrompt: baseSystemPrompt,
+                        systemPrompt: userSystemPrompt,
+                        tools: tools,
+                        model: activeModel,
+                        lastContextTokens: dispatchInputTokens,
+                        chatMessage: messages[msgIdx],
+                        activeGroupId: &activeGroupId,
+                        activeEntryId: &activeEntryId
+                    )
+                    if self.autoCompactEnabled || learnedRun.enabled(),
+                       let selectedEntry = activeEntryId.flatMap({ ProviderConfigStore.shared.entry(for: $0) }),
+                       let selectedInstance = ProviderConfigStore.shared.instance(for: selectedEntry.providerInstanceId),
+                       selectedInstance.credentialType == .apiKey,
+                       [.openAI, .openAIResponses].contains(selectedInstance.providerType) {
+                        return try await ProviderTurnOpenGate.prime(upstream)
+                    }
+                    return upstream
                 }
-                return upstream
+            } catch let rejection as ProviderContextCapacityRejection {
+                noteContextOverflow(errorText: rejection.message, modelId: activeModel.id)
+                try await recoverContextCapacity(rejection, before: budgetProtectedRawId,
+                    taskBudget: taskBudget, run: learnedRun)
+                // Re-enter only this loop iteration, using the now-persisted summary.
+                // The shared task budget and all completed tool results remain unchanged.
+                turnCount -= 1
+                continue loopLabel
             }
             // [T-agent-model-identity] activeEntryId is now the entry this
             // turn is served on (group fallback inside the call above may
@@ -8795,37 +8806,56 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         if let receipt = ProviderTurnContinuationReceipts.shared.save(session: sessionId,
                 scope: scope, before: before, after: after) {
             showTurnContinuationReceipt(receipt)
-        } else if let row = messages.last(where: { $0.role == .assistant }) {
-            // Metadata failure must not append a UI-only tail that blocks Resume/Retry.
-            row.blocks.append(AssistantBlock(kind: .info,
-                content: "历史请求已整理，本轮回复已恢复（记录保存失败）"))
+        } else {
+            showTurnContinuationReceipt(nil, restoring: false)
         }
     }
 
-    private func showTurnContinuationReceipt(_ receipt: ProviderTurnContinuationReceipt) {
-        let identity = "turn-continuation." + receipt.id.uuidString
-        guard let row = messages.last(where: { $0.role == .assistant }),
-              !messages.contains(where: { $0.blocks.contains(where: { $0.toolUseId == identity }) }) else { return }
-        let time = DateFormatter.localizedString(from: receipt.date, dateStyle: .none, timeStyle: .short)
-        // An info block does not shift the streaming row's stable index or
-        // replace the tail needed by Retry/Resume. It never enters agentHistory.
-        row.blocks.append(AssistantBlock(kind: .info,
-            content: "✓ 历史请求已整理，本轮回复已恢复 · " + time, toolUseId: identity))
+    private func showTurnContinuationReceipt(_ receipt: ProviderTurnContinuationReceipt?, restoring: Bool = false) {
+        // A live success can arrive while the task is active. Only cleanup requires idle.
+        guard let sessionId, let row = messages.last(where: { $0.role == .assistant }) else { return }
+        // One UI slot per session. Never remove/reorder blocks while tools are streaming.
+        let identity = "turn-continuation.latest." + CompactLifecycleTrace.fingerprint(sessionId)
+        let time = DateFormatter.localizedString(from: receipt?.date ?? Date(), dateStyle: .short, timeStyle: .short)
+        let label = "最近一次自动整理 · " + time + (receipt == nil ? "（记录保存失败）" : "")
+        for message in messages.reversed() where message.role == .assistant {
+            if let existing = message.blocks.last(where: { $0.kind == .info && $0.toolUseId == identity }) {
+                // A cached reload must not overwrite newer live or unsaved status.
+                if !restoring && existing.content != label { existing.content = label }
+                return
+            }
+        }
+        row.blocks.append(AssistantBlock(kind: .info, content: label, toolUseId: identity))
     }
 
     func restoreTurnContinuationReceipts() {
-        // Historical UI metadata may not create a new messages.last: the existing
-        // Resume/Retry entry points consume that real content tail.
-        guard let sessionId, let row = messages.last(where: { $0.role == .assistant }) else { return }
-        for receipt in ProviderTurnContinuationReceipts.shared.records(for: sessionId) {
-            let identity = "turn-continuation." + receipt.id.uuidString
-            guard !messages.contains(where: { $0.blocks.contains(where: { $0.toolUseId == identity }) }) else { continue }
-            let time = DateFormatter.localizedString(from: receipt.date, dateStyle: .short, timeStyle: .short)
-            // Explicit history, not a claim about the displayed answer/current task.
-            row.blocks.append(AssistantBlock(kind: .info,
-                content: "历史记录 · 请求回复曾恢复 · " + time + " · 不代表当前任务仍在运行",
-                toolUseId: identity))
+        guard let sessionId, !isProcessing, !isCompacting else { return }
+        let identity = "turn-continuation.latest." + CompactLifecycleTrace.fingerprint(sessionId)
+        let prefix = "turn-continuation."
+        // Only legacy UUID receipts and duplicate slots for this chat are UI debris.
+        // Never write the @Published array of an unaffected reply.
+        var keptLatestSlot = false
+        for message in messages.reversed() where message.role == .assistant {
+            var obsolete = IndexSet()
+            for index in message.blocks.indices.reversed() {
+                let block = message.blocks[index]
+                guard block.kind == .info, let blockId = block.toolUseId,
+                      blockId.hasPrefix(prefix) else { continue }
+                if blockId == identity {
+                    if keptLatestSlot { obsolete.insert(index) }
+                    keptLatestSlot = true
+                } else if UUID(uuidString: String(blockId.dropFirst(prefix.count))) != nil {
+                    obsolete.insert(index)
+                }
+            }
+            if !obsolete.isEmpty {
+                var remaining = message.blocks
+                for index in obsolete.reversed() { remaining.remove(at: index) }
+                message.blocks = remaining
+            }
         }
+        guard let latest = ProviderTurnContinuationReceipts.shared.records(for: sessionId).last else { return }
+        showTurnContinuationReceipt(latest, restoring: true)
     }
 
     /// Append an ephemeral system info message (not sent to LLM).

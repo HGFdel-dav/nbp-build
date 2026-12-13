@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Two issues: actual Swift declarations/methods, offline fake boundaries only.
+No model requests, device actions or iOS builds. Missing swiftc is NOTRUN/1.
+"""
+from pathlib import Path
+import argparse, hashlib, json, re, shutil, subprocess, tempfile
+from test_turn_retry_entry_20261212 import declaration
+import test_compact_resume_20261212 as extract
+ROOT=Path(__file__).resolve().parents[1]; IOS=ROOT/'src/ios'
+
+def build():
+    api=(IOS/'Providers/ProviderChatAPI.swift').read_text()
+    agent=(IOS/'Providers/OpenAI/OpenAIAgentProvider.swift').read_text()
+    raw=(IOS/'Providers/OpenAI/OpenAIProvider.swift').read_text()
+    vm=(IOS/'Agent/Chat/AIChatViewModel.swift').read_text()
+    comp=(IOS/'Agent/Chat/AIChatViewModel+Compaction.swift').read_text()
+    fallback=(IOS/'Agent/Chat/AIChatViewModel+Fallback.swift').read_text()
+    engine=(IOS/'Providers/ProviderTurnCompaction.swift').read_text()
+    capacity=declaration(api,'struct ProviderContextCapacityRejection:')
+    helper=extract.function(comp,'    func recoverContextCapacity(')
+    negotiated=extract.function(agent,'    func streamChatAPINegotiated(')
+    checks={
+      'structured_capacity_status_and_code': all(x in capacity for x in ['[400, 413].contains(status)','body.utf8.count <= 16_384','root["error"]','context_length_exceeded','context_window_exceeded']),
+      'raw_capacity_before_format_and_sanitized': raw.index('ProviderContextCapacityRejection.matches') < raw.index('let target=ProviderChatEndpointRejection.target') and 'mapHTTPError(statusCode: statusCode, body: body).errorDescription' in raw,
+      'format_correction_preserves_capacity': 'catch let error as ProviderContextCapacityRejection { throw error }' in negotiated and 'else if let rejection = error as? ProviderContextCapacityRejection' in negotiated,
+      'working_format_before_long_term_cache': 'var format=context.workingFormat ?? ProviderChatAPIHistory.shared.cached(context.scope)' in negotiated and negotiated.count('context.acceptWorkingFormat(format)')==2,
+      'no_tool_only_persist': 'case .refusal,.toolUse: completed=false' in negotiated and 'if completed && content' in negotiated,
+      'manual_format_untouched': 'if mode != .automatic {\n            provider.forceResponsesAPI = mode == .responses\n            return provider' in api,
+      'same_loop_not_new_send': 'try await recoverContextCapacity(rejection, before: budgetProtectedRawId,' in vm and 'turnCount -= 1\n                continue loopLabel' in vm,
+      'safe_prefix_and_one_shared_budget': 'budgetCompactionTarget(before: protectedRawId)' in helper and helper.count('taskBudget.takeRecovery()')==1 and 'explicitRawAnchor: target.rawId, validity: valid' in helper,
+      'cancellation_output_and_scope': all(x in helper for x in ['!rejection.exposedOutput','!userDidCancel','!pendingModelSwitch','sessionId == sid','compactionContinuationEpoch == epoch','authRevision == revision','binding(for: sid) == binding','instance(for: instance.id) == instance','await run.ownsTurn()']),
+      'success_and_progress_before_retry': 'outcome == .success, measureOutboundContextTokens() < sizeBefore' in helper and 'try Task.checkCancellation()' in helper,
+      'no_reexecute_or_new_run_in_helper': not any(x in helper for x in ['executeSingleToolUse','resume(', 'runAgentLoop(', 'send(', 'Task {']),
+      'fallback_preserves_capacity': fallback.count('if error is ProviderContextCapacityRejection { throw error }')==2 and 'failure.exposedOutput = failure.exposedOutput || emitted' in agent,
+    }
+    assert all(checks.values()), checks
+    decls='\n'.join(declaration(api,s) for s in ['enum ProviderChatAPIFormat:','enum ProviderChatAPIError:','struct ProviderChatEndpointRejection:','final class ProviderChatAPIBudget:'])
+    context=declaration(api,'final class ProviderChatAPIContext:')
+    budget=declaration(engine,'final class ProviderTurnTaskBudget:')
+    run_state='\n'.join(extract.function(engine,s) for s in ['    func workingChatFormat(', '    func acceptWorkingChatFormat('])
+    checks['key_rebuild_shares_provisional_only']=all(t in context for t in ['ProviderTurnRun.current?.workingChatFormat(scope)','ProviderTurnRun.current?.acceptWorkingChatFormat(format.rawValue, scope: scope)'])
+    checks['key_capacity_never_parked']= 'if var capacity = error as? ProviderContextCapacityRejection' in (IOS/'Providers/AgentProvider.swift').read_text()
+    assert all(checks.values()),checks
+    sources={}
+    for name,values in {
+       'api_capacity_20261213.swift':{'CAPACITY_TYPE':capacity,'TASK_BUDGET':budget,'RECOVER_HELPER':helper},
+       'api_format_task_20261213.swift':{'API_DECLARATIONS':decls+'\n'+capacity,'API_CONTEXT':context,'API_RUN_STATE':run_state,'NEGOTIATED_METHOD':negotiated},
+    }.items():
+        text=(ROOT/'scripts/fixtures'/name).read_text()
+        for label,actual in values.items():
+            token='/* '+label+' */';assert text.count(token)==1; text=text.replace(token,actual)
+        assert not re.search(r'/\* (?:API_|RECOVER_|TASK_|CAPACITY_|NEGOTIATED_)',text)
+        sources[name]=text
+    return checks,sources,helper,negotiated
+
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--source-only',action='store_true');p.add_argument('--require-native',action='store_true');p.add_argument('--result',type=Path);a=p.parse_args()
+    checks,sources,helper,negotiated=build()
+    result={'source':'PASS','contracts':checks,'native':'NOTRUN','device_tested':False,'real_requests':0,
+            'harness_sha256':{n:hashlib.sha256(s.encode()).hexdigest() for n,s in sources.items()}}
+    rc=0 if a.source_only else 1
+    if a.result:
+        logs=a.result.parent/(a.result.stem+'-logs');logs.mkdir(parents=True,exist_ok=True)
+        for name,s in sources.items():(logs/name).write_text(s)
+    swift=shutil.which('swiftc')
+    if not a.source_only or a.require_native:
+        if not swift:result['reason']='NATIVE_NOTRUN: swiftc unavailable; source checks are not runtime proof'
+        else:
+            result['native']='FAIL'
+            if a.result:a.result.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
+            with tempfile.TemporaryDirectory(prefix='two-issues-') as tmp:
+                tmp=Path(tmp); logs=logs if a.result else tmp
+                for version in ('5','6'):
+                    for name,source in sources.items():
+                        label='swift'+version+'-'+name.removesuffix('.swift');f=tmp/'fixture.swift';exe=tmp/'run';f.write_text(source)
+                        for stage,command in [('build',[swift,'-swift-version',version,'-parse-as-library',str(f),'-o',str(exe)]),('run',[str(exe)])]:
+                            r=subprocess.run(command,capture_output=True,text=True,timeout=120)
+                            (logs/(label+'-'+stage+'.log')).write_text(r.stdout+r.stderr)
+                            assert r.returncode==0,'inspect '+label+'-'+stage
+                            if stage=='run':
+                                marker='CAPACITY_HELPER_NATIVE_PASS cases=16 assertions=35' if 'capacity' in name else 'FORMAT_TASK_NATIVE_PASS cases=10 assertions=22'
+                                assert r.stdout.splitlines().count(marker)==1
+                result['native']='PASS_SWIFT5_SWIFT6';rc=0
+    if a.result:a.result.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
+    print(json.dumps(result,ensure_ascii=False,indent=2));return rc
+if __name__=='__main__':raise SystemExit(main())

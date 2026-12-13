@@ -10,6 +10,24 @@ enum ProviderChatAPIMode: String, Codable, CaseIterable, Sendable {
     case automatic, chatCompletions, responses
 }
 
+// A structured capacity rejection occurs before any stream/parser/tool event.
+// Preserve its sanitized cause through format correction; it is not a format error.
+struct ProviderContextCapacityRejection: LocalizedError, Sendable {
+    let message: String
+    var exposedOutput = false
+    var errorDescription: String? { message }
+    static func matches(status: Int, body: String) -> Bool {
+        guard [400, 413].contains(status), body.utf8.count <= 16_384,
+              let data = body.data(using: .utf8),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let error = root["error"] as? [String: Any] else { return false }
+        return [error["code"], error["type"]].contains {
+            guard let code = $0 as? String else { return false }
+            return code == "context_length_exceeded" || code == "context_window_exceeded"
+        }
+    }
+}
+
 enum ProviderChatAPIError: LocalizedError {
     case unavailable, unverified, correctionFailed, requestScopeChanged, scopeChanged
     var errorDescription: String? {
@@ -150,6 +168,17 @@ final class ProviderChatAPIContext: @unchecked Sendable {
     let credentialFingerprint:String
     let modelId:String
     let initial:ProviderChatAPIFormat
+    private let workingLock = NSLock()
+    private var working: ProviderChatAPIFormat?
+    var workingFormat: ProviderChatAPIFormat? {
+        if let raw = ProviderTurnRun.current?.workingChatFormat(scope),
+           let format = ProviderChatAPIFormat(rawValue: raw) { return format }
+        workingLock.lock(); defer { workingLock.unlock() }; return working
+    }
+    func acceptWorkingFormat(_ format: ProviderChatAPIFormat) {
+        ProviderTurnRun.current?.acceptWorkingChatFormat(format.rawValue, scope: scope)
+        workingLock.lock(); defer { workingLock.unlock() }; working = format
+    }
     let validate:@MainActor () async -> Bool
     init(instance:ProviderInstance,scope:String,configuration:String,credentialFingerprint:String,
          modelId:String,initial:ProviderChatAPIFormat,validate:@escaping @MainActor () async -> Bool) {

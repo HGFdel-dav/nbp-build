@@ -208,6 +208,42 @@ extension AIChatViewModel {
         return true
     }
 
+    /// A structured pre-stream capacity refusal may compact completed history
+    /// once, without re-entering send/resume or executing any old tool again.
+    func recoverContextCapacity(_ rejection: ProviderContextCapacityRejection,
+                                before protectedRawId: String?, taskBudget: ProviderTurnTaskBudget,
+                                run: ProviderTurnRun) async throws {
+        try Task.checkCancellation()
+        guard autoCompactEnabled, !rejection.exposedOutput, !userDidCancel, !pendingModelSwitch,
+              activeTurnRecoveryRun === run, await run.ownsTurn(),
+              let sid = sessionId, let entry = resolveCurrentEntry(),
+              let instance = ProviderConfigStore.shared.instance(for: entry.providerInstanceId),
+              let target = budgetCompactionTarget(before: protectedRawId) else { throw rejection }
+        let binding = ProviderConfigStore.shared.binding(for: sid)
+        let revision = ProviderConfigStore.shared.authRevision
+        let epoch = compactionContinuationEpoch
+        func valid() -> Bool {
+            !Task.isCancelled && !userDidCancel && !pendingModelSwitch && autoCompactEnabled
+                && sessionId == sid && compactionContinuationEpoch == epoch
+                && activeTurnRecoveryRun === run
+                && ProviderConfigStore.shared.authRevision == revision
+                && ProviderConfigStore.shared.binding(for: sid) == binding
+                && ProviderConfigStore.shared.entry(for: entry.id) == entry
+                && ProviderConfigStore.shared.instance(for: instance.id) == instance
+        }
+        guard valid(), taskBudget.takeRecovery() else { throw rejection }
+        let sizeBefore = measureOutboundContextTokens()
+        let outcome = await compactBefore(target.uiId, allowDuringProcessing: true,
+            explicitRawAnchor: target.rawId, validity: valid)
+        try Task.checkCancellation()
+        guard valid(), await run.ownsTurn(), outcome != .cancelled else { throw CancellationError() }
+        guard outcome == .success, measureOutboundContextTokens() < sizeBefore else {
+            if outcome == .failed { armCompactionResume() }
+            throw ProviderContextCapacityRejection(message: rejection.message
+                + "\n自动整理未成功缩短请求，原任务和工具结果保留；未再次发送。")
+        }
+    }
+
     /// Re-derive calibration from the loaded transcript: for each model, the
     /// newest turn that recorded BOTH its report and our estimate of the same
     /// request. Only ratios are carried over, never a raw size, so a compaction

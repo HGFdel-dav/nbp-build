@@ -440,6 +440,19 @@ final class ProviderTurnRun: @unchecked Sendable {
     let usesContinuation: Bool
     let continuationNotice: @MainActor (String, Int, Int) -> Void
     private let lock = NSLock()
+    // Credential/model/config scope -> provisional format, for this task only.
+    // Concrete providers may be rebuilt by the key wrapper between tool rounds.
+    private var workingChatFormats: [String: String] = [:]
+    func workingChatFormat(_ scope: String) -> String? {
+        lock.lock(); defer { lock.unlock() }; return workingChatFormats[scope]
+    }
+    func acceptWorkingChatFormat(_ format: String, scope: String) {
+        guard !scope.isEmpty, scope.utf8.count <= 128,
+              format == "responses" || format == "chatCompletions" else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard workingChatFormats[scope] != nil || workingChatFormats.count < 64 else { return }
+        workingChatFormats[scope] = format
+    }
     private var continuationScopes = Set<String>()
     private var continuationNotices = Set<String>()
     func continuationActive(_ scope: String) -> Bool {

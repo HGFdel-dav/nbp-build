@@ -56,7 +56,11 @@ def project_approved_cumulative(sources, fixture_bytes=CUMULATIVE_BYTES):
         parent=subprocess.check_output(['git','show','50bd2e6753707d8bf1be0427f039aa2eead12fc9:'+path],cwd=ROOT)
         require(hashlib.sha256(parent).hexdigest() == row['parent_sha256'],
                 'Fixed parent source hash mismatch: '+path)
-        prior=before_turn426(path, sources[path], check_file=False)
+        # First remove only the seven exact new API/capacity hunks. Any other
+        # difference is still rejected by the frozen 426/425/original locks below.
+        from test_api_capacity_projection_20261213 import project_new_api_capacity
+        current=project_new_api_capacity(path, sources[path], check_file=False)
+        prior=before_turn426(path, current, check_file=False)
         recovered425=prior
         for index,hunk in enumerate(row['hunks']):
             require(bool(hunk['old']) and bool(hunk['new']) and hunk['old'] != hunk['new'],

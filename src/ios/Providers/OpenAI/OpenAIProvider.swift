@@ -1605,6 +1605,12 @@ final class OpenAIProvider: LLMProvider {
             session.finishTasksAndInvalidate()
             retryRequest?.step("http", http: statusCode)
             diagnoseFailure(.http, response: response as? HTTPURLResponse, responseBody: body)
+            if ProviderTurnRun.current != nil,
+               ProviderContextCapacityRejection.matches(status: statusCode, body: body) {
+                // mapHTTPError already scrubs keys and echoed authentication details.
+                let safe = mapHTTPError(statusCode: statusCode, body: body).errorDescription ?? "context_length_exceeded"
+                throw ProviderContextCapacityRejection(message: safe)
+            }
             if turnCompactionContext != nil, let turnRun = ProviderTurnRun.current, await turnRun.enabled(),
                var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {
                 rejection.responses = isResponsesAPI

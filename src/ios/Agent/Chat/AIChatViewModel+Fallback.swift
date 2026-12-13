@@ -383,6 +383,7 @@ extension AIChatViewModel {
                 // continue loop — will try next entry immediately
             } catch {
                 if error is ProviderTurnLimitRejection { throw error }
+                if error is ProviderContextCapacityRejection { throw error }
                 if error is CancellationError || Task.isCancelled { throw CancellationError() }
                 // Check if group uses "always" fallback strategy — if so, treat all
                 // errors as immediately fallbackable (skip auto-retry on current model).
@@ -491,6 +492,7 @@ extension AIChatViewModel {
                     return stream
                 } catch {
                     if error is ProviderTurnLimitRejection { throw error }
+                if error is ProviderContextCapacityRejection { throw error }
                     if error is CancellationError || Task.isCancelled { throw CancellationError() }
                     // Auto-retry exhausted — attempt group fallback
                     logger.error("🔀ROUTE auto-retry exhausted for entry=\(currentEntryId ?? "nil"), attempting group fallback")

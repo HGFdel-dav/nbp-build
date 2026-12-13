@@ -1,0 +1,43 @@
+{
+  "parent": "10d7a41830a6f1f8c49b99d0344e7c1d9eba40da",
+  "files": {
+    "src/ios/Providers/OpenAI/OpenAIProvider.swift": {
+      "parent_sha256": "00c8c88de247d35b346dcf0c6ba88f0afcb16808d28b359e32ec15e93e2b9fd9",
+      "hunks": [
+        [
+          "            session.finishTasksAndInvalidate()\n            retryRequest?.step(\"http\", http: statusCode)\n            diagnoseFailure(.http, response: response as? HTTPURLResponse, responseBody: body)\n            if ProviderTurnRun.current != nil,\n               ProviderContextCapacityRejection.matches(status: statusCode, body: body) {\n                // mapHTTPError already scrubs keys and echoed authentication details.\n                let safe = mapHTTPError(statusCode: statusCode, body: body).errorDescription ?? \"context_length_exceeded\"\n                throw ProviderContextCapacityRejection(message: safe)\n            }\n            if turnCompactionContext != nil, let turnRun = ProviderTurnRun.current, await turnRun.enabled(),\n               var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {\n                rejection.responses = isResponsesAPI\n",
+          "            session.finishTasksAndInvalidate()\n            retryRequest?.step(\"http\", http: statusCode)\n            diagnoseFailure(.http, response: response as? HTTPURLResponse, responseBody: body)\n            if turnCompactionContext != nil, let turnRun = ProviderTurnRun.current, await turnRun.enabled(),\n               var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {\n                rejection.responses = isResponsesAPI\n"
+        ]
+      ]
+    },
+    "src/ios/Providers/OpenAI/OpenAIAgentProvider.swift": {
+      "parent_sha256": "0d3a923e4575f775a52106f4f69acd56b0e6080ee7434781e6c334487ed2012f",
+      "hunks": [
+        [
+          "                var retried = false\n                var proactiveCompacted = false\n                let initialResponses = provider.chatAPIContext.map {\n                    ($0.workingFormat ?? ProviderChatAPIHistory.shared.cached($0.scope) ?? $0.initial) == .responses\n                } ?? !provider.usesChatCompletionsAPI\n                let initialScope = context.scope(responses: initialResponses)\n                do {\n",
+          "                var retried = false\n                var proactiveCompacted = false\n                let initialResponses = provider.chatAPIContext.map {\n                    (ProviderChatAPIHistory.shared.cached($0.scope) ?? $0.initial) == .responses\n                } ?? !provider.usesChatCompletionsAPI\n                let initialScope = context.scope(responses: initialResponses)\n                do {\n"
+        ],
+        [
+          "                        trace.event(\"verification\", [\"outcome\":\"not_restored\", \"reason\":failure.traceStop,\n                            \"stage\":attempt?.diagnostic().stage ?? \"unknown\", \"retry\":retried ? \"1\":\"0\"])\n                        continuation.finish(throwing: failure.afterOutput(emitted))\n                    } else if var failure = error as? ProviderContextCapacityRejection {\n                        failure.exposedOutput = failure.exposedOutput || emitted\n                        continuation.finish(throwing: failure)\n                    } else if rewriting || retried || run.continuationActive(scope) {\n                        let info = attempt?.diagnostic()\n                        let cause: NSError\n",
+          "                        trace.event(\"verification\", [\"outcome\":\"not_restored\", \"reason\":failure.traceStop,\n                            \"stage\":attempt?.diagnostic().stage ?? \"unknown\", \"retry\":retried ? \"1\":\"0\"])\n                        continuation.finish(throwing: failure.afterOutput(emitted))\n                    } else if rewriting || retried || run.continuationActive(scope) {\n                        let info = attempt?.diagnostic()\n                        let cause: NSError\n"
+        ],
+        [
+          "        let budget=ProviderChatAPIBudget.current ?? ProviderChatAPIBudget()\n        return AsyncThrowingStream { continuation in\n            let worker=ProviderChatAPIBudget.worker {\n                var format=context.workingFormat ?? ProviderChatAPIHistory.shared.cached(context.scope) ?? context.initial\n                var corrected=false\n                func open(_ value:ProviderChatAPIFormat) async throws -> AsyncThrowingStream<AgentStreamEvent,Error> {\n                    if value == .responses {\n",
+          "        let budget=ProviderChatAPIBudget.current ?? ProviderChatAPIBudget()\n        return AsyncThrowingStream { continuation in\n            let worker=ProviderChatAPIBudget.worker {\n                var format=ProviderChatAPIHistory.shared.cached(context.scope) ?? context.initial\n                var corrected=false\n                func open(_ value:ProviderChatAPIFormat) async throws -> AsyncThrowingStream<AgentStreamEvent,Error> {\n                    if value == .responses {\n"
+        ],
+        [
+          "                        do {upstream=try await open(format)}\n                        catch is CancellationError {throw CancellationError()}\n                        catch let error as ProviderTurnLimitRejection { throw error }\n                        catch let error as ProviderContextCapacityRejection { throw error }\n                        catch {throw ProviderChatAPIError.correctionFailed} // No key/group retry explosion.\n                    }\n                    var content=false,completed=false\n",
+          "                        do {upstream=try await open(format)}\n                        catch is CancellationError {throw CancellationError()}\n                        catch let error as ProviderTurnLimitRejection { throw error }\n                        catch {throw ProviderChatAPIError.correctionFailed} // No key/group retry explosion.\n                    }\n                    var content=false,completed=false\n"
+        ],
+        [
+          "                    for try await event in upstream {\n                        try Task.checkCancellation()\n                        switch event {\n                        case .textDelta(let text):\n                            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {\n                                content = true; context.acceptWorkingFormat(format)\n                            }\n                        case .toolUseStart:\n                            // Ephemeral acceptance only; a tool turn is not a persisted success.\n                            context.acceptWorkingFormat(format)\n                        case .done(let reason):\n                            terminal=event\n                            switch reason {\n",
+          "                    for try await event in upstream {\n                        try Task.checkCancellation()\n                        switch event {\n                        case .textDelta(let text): content = content || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty\n                        case .done(let reason):\n                            terminal=event\n                            switch reason {\n"
+        ],
+        [
+          "                    // NO format retry from an error after output/tool events.\n                    if Task.isCancelled {continuation.finish(throwing:CancellationError())}\n                    else if let rejection = error as? ProviderTurnLimitRejection { continuation.finish(throwing: rejection) }\n                    else if let rejection = error as? ProviderContextCapacityRejection { continuation.finish(throwing: rejection) }\n                    else if corrected {continuation.finish(throwing:ProviderChatAPIError.correctionFailed)}\n                    else {continuation.finish(throwing:error)}\n                }\n",
+          "                    // NO format retry from an error after output/tool events.\n                    if Task.isCancelled {continuation.finish(throwing:CancellationError())}\n                    else if let rejection = error as? ProviderTurnLimitRejection { continuation.finish(throwing: rejection) }\n                    else if corrected {continuation.finish(throwing:ProviderChatAPIError.correctionFailed)}\n                    else {continuation.finish(throwing:error)}\n                }\n"
+        ]
+      ]
+    }
+  }
+}

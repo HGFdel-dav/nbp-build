@@ -553,6 +553,10 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                     } catch {
                         if Task.isCancelled { continuation.finish(throwing: CancellationError()); return }
                         if error is ProviderTurnLimitRejection { continuation.finish(throwing: error); return }
+                        if var capacity = error as? ProviderContextCapacityRejection {
+                            capacity.exposedOutput = capacity.exposedOutput || exposed
+                            continuation.finish(throwing: capacity); return
+                        }
                         let kind = MultiKeyFailureKind.classify(error)
                         if await manager.isActiveAsync(for: instanceId) { manager.recordFailure(lease: lease, kind: kind, for: instanceId) }
                         if kind == .network {

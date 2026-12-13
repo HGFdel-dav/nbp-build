@@ -124,7 +124,7 @@ private struct EnvVarExportDocument: FileDocument {
     let text: String
     init(text: String) { self.text = text }
     init(configuration: ReadConfiguration) throws { throw CocoaError(.fileReadUnsupportedScheme) }
-    func fileWrapper(configuration: WriteConfiguration) throws { FileWrapper(regularFileWithContents: Data(text.utf8)) }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: Data(text.utf8)) }
 }
 
 enum EnvVarExportClipboard {

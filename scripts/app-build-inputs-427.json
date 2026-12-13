@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "build": 427,
-  "parent": "d78d34f0fb9f9c88725155e5c2d119c08f520c4a",
+  "parent": "10d7a41830a6f1f8c49b99d0344e7c1d9eba40da",
   "excluded_manifest_path": "scripts/app-build-inputs-427.json",
   "files": {
     ".gitattributes": {
@@ -57,7 +57,7 @@
     ".github/workflows/openminis-app.yml": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "468f8c1e8473a593992c52f166df7a6285e1425c"
+      "git_blob": "a98cf8b524373767842c9a68cfae30a6eeca5c8a"
     },
     ".github/workflows/publish-existing-app394.yml": {
       "mode": "100644",
@@ -9724,6 +9724,21 @@
       "kind": "blob",
       "git_blob": "126f0bf83487889c72fbcfd7ef69ca2fea160d02"
     },
+    "scripts/fixtures/api_capacity_20261213.projection.json": {
+      "mode": "100644",
+      "kind": "blob",
+      "git_blob": "cb059aa6fcc8a1a9d3c6716a1185887ed3b5fe66"
+    },
+    "scripts/fixtures/api_capacity_20261213.swift": {
+      "mode": "100644",
+      "kind": "blob",
+      "git_blob": "af3d5c8de306c1410dabd1c4538b0ede342325d8"
+    },
+    "scripts/fixtures/api_format_task_20261213.swift": {
+      "mode": "100644",
+      "kind": "blob",
+      "git_blob": "7df2198aef976919061d276ddd8cd1c21307ffb3"
+    },
     "scripts/fixtures/auto_compact_continue_20261213.swift": {
       "mode": "100644",
       "kind": "blob",
@@ -11244,6 +11259,16 @@
       "kind": "blob",
       "git_blob": "7140d424b948864839ab423b4645099b59c13244"
     },
+    "scripts/test_api_capacity_20261213.py": {
+      "mode": "100644",
+      "kind": "blob",
+      "git_blob": "6defe74cfd1cf707946b031888ab0473b5aef762"
+    },
+    "scripts/test_api_capacity_projection_20261213.py": {
+      "mode": "100644",
+      "kind": "blob",
+      "git_blob": "2b1e2eaadffa568aaedc868cca6d8a0636cf6ea9"
+    },
     "scripts/test_api_format_inline_20261201.py": {
       "mode": "100644",
       "kind": "blob",
@@ -11302,7 +11327,7 @@
     "scripts/test_batch427_required_gates.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "302cbbd3108c187d2c57ce54f279bbe928beefe2"
+      "git_blob": "d90f1704e397f88511257065a44802e58efd1e1d"
     },
     "scripts/test_chat_api_source_contract_20261127.py": {
       "mode": "100644",
@@ -11457,7 +11482,7 @@
     "scripts/test_continuation_receipt_tail_20261213.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "c1555b33a885c1890c7275b0bbfa5f9e1662dc0c"
+      "git_blob": "fd54599f982cbb7a621559fb898cc4ad762ffc01"
     },
     "scripts/test_crash_ips_160651.py": {
       "mode": "100644",
@@ -12292,7 +12317,7 @@
     "scripts/test_request_failure_diagnostic.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "7282432b9a96d0abddff65d697aade4f1420d905"
+      "git_blob": "3f00cdd0469578800dcb04ac1cc92415b370dcc0"
     },
     "scripts/test_residual_sweep_schedule.py": {
       "mode": "100644",
@@ -12457,7 +12482,7 @@
     "scripts/test_turn_continuation_runtime_20261212.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "358ed7b0318c920eb38ff7a6f7ff79ab3e9f2c96"
+      "git_blob": "122facea63a615b71b7bd330dcd5dc34d67ff0f0"
     },
     "scripts/test_turn_cost_site_160651.py": {
       "mode": "100644",
@@ -16782,7 +16807,7 @@
     "src/ios/Agent/Chat/AIChatViewModel+Compaction.swift": {
       "mode": "100755",
       "kind": "blob",
-      "git_blob": "fdea6750e22e99f2184196b3bf9c9cbf894dbc05"
+      "git_blob": "6606cd0bc243f415e4e23e915a9c9977a7bae331"
     },
     "src/ios/Agent/Chat/AIChatViewModel+ConcurrentTools.swift": {
       "mode": "100644",
@@ -16792,7 +16817,7 @@
     "src/ios/Agent/Chat/AIChatViewModel+Fallback.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "a8faeab6f2042a2c6951832bab554c82edea4276"
+      "git_blob": "bc0f3e227ad17c45c2ff3f66ae6aaa538b7d7242"
     },
     "src/ios/Agent/Chat/AIChatViewModel+FileTools.swift": {
       "mode": "100644",
@@ -16872,7 +16897,7 @@
     "src/ios/Agent/Chat/AIChatViewModel.swift": {
       "mode": "100755",
       "kind": "blob",
-      "git_blob": "8c0856ca36994f80c0eb6622d6654345a37dc823"
+      "git_blob": "8c7bfe83bdde4db5b75136fc7bfa0c01c22a2b89"
     },
     "src/ios/Agent/Chat/AttachmentProcessing.swift": {
       "mode": "100644",
@@ -19807,7 +19832,7 @@
     "src/ios/Providers/AgentProvider.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "eacf6d91d26b0e2e25b13753f25cdaa68b177614"
+      "git_blob": "bf7f4973d5c96faa8283ba4dcb2375cea2fa5df3"
     },
     "src/ios/Providers/Anthropic/AnthropicAgentProvider.swift": {
       "mode": "100644",
@@ -19987,7 +20012,7 @@
     "src/ios/Providers/OpenAI/OpenAIAgentProvider.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "de12f490e9db686a4a80e7c93452633547ca9bfa"
+      "git_blob": "d8e80db5497c85e4a9ef1b878b386ec4c54cbecd"
     },
     "src/ios/Providers/OpenAI/OpenAIModelsAPI.swift": {
       "mode": "100644",
@@ -19997,7 +20022,7 @@
     "src/ios/Providers/OpenAI/OpenAIProvider.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "e52fedfe7c9e8b4bf78bd117075d5e22e6116849"
+      "git_blob": "b6b42d2216fd92b8eaf5eadac30537dd38f1daa0"
     },
     "src/ios/Providers/OpenAI/OpenCodeChannel.swift": {
       "mode": "100644",
@@ -20017,7 +20042,7 @@
     "src/ios/Providers/ProviderChatAPI.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "3a2cb5f2693263fb3c517ed6c422004fbc8e1e70"
+      "git_blob": "802858475ca767f8df8f8a82b37c1e85e6eac7cd"
     },
     "src/ios/Providers/ProviderConfigDB.swift": {
       "mode": "100644",
@@ -20052,7 +20077,7 @@
     "src/ios/Providers/ProviderTurnCompaction.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "d5f62c92758c366ec59beaad56d5f0ba7b423add"
+      "git_blob": "a3b3122b61c441fdb825d0f4f99c195b5a376f01"
     },
     "src/ios/Providers/ProviderTurnContinuationCodec.swift": {
       "mode": "100644",
@@ -21742,7 +21767,7 @@
     "src/ios/Views/Settings/EnvVarTransferViews.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "59a018345e75cd88d5780bfc0ec9d94517ad58c8"
+      "git_blob": "bb53b43c0636a06b1f92608d4f6011e6713819f4"
     },
     "src/ios/Views/Settings/EnvironmentVariablesView.swift": {
       "mode": "100644",

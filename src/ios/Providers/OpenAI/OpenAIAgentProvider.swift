@@ -101,7 +101,7 @@ final class OpenAIAgentProvider: AgentProvider {
                 var retried = false
                 var proactiveCompacted = false
                 let initialResponses = provider.chatAPIContext.map {
-                    (ProviderChatAPIHistory.shared.cached($0.scope) ?? $0.initial) == .responses
+                    ($0.workingFormat ?? ProviderChatAPIHistory.shared.cached($0.scope) ?? $0.initial) == .responses
                 } ?? !provider.usesChatCompletionsAPI
                 let initialScope = context.scope(responses: initialResponses)
                 do {
@@ -378,6 +378,9 @@ final class OpenAIAgentProvider: AgentProvider {
                         trace.event("verification", ["outcome":"not_restored", "reason":failure.traceStop,
                             "stage":attempt?.diagnostic().stage ?? "unknown", "retry":retried ? "1":"0"])
                         continuation.finish(throwing: failure.afterOutput(emitted))
+                    } else if var failure = error as? ProviderContextCapacityRejection {
+                        failure.exposedOutput = failure.exposedOutput || emitted
+                        continuation.finish(throwing: failure)
                     } else if rewriting || retried || run.continuationActive(scope) {
                         let info = attempt?.diagnostic()
                         let cause: NSError
@@ -434,7 +437,7 @@ final class OpenAIAgentProvider: AgentProvider {
         let budget=ProviderChatAPIBudget.current ?? ProviderChatAPIBudget()
         return AsyncThrowingStream { continuation in
             let worker=ProviderChatAPIBudget.worker {
-                var format=ProviderChatAPIHistory.shared.cached(context.scope) ?? context.initial
+                var format=context.workingFormat ?? ProviderChatAPIHistory.shared.cached(context.scope) ?? context.initial
                 var corrected=false
                 func open(_ value:ProviderChatAPIFormat) async throws -> AsyncThrowingStream<AgentStreamEvent,Error> {
                     if value == .responses {
@@ -463,6 +466,7 @@ final class OpenAIAgentProvider: AgentProvider {
                         do {upstream=try await open(format)}
                         catch is CancellationError {throw CancellationError()}
                         catch let error as ProviderTurnLimitRejection { throw error }
+                        catch let error as ProviderContextCapacityRejection { throw error }
                         catch {throw ProviderChatAPIError.correctionFailed} // No key/group retry explosion.
                     }
                     var content=false,completed=false
@@ -470,7 +474,13 @@ final class OpenAIAgentProvider: AgentProvider {
                     for try await event in upstream {
                         try Task.checkCancellation()
                         switch event {
-                        case .textDelta(let text): content = content || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        case .textDelta(let text):
+                            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                content = true; context.acceptWorkingFormat(format)
+                            }
+                        case .toolUseStart:
+                            // Ephemeral acceptance only; a tool turn is not a persisted success.
+                            context.acceptWorkingFormat(format)
                         case .done(let reason):
                             terminal=event
                             switch reason {
@@ -494,6 +504,7 @@ final class OpenAIAgentProvider: AgentProvider {
                     // NO format retry from an error after output/tool events.
                     if Task.isCancelled {continuation.finish(throwing:CancellationError())}
                     else if let rejection = error as? ProviderTurnLimitRejection { continuation.finish(throwing: rejection) }
+                    else if let rejection = error as? ProviderContextCapacityRejection { continuation.finish(throwing: rejection) }
                     else if corrected {continuation.finish(throwing:ProviderChatAPIError.correctionFailed)}
                     else {continuation.finish(throwing:error)}
                 }

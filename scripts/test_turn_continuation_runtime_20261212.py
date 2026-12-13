@@ -38,6 +38,10 @@ def extract(engine, agent):
     # The replay helpers moved beside this branch; retain them byte-for-byte.
     for signature in ('    private static func replayKey(', '    private static func pastCalls('):
         assert branch.count(signature) == 1, 'missing replay helper: ' + signature
+    if 'ProviderContextCapacityRejection' in branch:
+        capacity = declaration((IOS / 'Providers/ProviderChatAPI.swift').read_text(),
+                               'struct ProviderContextCapacityRejection:')
+        actual_engine += '\n' + capacity
     return actual_engine, branch + numbering
 
 

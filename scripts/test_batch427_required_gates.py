@@ -18,6 +18,7 @@ COMMANDS=[
  'python3 scripts/test_turn_continuation_runtime_20261212.py --require-native',
  'python3 scripts/test_auto_compact_continue_20261213.py --require-native --result ci-evidence/batch427/continuation-native.json',
  'python3 scripts/test_continuation_receipt_tail_20261213.py --require-native --result ci-evidence/batch427/receipt-tail-native.json',
+ 'python3 scripts/test_api_capacity_20261213.py --require-native --result ci-evidence/batch427/two-issues-native.json',
 ]
 def gate(text):
  w=yaml.load(text,Loader=yaml.BaseLoader)
