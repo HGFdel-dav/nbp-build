@@ -45,7 +45,11 @@ enum LLMError: Error, Sendable {
     }
 }
 enum ProviderChatAPIFormat: Sendable { case responses, chatCompletions }
-struct ChatContext: Sendable { let scope: String; let initial: ProviderChatAPIFormat }
+struct ChatContext: Sendable {
+    let scope: String
+    let initial: ProviderChatAPIFormat
+    let workingFormat: ProviderChatAPIFormat? = nil
+}
 struct ProviderChatAPIHistory: Sendable {
     static let shared = Self()
     func cached(_ scope: String) -> ProviderChatAPIFormat? { nil }

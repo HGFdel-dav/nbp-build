@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "build": 427,
-  "parent": "10d7a41830a6f1f8c49b99d0344e7c1d9eba40da",
+  "parent": "d3abfc499fca2a8f97405be0000f27e4e3547e3e",
   "excluded_manifest_path": "scripts/app-build-inputs-427.json",
   "files": {
     ".gitattributes": {
@@ -10612,7 +10612,7 @@
     "scripts/fixtures/turn_compaction_20261127.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "9498de2f4eb6a8c38c2b2eb24d9ad9b64a26c3aa"
+      "git_blob": "2b9b3a775170f2caeeff66ee1e957610822627c4"
     },
     "scripts/fixtures/turn_continuation_codec_20261212.swift": {
       "mode": "100644",
@@ -10622,7 +10622,7 @@
     "scripts/fixtures/turn_continuation_runtime_20261212.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "5d1d7fa037063d6f97fb6a7e824e73a868925615"
+      "git_blob": "ea283bd8883768a907999db3e7e2b173a4ba9dc8"
     },
     "scripts/fixtures/turn_retry_entry_20261212.swift": {
       "mode": "100644",

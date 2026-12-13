@@ -13,7 +13,11 @@ enum AgentStreamEvent: Sendable {
 enum ProviderChatAPIError: Error { case scopeChanged }
 enum LLMError: Error { case transientError(message: String, statusCode: Int?) }
 enum ProviderChatAPIFormat { case chatCompletions, responses }
-struct ChatContext { let scope: String; let initial: ProviderChatAPIFormat }
+struct ChatContext {
+    let scope: String
+    let initial: ProviderChatAPIFormat
+    let workingFormat: ProviderChatAPIFormat? = nil
+}
 struct ProviderChatAPIHistory {
     static let shared = Self()
     func cached(_ scope: String) -> ProviderChatAPIFormat? { nil }
