@@ -8207,7 +8207,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         }
                     }
                     logger.info("[ToolLifecycle] DISPATCHED toolId=\(tu.id.prefix(20)) tool=\(tu.name) sid=\(self.sessionId?.prefix(8) ?? "nil") appState=\(UIApplication.shared.applicationState == .active ? "fg" : "bg") suspended=\(self.streamingUIUpdatesSuspended) isProcessing=\(self.isProcessing)")
-                    group.addTask { [weak self] in
+                    group.addTask { [weak self, msgIdx] in
                         guard let self else {
                             // Self torn down mid-batch: synthesize a cancelled outcome
                             let cancelMsg = "<system-reminder>The session was torn down before this tool could execute.</system-reminder>"

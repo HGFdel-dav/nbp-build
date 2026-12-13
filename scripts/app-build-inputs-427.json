@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "build": 427,
-  "parent": "fcdc7e5dde0193671c3a1dd6ac1c87ba528bf5b2",
+  "parent": "d78d34f0fb9f9c88725155e5c2d119c08f520c4a",
   "excluded_manifest_path": "scripts/app-build-inputs-427.json",
   "files": {
     ".gitattributes": {
@@ -16872,7 +16872,7 @@
     "src/ios/Agent/Chat/AIChatViewModel.swift": {
       "mode": "100755",
       "kind": "blob",
-      "git_blob": "df18cc34ecf6c5a483b4441ef6a9a6148863d7d6"
+      "git_blob": "8c0856ca36994f80c0eb6622d6654345a37dc823"
     },
     "src/ios/Agent/Chat/AttachmentProcessing.swift": {
       "mode": "100644",
