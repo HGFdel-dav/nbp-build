@@ -26,7 +26,10 @@ struct AgentMessage: Sendable { let role: Role; let parts: [Part] }
 struct AgentToolDefinition: Sendable {}
 enum ThinkingLevel: Sendable { case off }
 enum AgentStopReason: Sendable { case endTurn, maxTokens, refusal, toolUse }
-enum AgentStreamEvent: Sendable { case textDelta(String), thinkingDelta(String), toolUseStart(String,String), done(AgentStopReason) }
+struct LLMUsage: Sendable {}
+struct ToolCallMetadata: Sendable {}
+struct ReasoningEcho: Sendable {}
+/* API_STREAM_EVENTS */
 struct ProviderTurnLimitRejection: Error {}
 struct FakeError: Error {}
 final class TestProvider: @unchecked Sendable {
@@ -50,11 +53,11 @@ final class FormatEngine: @unchecked Sendable {
         return AsyncThrowingStream { output in
             switch plan {
             case .tools, .partial:
-                output.yield(.textDelta("starting work"));output.yield(.toolUseStart("tool-1","echo"))
+                output.yield(.textDelta("starting work"));output.yield(.contentBlockStart(.toolUse(id:"tool-1",name:"echo")))
                 if case .partial = plan {output.finish(throwing:FakeError());return}
-                output.yield(.done(.toolUse))
-            case .text: output.yield(.textDelta("done"));output.yield(.done(.endTurn))
-            case .thinking: output.yield(.thinkingDelta("hidden"));output.yield(.done(.endTurn))
+                output.yield(.done(stopReason:.toolUse))
+            case .text: output.yield(.textDelta("done"));output.yield(.done(stopReason:.endTurn))
+            case .thinking: output.yield(.thinkingDelta("hidden"));output.yield(.done(stopReason:.endTurn))
             default: preconditionFailure("raw plan")
             }
             output.finish()

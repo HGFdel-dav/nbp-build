@@ -30,7 +30,8 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
         safePrefix && id == "first-user" ? (UUID(), "completed-prefix") : nil
     }
     func measureOutboundContextTokens() -> Int { size }
-    func armCompactionResume() { tickets += 1 }
+    private func armCompactionResume() { tickets += 1 }
+/* CAPACITY_TICKET_BRIDGE */
     func compactBefore(_ id: UUID, allowDuringProcessing: Bool,
                        explicitRawAnchor: String?, validity: (() -> Bool)?) async -> CompactionOutcome {
         precondition(allowDuringProcessing && explicitRawAnchor == "completed-prefix")

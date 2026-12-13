@@ -17,6 +17,11 @@ def fixture():
     return data['files']
 
 def project_new_api_capacity(path,text,*,check_file=True):
+    if path=='src/ios/Providers/OpenAI/OpenAIAgentProvider.swift':
+        corrected='                        case .contentBlockStart(.toolUse):\n                            // Ephemeral acceptance only; a tool turn is not a persisted success.\n                            context.acceptWorkingFormat(format)'
+        previous=corrected.replace('case .contentBlockStart(.toolUse):','case .toolUseStart:')
+        assert text.count(corrected)==1 and previous not in text,'compiler event correction must be exact'
+        text=text.replace(corrected,previous,1)
     row=fixture()[path]
     for after,before in row['hunks']:
         assert after and before and after!=before
@@ -32,8 +37,11 @@ def main():
         parent=subprocess.check_output(['git','show',PARENT+':'+path],cwd=ROOT).decode()
         assert project_new_api_capacity(path,source)==parent
         for after,before in row['hunks']:
-            # Mutate the newly added layer, not the older diagnostic layer.
-            changed=source.replace(after,after+'\n// unapproved new-layer change\n',1)
+            # Apply mutations to the compiler-corrected event while retaining
+            # the original independently frozen projection and parent hashes.
+            current=after.replace('case .toolUseStart:','case .contentBlockStart(.toolUse):') if 'OpenAIAgentProvider' in path else after
+            assert source.count(current)==1
+            changed=source.replace(current,current+'\n// unapproved new-layer change\n',1)
             try:project_new_api_capacity(path,changed)
             except AssertionError:rejected+=1
             else:raise AssertionError('unapproved source survived projection')

@@ -478,7 +478,7 @@ final class OpenAIAgentProvider: AgentProvider {
                             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 content = true; context.acceptWorkingFormat(format)
                             }
-                        case .toolUseStart:
+                        case .contentBlockStart(.toolUse):
                             // Ephemeral acceptance only; a tool turn is not a persisted success.
                             context.acceptWorkingFormat(format)
                         case .done(let reason):

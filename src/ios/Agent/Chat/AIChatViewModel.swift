@@ -3013,6 +3013,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         compactionContinuationEpoch = UUID()
     }
 
+    /// Narrow cross-file entry for a failed capacity summary; all ticket gates stay private.
+    func armContextCapacityResume() {
+        armCompactionResume()
+    }
+
     private func armCompactionResume() {
         guard !Task.isCancelled, !userDidCancel, !pendingModelSwitch,
               helperConfig == nil, remoteDeviceId == nil, let sessionId,

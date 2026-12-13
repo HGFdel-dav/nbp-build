@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "build": 427,
-  "parent": "f94a803b706aab9c998964901de12ca306d8ec98",
+  "parent": "db4db2ecbadb37227eb718e3cde7b39f8bb8fd32",
   "excluded_manifest_path": "scripts/app-build-inputs-427.json",
   "files": {
     ".gitattributes": {
@@ -9732,12 +9732,12 @@
     "scripts/fixtures/api_capacity_20261213.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "af3d5c8de306c1410dabd1c4538b0ede342325d8"
+      "git_blob": "7dd819c66ef1629b7d28c702dc80a1d724a300b3"
     },
     "scripts/fixtures/api_format_task_20261213.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "7df2198aef976919061d276ddd8cd1c21307ffb3"
+      "git_blob": "65ded1e82374dabde4bb3be41bf938f430decc3b"
     },
     "scripts/fixtures/auto_compact_continue_20261213.swift": {
       "mode": "100644",
@@ -11262,12 +11262,12 @@
     "scripts/test_api_capacity_20261213.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "6defe74cfd1cf707946b031888ab0473b5aef762"
+      "git_blob": "4ed17bebf12df61914e34748f7195ae15a6cfd4e"
     },
     "scripts/test_api_capacity_projection_20261213.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "2b1e2eaadffa568aaedc868cca6d8a0636cf6ea9"
+      "git_blob": "24a45ddaf830ea7893e4942b0b8b1574d0b137ff"
     },
     "scripts/test_api_format_inline_20261201.py": {
       "mode": "100644",
@@ -11447,7 +11447,7 @@
     "scripts/test_compact_resume_20261212.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "8190d899293cba9e342a0f60cb69ab2857a49ad4"
+      "git_blob": "fc7c0908c6f06d553b1027939c4978ca33c5b711"
     },
     "scripts/test_compact_summary_recovery_20261128.py": {
       "mode": "100644",
@@ -16807,7 +16807,7 @@
     "src/ios/Agent/Chat/AIChatViewModel+Compaction.swift": {
       "mode": "100755",
       "kind": "blob",
-      "git_blob": "6606cd0bc243f415e4e23e915a9c9977a7bae331"
+      "git_blob": "c9d6d3e4ca01c1958229daa3bbca0b24eb3f362b"
     },
     "src/ios/Agent/Chat/AIChatViewModel+ConcurrentTools.swift": {
       "mode": "100644",
@@ -16897,7 +16897,7 @@
     "src/ios/Agent/Chat/AIChatViewModel.swift": {
       "mode": "100755",
       "kind": "blob",
-      "git_blob": "8c7bfe83bdde4db5b75136fc7bfa0c01c22a2b89"
+      "git_blob": "7aff42025c0de4730dceed57c00b4855509192aa"
     },
     "src/ios/Agent/Chat/AttachmentProcessing.swift": {
       "mode": "100644",
@@ -20012,7 +20012,7 @@
     "src/ios/Providers/OpenAI/OpenAIAgentProvider.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "d8e80db5497c85e4a9ef1b878b386ec4c54cbecd"
+      "git_blob": "ff0a066d8a304db43519bbd330f76c8a65fe7a29"
     },
     "src/ios/Providers/OpenAI/OpenAIModelsAPI.swift": {
       "mode": "100644",

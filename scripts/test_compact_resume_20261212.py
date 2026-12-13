@@ -99,8 +99,17 @@ def contracts(v, c, p):
     gate = function(r, '    func resumeAfterSuccessfulCompaction()')
     schedule = function(r, '    func schedulePostCompactResume()')
     compact_all = function(c, '    func compactAll()')
+    # A narrow cross-file capacity-failure bridge does not add another recovery
+    # path. Require its exact body and failure-only caller before removing it
+    # from the original three-call guard; all original gates remain unchanged.
+    capacity_bridge = (function(v, '    func armContextCapacityResume(')
+                       if '    func armContextCapacityResume(' in v else '')
+    bridge_valid = (not capacity_bridge or
+                    (capacity_bridge == '    func armContextCapacityResume() {\n        armCompactionResume()\n    }'
+                     and c.count('if outcome == .failed { armContextCapacityResume() }') == 1))
+    original_arm_source = v.replace(capacity_bridge, '', 1) if capacity_bridge else v
     return {
-        'arm_only_on_failure': v.count('armCompactionResume()') == 3 and '.summaryFailed, .commitFailed' in v and 'if compactOutcome == .failed {\n                        armCompactionResume()' in v,
+        'arm_only_on_failure': bridge_valid and original_arm_source.count('armCompactionResume()') == 3 and '.summaryFailed, .commitFailed' in v and 'if compactOutcome == .failed {\n                        armCompactionResume()' in v,
         'arm_rejects_cancel_helper_remote': all(x in arm for x in ['!Task.isCancelled', '!userDidCancel', '!pendingModelSwitch', 'helperConfig == nil', 'remoteDeviceId == nil']),
         'ticket_scope_checked': all(x in current for x in ['sessionId == ticket.session', 'learnedTurnRunToken == ticket.run', '== ticket.binding', '== ticket.configRevision', '== ticket.authRevision']),
         'history_carrier_only': all(x in current for x in ['agentHistory.dropFirst(ticket.historyCount).allSatisfy', '$0.role == .assistant && $0.parts.isEmpty', '($0.reasoningContent ?? "").isEmpty', '$0.reasoningEcho == nil', '== ticket.tailRawId', '== ticket.userRawId']),

@@ -238,7 +238,7 @@ extension AIChatViewModel {
         try Task.checkCancellation()
         guard valid(), await run.ownsTurn(), outcome != .cancelled else { throw CancellationError() }
         guard outcome == .success, measureOutboundContextTokens() < sizeBefore else {
-            if outcome == .failed { armCompactionResume() }
+            if outcome == .failed { armContextCapacityResume() }
             throw ProviderContextCapacityRejection(message: rejection.message
                 + "\n自动整理未成功缩短请求，原任务和工具结果保留；未再次发送。")
         }

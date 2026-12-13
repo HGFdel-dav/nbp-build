@@ -16,6 +16,7 @@ def build():
     comp=(IOS/'Agent/Chat/AIChatViewModel+Compaction.swift').read_text()
     fallback=(IOS/'Agent/Chat/AIChatViewModel+Fallback.swift').read_text()
     engine=(IOS/'Providers/ProviderTurnCompaction.swift').read_text()
+    events=(IOS/'Providers/AgentProvider.swift').read_text()
     capacity=declaration(api,'struct ProviderContextCapacityRejection:')
     helper=extract.function(comp,'    func recoverContextCapacity(')
     negotiated=extract.function(agent,'    func streamChatAPINegotiated(')
@@ -40,11 +41,15 @@ def build():
     run_state='\n'.join(extract.function(engine,s) for s in ['    func workingChatFormat(', '    func acceptWorkingChatFormat('])
     checks['key_rebuild_shares_provisional_only']=all(t in context for t in ['ProviderTurnRun.current?.workingChatFormat(scope)','ProviderTurnRun.current?.acceptWorkingChatFormat(format.rawValue, scope: scope)'])
     checks['key_capacity_never_parked']= 'if var capacity = error as? ProviderContextCapacityRejection' in (IOS/'Providers/AgentProvider.swift').read_text()
+    ticket_bridge=extract.function(vm,'    func armContextCapacityResume(')
+    stream_events='\n'.join(declaration(events,s) for s in ['enum AgentStreamEvent:', 'enum AgentBlockStart:'])
+    checks['real_private_ticket_bridge']='armContextCapacityResume()' in helper and 'private func armCompactionResume()' in vm and 'armCompactionResume()' in ticket_bridge
+    checks['real_tool_event_enum']='case .contentBlockStart(.toolUse):' in negotiated and 'case toolUse(id: String, name: String)' in stream_events and 'toolUseStart' not in negotiated
     assert all(checks.values()),checks
     sources={}
     for name,values in {
-       'api_capacity_20261213.swift':{'CAPACITY_TYPE':capacity,'TASK_BUDGET':budget,'RECOVER_HELPER':helper},
-       'api_format_task_20261213.swift':{'API_DECLARATIONS':decls+'\n'+capacity,'API_CONTEXT':context,'API_RUN_STATE':run_state,'NEGOTIATED_METHOD':negotiated},
+       'api_capacity_20261213.swift':{'CAPACITY_TYPE':capacity,'TASK_BUDGET':budget,'CAPACITY_TICKET_BRIDGE':ticket_bridge,'RECOVER_HELPER':helper},
+       'api_format_task_20261213.swift':{'API_DECLARATIONS':decls+'\n'+capacity,'API_CONTEXT':context,'API_RUN_STATE':run_state,'API_STREAM_EVENTS':stream_events,'NEGOTIATED_METHOD':negotiated},
     }.items():
         text=(ROOT/'scripts/fixtures'/name).read_text()
         for label,actual in values.items():
@@ -73,8 +78,18 @@ def main():
                 tmp=Path(tmp); logs=logs if a.result else tmp
                 for version in ('5','6'):
                     for name,source in sources.items():
-                        label='swift'+version+'-'+name.removesuffix('.swift');f=tmp/'fixture.swift';exe=tmp/'run';f.write_text(source)
-                        for stage,command in [('build',[swift,'-swift-version',version,'-parse-as-library',str(f),'-o',str(exe)]),('run',[str(exe)])]:
+                        label='swift'+version+'-'+name.removesuffix('.swift');f=tmp/'fixture.swift';exe=tmp/'run'
+                        compile_files=[str(f)]
+                        if 'capacity' in name:
+                            # Match the App's file boundary: the private ticket method
+                            # lives with its bridge; recovery is compiled in another file.
+                            assert source.count(helper)==1
+                            f.write_text(source.replace(helper,'',1))
+                            extension=tmp/'CapacityRecovery.swift'
+                            extension.write_text('import Foundation\nextension CapacityVM {\n'+helper+'\n}\n')
+                            compile_files.append(str(extension))
+                        else:f.write_text(source)
+                        for stage,command in [('build',[swift,'-swift-version',version,'-parse-as-library',*compile_files,'-o',str(exe)]),('run',[str(exe)])]:
                             r=subprocess.run(command,capture_output=True,text=True,timeout=120)
                             (logs/(label+'-'+stage+'.log')).write_text(r.stdout+r.stderr)
                             assert r.returncode==0,'inspect '+label+'-'+stage
