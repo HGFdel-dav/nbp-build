@@ -26,6 +26,11 @@ def extract(engine, agent):
     old = 'static let shared = ProviderTurnHistory()'
     assert actual_engine.count(old) == 1
     actual_engine = actual_engine.replace(old, 'static let shared = ProviderTurnHistory(defaults: RuntimeStorage.defaults)')
+    # A partial engine slice must never leave the new run budget as a missing
+    # fixture dependency. Compile the exact production declaration, not a stub.
+    from test_turn_retry_entry_20261212 import declaration
+    budget = declaration(engine, 'final class ProviderTurnTaskBudget:')
+    assert actual_engine.count(budget) == 1, 'production task budget omitted from engine slice'
     start = agent.index('    func streamAgentMessageClamped(')
     end = agent.index('    private func streamAgentMessageUncompacted(', start)
     numbering = agent[agent.index('    static func syntheticItemID('):agent.index('    private static func capResponsesId(')]

@@ -38,6 +38,7 @@ final class CompactLifecycleTrace: @unchecked Sendable {
 }
 /* ACTUAL_REJECTION */
 /* ACTUAL_REQUEST */
+/* ACTUAL_TASK_BUDGET */
 /* ACTUAL_RUN */
 
 @MainActor final class ProviderConfigStore {

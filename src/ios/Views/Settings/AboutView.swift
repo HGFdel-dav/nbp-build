@@ -9,10 +9,6 @@ struct AboutView: View {
     @ObservedObject private var updater = UpdateChecker.shared
     @AppStorage("update.autoCheck") private var autoCheckEnabled = true
     @State private var confirmUpdateInstall = false
-    @State private var confirmPrivateUpdateAuthorization = false
-    @State private var privateUpdateAuthorized = PrivateUpdateAuthorization.isAuthorized
-    @State private var privateUpdateAuthError: String?
-    @State private var proposedUpdateCredential: PrivateUpdateAuthorization.Candidate?
 
     /// [T-version-display] Shows ONLY the marketing version ("1.15").
     ///
@@ -164,22 +160,6 @@ struct AboutView: View {
             // block swapping between "available" and "downloading" does not move
             // anything under the user's finger.
             Section {
-                HStack {
-                    Label("私有更新授权", systemImage: "lock.shield")
-                    Spacer()
-                    Button(privateUpdateAuthorized ? "撤销授权" : "允许本机授权") {
-                        if privateUpdateAuthorized {
-                            if PrivateUpdateAuthorization.revoke() {
-                                updater.privateAuthorizationChanged(); privateUpdateAuthorized = false
-                            } else { privateUpdateAuthError = "撤销未能持久保存，当前访问已暂停，请重试。" }
-                        } else {
-                            proposedUpdateCredential = PrivateUpdateAuthorization.candidate()
-                            if proposedUpdateCredential == nil { privateUpdateAuthError = "请先确认本机唯一且已启用的 GITHUB_TOKEN；无需在聊天中发送令牌。" }
-                            else { confirmPrivateUpdateAuthorization = true }
-                        }
-                    }.buttonStyle(.borderless)
-                }
-                NavigationLink("管理本机 GitHub 授权") { EnvironmentVariablesView() }
                 updateStateRow
                 HStack {
                     Label {
@@ -218,34 +198,11 @@ struct AboutView: View {
         .navigationTitle("About")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            privateUpdateAuthorized = PrivateUpdateAuthorization.isAuthorized
             updater.autoCheckIfDue(enabled: autoCheckEnabled)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("com.openminis.private-update-credential.changed"))) { _ in
-            privateUpdateAuthorized = PrivateUpdateAuthorization.isAuthorized
-        }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("com.openminis.private-update-authorization.changed"))) { _ in
-            privateUpdateAuthorized = PrivateUpdateAuthorization.isAuthorized
         }
         .onChange(of: autoCheckEnabled) { enabled in
             if enabled { updater.check(manual: true) }
         }
-        .alert("允许私有应用更新？", isPresented: $confirmPrivateUpdateAuthorization) {
-            Button("取消", role: .cancel) { }
-            Button("允许并检查更新") {
-                do {
-                    guard let chosen = proposedUpdateCredential else { throw PrivateUpdateError.consentRequired }
-                    try PrivateUpdateAuthorization.enableAfterExplicitConsent(to: chosen)
-                    proposedUpdateCredential = nil
-                    privateUpdateAuthorized = true
-                    updater.privateAuthorizationChanged()
-                    updater.check(manual: true)
-                } catch { privateUpdateAuthError = "无法使用本机 GitHub 授权；请在环境变量中确认唯一且已启用的 GITHUB_TOKEN，再重试。" }
-            }
-        } message: { Text(PrivateUpdateAuthorization.consentText) }
-        .alert("私有更新授权", isPresented: Binding(get: { privateUpdateAuthError != nil }, set: { if !$0 { privateUpdateAuthError = nil } })) {
-            Button("好") { privateUpdateAuthError = nil }
-        } message: { Text(privateUpdateAuthError ?? "授权未完成") }
         .alert("安装更新？", isPresented: $confirmUpdateInstall) {
             Button("取消", role: .cancel) { }
             Button("交给 TrollStore") { updater.installDownloaded() }
@@ -548,6 +505,11 @@ final class UpdateChecker: ObservableObject {
             manifest = cached
             ipaURL = url
             showManifest()
+        } else {
+            // Never retain a previous credential's private cache on cold launch.
+            for key in [Self.cachedManifestKey, Self.cachedIPAURLKey, Self.cachedAuthorizationKey] {
+                defaults.removeObject(forKey: key)
+            }
         }
         downloadObservation = UpdateDownloadCoordinator.shared.$state.sink { [weak self] state in
             self?.acceptDownloadState(state)
@@ -560,7 +522,7 @@ final class UpdateChecker: ObservableObject {
     /// Used from launch, foreground, Settings and About. Cached results survive
     /// the daily throttle; failures retry after five minutes, not after a day.
     func autoCheckIfDue(enabled: Bool) {
-        guard PrivateUpdateAuthorization.isAuthorized else { return }
+        guard enabled else { return }
         let defaults = UserDefaults.standard
         let sameBuild = defaults.integer(forKey: Self.checkedBuildKey) == build
         guard UpdateCheckSchedule.shouldCheck(enabled: enabled,
@@ -757,7 +719,7 @@ final class UpdateChecker: ObservableObject {
         installID = id
         let credential: PrivateUpdateCredential
         do { credential = try PrivateUpdateAuthorization.snapshot() }
-        catch { phase = .failed(title: "需要私有更新授权", message: "请在应用更新中重新允许本机 GitHub 授权。"); return }
+        catch { phase = .failed(title: "无法使用更新凭据", message: Self.errorText(error)); return }
         retryAction = .install
         phase = .verifying
         verificationTask = Task { [weak self] in
@@ -813,8 +775,8 @@ final class UpdateChecker: ObservableObject {
         cancel()
         manifest = nil; ipaURL = nil; hasUpdate = false; isLatest = false
         let defaults = UserDefaults.standard
-        for key in [Self.cachedManifestKey,Self.cachedIPAURLKey,Self.cachedAuthorizationKey,Self.lastCheckKey,Self.checkedBuildKey] { defaults.removeObject(forKey: key) }
-        phase = .idle
+        for key in [Self.cachedManifestKey,Self.cachedIPAURLKey,Self.cachedAuthorizationKey,Self.lastCheckKey,Self.checkedBuildKey,Self.pendingBuildKey] { defaults.removeObject(forKey: key) }
+        phase = .failed(title: "更新凭据已失效", message: "本机更新凭据已更改或不可用，旧下载和缓存已清理。请确认唯一且已启用的 GITHUB_TOKEN 后重新检查更新；不会匿名下载。")
     }
 
     func cancel() {
@@ -953,7 +915,7 @@ final class UpdateChecker: ObservableObject {
 
     private static func errorText(_ error: Error) -> String {
         if let error = error as? UpdateError { return error.text }
-        if error is PrivateUpdateError { return "请在应用更新中允许本机 GitHub 授权，并确认该账号有私有仓库读取权限。" }
+        if let error = error as? PrivateUpdateError { return error.errorDescription ?? "本机更新凭据无法使用。" }
         if let error = error as? URLError {
             switch error.code {
             case .timedOut: return "网络请求超时，请重试"
@@ -1660,7 +1622,7 @@ enum PrivateUpdateURLPolicy {
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
               c.scheme == "https", c.host == "release-assets.githubusercontent.com",
               c.user == nil, c.password == nil, c.port == nil, c.fragment == nil,
-              c.percentEncodedPath.hasPrefix("/github-production-release-asset/"),
+              c.percentEncodedPath.hasPrefix("/github-production-release-asset/\(repositoryID)/"),
               !c.percentEncodedPath.contains("%"), !c.percentEncodedPath.contains("\\"),
               !c.percentEncodedPath.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
               let query = c.percentEncodedQuery, !query.isEmpty,
@@ -1669,8 +1631,11 @@ enum PrivateUpdateURLPolicy {
               items.contains(where: { $0.name == "sig" && !($0.value ?? "").isEmpty }),
               items.contains(where: { $0.name == "se" && !($0.value ?? "").isEmpty }),
               items.contains(where: { $0.name == "spr" && $0.value == "https" }) else { return false }
-        // Deliberately ONLY this current GitHub release-asset host. No suffix match,
-        // github.com web URL, raw.githubusercontent.com, objects host, or user input.
+        // Deliberately ONLY this current GitHub release-asset host and repository ID.
+        // Do not allow an API bearer disguised as a CDN query parameter.
+        let signedFields: Set<String> = ["sp", "sv", "sr", "spr", "se", "st", "skoid", "sktid",
+                                         "skt", "ske", "sks", "skv", "sig", "jwt", "rsct", "rscd"]
+        guard items.allSatisfy({ signedFields.contains($0.name) }) else { return false }
         return !c.percentEncodedPath.hasSuffix("/")
     }
 
@@ -1700,15 +1665,26 @@ enum PrivateUpdateURLPolicy {
 /// delegate. Background sessions follow Apple's documented redirect behavior;
 /// they only receive the bearer-free signed capability, never API headers.
 
-enum PrivateUpdateError: Error { case address, consentRequired, credentialChanged, unverified, account, storage }
+enum PrivateUpdateError: Error, LocalizedError {
+    case address, credentialUnavailable, credentialChanged, unverified, account
+    var errorDescription: String? {
+        switch self {
+        case .credentialUnavailable: return "无法使用本机更新凭据：需要唯一且已启用、有效的 GITHUB_TOKEN。不会匿名下载。"
+        case .credentialChanged: return "本机更新凭据已更改，旧下载已失效，请重新检查更新。"
+        case .unverified: return "尚未核验更新账号及私有仓库读取权限，请重新检查更新。"
+        case .account: return "更新账号或原私有仓库权限不符，已停止访问。"
+        case .address: return "私有更新地址不在允许范围。"
+        }
+    }
+}
 typealias PrivateUpdateCredential = PrivateUpdateAuthorization.Snapshot
 
 @MainActor
 enum PrivateUpdateAuthorization {
     typealias Failure = PrivateUpdateError
     static let tokenKey = "GITHUB_TOKEN"
-    // This text belongs in an explicit, affirmative UI sheet; NOT an OAuth login.
-    static let consentText = "允许应用内更新使用本机已保存的 GITHUB_TOKEN？仅用于验证 Niubiprass 账户及私有仓库 Niubiprass/OpenMinis 的读取权限、检查 beta 更新并下载 IPA。不会打开 GitHub 网页或使用浏览器 Cookie。可随时撤销；令牌更换后需重新允许。这不是 GitHub OAuth 登录。"
+    // This update use is already authorized by the user. The saved app credential
+    // is still required; legacy updater-specific consent is neither read nor written.
 
     struct Candidate: Equatable { let key: String; let entryID: String }
     struct Snapshot: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
@@ -1720,12 +1696,10 @@ enum PrivateUpdateAuthorization {
         var description: String { "<private-update-credential redacted>" }
         var debugDescription: String { description }
     }
-    private struct Consent: Codable {
-        let key: String
+    private struct Binding: Equatable {
         let entryID: String
         let fingerprint: String
         let credentialRevision: String
-        var accountID: Int64?
     }
     private struct User: Decodable { let id: Int64; let login: String }
     private struct Repository: Decodable {
@@ -1741,23 +1715,12 @@ enum PrivateUpdateAuthorization {
     }
     private(set) static var generation = UUID()
     private static var verifiedGeneration: UUID?
-    private static var blocked = false
+    private static var activeBinding: Binding?
+    private static var verifiedAccountID: Int64?
     /// Wire to cancel check/download Tasks AND URLSessionTasks, remove staged IPA,
     /// clear private manifests/asset IDs and any pending install context.
     static var onInvalidated: (() -> Void)?
 
-    /// UI hint only: reads consent and metadata, not the token. Snapshot is the gate.
-    static var isAuthorized: Bool {
-        guard !blocked, let consent = try? readConsent(), let chosen = candidate() else { return false }
-        return consent.key == chosen.key && consent.entryID == chosen.entryID && consent.credentialRevision == credentialRevision
-    }
-    static func authorizeLocalCredential() throws {
-        guard let chosen = candidate() else { throw Failure.consentRequired }
-        try enableAfterExplicitConsent(to: chosen)
-    }
-    @discardableResult static func revoke() -> Bool {
-        do { try clear(); return true } catch { return false }
-    }
     static func isCurrent(_ context: PrivateUpdateCredential) -> Bool {
         do { try requireCurrent(context); return true } catch { return false }
     }
@@ -1770,46 +1733,23 @@ enum PrivateUpdateAuthorization {
         return Candidate(key: entry.key, entryID: entry.id)
     }
 
-    /// Call ONLY inside the affirmative consent button handler, never on appear,
-    /// auto-check, an already-set toggle, or a successful network response.
-    static func enableAfterExplicitConsent(to chosen: Candidate) throws {
-        guard candidate() == chosen, chosen.key == Self.tokenKey else { throw Failure.consentRequired }
-        let revision = credentialRevision
-        let token = try readToken(for: chosen)
-        guard revision == credentialRevision else { throw Failure.credentialChanged }
-        let consent = Consent(key: chosen.key, entryID: chosen.entryID,
-                              fingerprint: Self.fingerprint(token), credentialRevision: revision, accountID: nil)
-        try Self.writeConsent(consent)
-        blocked = false
-        invalidateContext()
-    }
-
-    /// Does not delete/change GITHUB_TOKEN itself. Error means persisted removal
-    /// failed; UI must report/retry it, not claim a durable successful revocation.
-    static func clear() throws {
-        blocked = true
-        invalidateContext()
-        let status = SecItemDelete(Self.keychainQuery as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.storage }
-        if let _ = try readConsent() { throw Failure.storage }
-    }
-
+    /// Reuse only the app's one enabled credential. No second consent record and
+    /// no shell environment, anonymous fallback, or automatic alternate key.
     static func snapshot() throws -> Snapshot {
-        guard !blocked else { throw Failure.consentRequired }
-        let loaded: Consent?
-        do { loaded = try Self.readConsent() }
-        catch { invalidateContext(); throw Failure.storage }
-        guard let consent = loaded else { invalidateContext(); throw Failure.consentRequired }
         let revision = credentialRevision
-        guard let chosen = candidate(), consent.key == chosen.key, consent.entryID == chosen.entryID,
-              consent.credentialRevision == revision else {
-            try? clear(); throw Failure.credentialChanged
+        guard let chosen = candidate() else {
+            invalidateContext(); throw Failure.credentialUnavailable
         }
         let token: String
         do { token = try readToken(for: chosen) }
-        catch { try? clear(); throw Failure.credentialChanged }
+        catch { invalidateContext(); throw Failure.credentialUnavailable }
+        guard candidate() == chosen, revision == credentialRevision else {
+            invalidateContext(); throw Failure.credentialChanged
+        }
         let fingerprint = Self.fingerprint(token)
-        guard consent.fingerprint == fingerprint, revision == credentialRevision else { try? clear(); throw Failure.credentialChanged }
+        let binding = Binding(entryID: chosen.entryID, fingerprint: fingerprint, credentialRevision: revision)
+        if let activeBinding, activeBinding != binding { invalidateContext() }
+        activeBinding = binding
         return Snapshot(token: token, fingerprint: fingerprint, entryID: chosen.entryID, generation: generation, credentialRevision: revision)
     }
 
@@ -1846,13 +1786,11 @@ enum PrivateUpdateAuthorization {
             guard user.id > 0, user.login == PrivateUpdateURLPolicy.owner,
                   repo.id == PrivateUpdateURLPolicy.repositoryID, repo.private,
                   repo.full_name == PrivateUpdateURLPolicy.repository, repo.permissions.pull,
-                  var consent = try Self.readConsent(),
-                  consent.accountID == nil || consent.accountID == user.id else { throw Failure.account }
-            consent.accountID = user.id
-            try Self.writeConsent(consent)
+                  verifiedAccountID == nil || verifiedAccountID == user.id else { throw Failure.account }
+            verifiedAccountID = user.id
             verifiedGeneration = generation
         } catch {
-            try? clear()
+            invalidateContext()
             throw Failure.account
         }
     }
@@ -1860,55 +1798,27 @@ enum PrivateUpdateAuthorization {
     /// Local saves/deletes/activation and sync writes advance a persisted
     /// credential revision and notify the updater. Foreground/current checks
     /// additionally catch external Keychain replication at the next boundary.
-    static func refresh() { do { _ = try snapshot() } catch { invalidateContext() } }
+    static func refresh() { _ = try? snapshot() }
+    static func rejectServerCredential() { invalidateContext() }
 
     private static func readToken(for candidate: Candidate) throws -> String {
         guard Self.candidate() == candidate,
               let token = EnvVarStore.shared.value(forKey: Self.tokenKey),
               !token.isEmpty, token.utf8.count <= 4096,
-              token.utf8.allSatisfy({ (33...126).contains($0) }) else { throw Failure.consentRequired }
+              token.utf8.allSatisfy({ (33...126).contains($0) }) else { throw Failure.credentialUnavailable }
         return token
     }
     private static func fingerprint(_ token: String) -> String {
         SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
     }
     private static func invalidateContext() {
+        guard activeBinding != nil || verifiedGeneration != nil else { return }
+        activeBinding = nil
         generation = UUID()
         verifiedGeneration = nil
+        verifiedAccountID = nil
         NotificationCenter.default.post(name: Notification.Name("com.openminis.private-update-authorization.changed"), object: nil)
         onInvalidated?()
-    }
-    private static var keychainQuery: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "com.openminis.private-update-consent.v1",
-         kSecAttrAccount as String: "local-github-token-consent",
-         kSecAttrSynchronizable as String: false]
-    }
-    private static func readConsent() throws -> Consent? {
-        var query = keychainQuery
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data,
-              let consent = try? JSONDecoder().decode(Consent.self, from: data) else { throw Failure.storage }
-        return consent
-    }
-    private static func writeConsent(_ consent: Consent) throws {
-        let attrs: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(consent),
-                                   kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-        var status = SecItemUpdate(keychainQuery as CFDictionary, attrs as CFDictionary)
-        if status == errSecItemNotFound {
-            var query = keychainQuery
-            query.merge(attrs) { _, new in new }
-            status = SecItemAdd(query as CFDictionary, nil)
-        }
-        guard status == errSecSuccess,
-              let saved = try readConsent(), saved.key == consent.key,
-              saved.entryID == consent.entryID, saved.fingerprint == consent.fingerprint,
-              saved.credentialRevision == consent.credentialRevision,
-              saved.accountID == consent.accountID else { throw Failure.storage }
     }
 }
 
@@ -2006,7 +1916,7 @@ private enum PrivateUpdateAPI {
         guard allowed else {
             throw UpdateError("私有更新地址不在允许范围")
         }
-        if let credential, !PrivateUpdateAuthorization.isCurrent(credential) { throw UpdateError("更新授权已更改，请重新授权") }
+        if let credential, !PrivateUpdateAuthorization.isCurrent(credential) { throw UpdateError("更新凭据已更改，请重新检查更新") }
         var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25)
         r.httpShouldHandleCookies = false
         r.httpMethod = head ? "HEAD" : "GET"
@@ -2019,8 +1929,12 @@ private enum PrivateUpdateAPI {
         }
         let result = try await PrivateUpdateHTTP(limit: limit).execute(r)
         try Task.checkCancellation()
+        if credential != nil, [401, 403, 404].contains(result.1.statusCode) {
+            PrivateUpdateAuthorization.rejectServerCredential()
+            throw UpdateError("更新凭据已失效或没有原私有仓库权限，已停止访问；不会匿名下载。", retryAfter: UpdateHTTPPolicy.retryAfter(result.1, now: Date()))
+        }
         guard result.1.url == url else { throw UpdateError("私有更新响应地址已变化") }
-        if let credential, !PrivateUpdateAuthorization.isCurrent(credential) { throw UpdateError("更新授权已更改，请重新授权") }
+        if let credential, !PrivateUpdateAuthorization.isCurrent(credential) { throw UpdateError("更新凭据已更改，请重新检查更新") }
         return result
     }
     static func checkedJSON<T: Decodable>(_ url: URL, credential: PrivateUpdateCredential, as type: T.Type) async throws -> T {
@@ -2050,9 +1964,11 @@ private enum PrivateUpdateAPI {
         }
         return a
     }
-    static func location(_ response: HTTPURLResponse) throws -> URL {
+    static func location(_ response: HTTPURLResponse, credential: PrivateUpdateCredential) throws -> URL {
         guard [301,302,303,307,308].contains(response.statusCode),
               let text = response.value(forHTTPHeaderField: "Location"), let url = URL(string: text),
+              !text.contains(credential.token),
+              !(text.removingPercentEncoding ?? text).contains(credential.token),
               PrivateUpdateURLPolicy.isCDN(url) else { throw UpdateError("未取得安全的私有安装包下载地址") }
         return url
     }
@@ -2061,7 +1977,7 @@ private enum PrivateUpdateAPI {
         let (b,r) = try await request(url, credential: credential, accept: "application/octet-stream", limit: limit)
         if r.statusCode == 200 { return b }
         if [301,302,303,307,308].contains(r.statusCode) {
-            let url = try location(r)
+            let url = try location(r, credential: credential)
             let (data,response) = try await request(url, credential: nil, accept: "application/octet-stream", limit: limit)
             try UpdateHTTPPolicy.requireOK(response, stage: "读取私有版本清单")
             guard PrivateUpdateAuthorization.isCurrent(credential) else { throw UpdateError("更新授权已失效") }
@@ -2088,7 +2004,7 @@ private enum PrivateUpdateAPI {
         if r.statusCode == 401 || r.statusCode == 403 || r.statusCode == 404 {
             try UpdateHTTPPolicy.requireOK(r, stage: "授权私有安装包")
         }
-        let signedURL = try location(r)
+        let signedURL = try location(r, credential: credential)
         // Apple background sessions follow redirects without consulting their
         // delegate. Before handing over a token-free capability, require the
         // official CDN HEAD to be 200 with exact size; recheck final response too.

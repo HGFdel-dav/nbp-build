@@ -815,7 +815,7 @@ private struct PersonaEditorView: View {
                     Text(AppLocalized("人格提示词"))
                 } footer: {
                     if isOverLimit {
-                        Text(AppLocalized("提示词超过 2000 tokens，请缩短。"))
+                        Text(AppLocalized("Over limit: \(SoulStore.tokenCount(bodyText)) / \(SoulStore.bodyTokenLimit) tokens. Each CJK character and each Latin word counts as one."))
                             .foregroundStyle(.red)
                     } else {
                         Text(AppLocalized("只写说话方式、立场和语气；不要写“你是某某”的身份句。"))

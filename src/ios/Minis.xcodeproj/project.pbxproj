@@ -7,20 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		BE1611161000000000000001 /* MiniSightWakeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE1611161000000000000002 /* MiniSightWakeController.swift */; };
-		E5MPG001 /* ModelPagination.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MPG002 /* ModelPagination.swift */; };
 		160649A00000000000000001 /* MemoryDocumentStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 160649A00000000000000002 /* MemoryDocumentStore.swift */; };
 		160649A00000000000000003 /* ScopedMemoryLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 160649A00000000000000004 /* ScopedMemoryLibraryView.swift */; };
-		IOS15COMPAT0000000000000B /* iOS15Compat.swift in Sources */ = {isa = PBXBuildFile; fileRef = IOS15COMPAT0000000000000A /* iOS15Compat.swift */; };
-		E5QSRCH01 /* ChatSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QSRCH01R /* ChatSearchView.swift */; };
-		E5SCHED01 /* ScheduledTasksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SCHED01R /* ScheduledTasksView.swift */; };
-		E5QCARD01 /* QuestionCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QCARD01R /* QuestionCardView.swift */; };
-		E5QEXPT01 /* ChatExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QEXPT01R /* ChatExportView.swift */; };
-		E5QREL01 /* RelayQuotaProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QREL01R /* RelayQuotaProtocol.swift */; };
-		E5SACC01 /* SubscriptionAccounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SACC01R /* SubscriptionAccounts.swift */; };
-		E5SCHK01 /* SubscriptionCheckinCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SCHK01R /* SubscriptionCheckinCoordinator.swift */; };
-		E5QQUOT01 /* ProviderQuotaService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QQUOT01R /* ProviderQuotaService.swift */; };
-
+		20176A14369C3E928DDE3B4C /* MiniSightVoiceBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03083761BE7ABA94B4DD74A4 /* MiniSightVoiceBridge.swift */; };
 		21FED4B7BB6F6D9476C9992E /* VoiceProvider+System.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88993FC8E3F0199C6638F664 /* VoiceProvider+System.swift */; };
 		241D530017827D7F0EB604DE /* VoiceProviderFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2941B643B8A2F048A2B154E /* VoiceProviderFactory.swift */; };
 		2A4FD49F872431D703328384 /* VoiceOutputPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 424510790AF3FB2452D3CCE3 /* VoiceOutputPlayer.swift */; };
@@ -28,16 +17,23 @@
 		33643CC21B9402F949D76C3C /* VoiceProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84758F712C9B9178FA9D0EF2 /* VoiceProvider.swift */; };
 		38F28509AFBC2153A7C85E85 /* VoiceInputPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8AB343B6D865C37CC5E9EDB /* VoiceInputPanel.swift */; };
 		4123A4B6761EBBE587AE11C6 /* GroupSlotPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F5379380323FA8C6477708C /* GroupSlotPicker.swift */; };
+		466E17167A46E893F5E31666 /* ChatSearchMarkdownText.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFD2AD6B057EA5FDE6601143 /* ChatSearchMarkdownText.swift */; };
+		4747D26C804CC6201A3E41DD /* MiniSightBlip.m in Sources */ = {isa = PBXBuildFile; fileRef = 2027A85A60830ED6F755AABD /* MiniSightBlip.m */; };
 		489FD1413F4EE806C3F0C713 /* VoiceProviderResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86DD7E40E65177AB39C55882 /* VoiceProviderResolver.swift */; };
 		52535805A60BA4B26902EAFA /* VoiceInputModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 535D58AA5C4B7B563E4C8821 /* VoiceInputModels.swift */; };
 		52F76965817EDFB2E37E8220 /* InlineVoiceInputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D1A2B7331C508B0D3E77D28 /* InlineVoiceInputView.swift */; };
 		57E63023C8A9A3C505DF411B /* VoiceActivityDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7E2CB0D0D63E6D6FDB45568 /* VoiceActivityDetector.swift */; };
+		5A4318BD2D1F837735FAA183 /* MiniSightHomePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E68D884EB9F8A75C624AD5E /* MiniSightHomePage.swift */; };
 		5EF8347C1EAA0066EFF631F8 /* GroupVoiceModelsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0ED149397BEA7E0408C92688 /* GroupVoiceModelsView.swift */; };
 		77BB9741AB0EFC449FDBDFED /* VoiceWaveformView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16FF3462D09402F14B610CD6 /* VoiceWaveformView.swift */; };
 		7A49962E84F115865D41B933 /* AudioSessionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE154CF628D8699BD99CF9CB /* AudioSessionCoordinator.swift */; };
 		891443CAA4679D09A6D32AE4 /* RealTimeCutVADLibrary in Frameworks */ = {isa = PBXBuildFile; productRef = C42120806C66A2C804F89620 /* RealTimeCutVADLibrary */; };
 		8B886DA8A270E8FB58A9A1FA /* SpeechPlayerControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A302B074A0BE0AFED8EC7E9 /* SpeechPlayerControl.swift */; };
+		9BB3E4E0A4507E6D13ADA5BA /* ContentDirection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 463EB6CE46FA86ADD929FB40 /* ContentDirection.swift */; };
 		A11Y0001 /* ChatAccessibilityAnnouncer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11Y0002 /* ChatAccessibilityAnnouncer.swift */; };
+		A15E9A170000000000000001 /* MiniSightSignal.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15E9A170000000000000002 /* MiniSightSignal.swift */; };
+		A15E9A170000000000000003 /* MiniSightHostAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15E9A170000000000000004 /* MiniSightHostAdapter.swift */; };
+		A15E9A180000000000000001 /* MSApprovalSummaryBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = A15E9A180000000000000002 /* MSApprovalSummaryBridge.m */; };
 		A1B2C3D4E5F60718293A4B5C /* SystemVoiceCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* SystemVoiceCatalog.swift */; };
 		AA0838A02F3B941A00049557 /* AboutView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0838A12F3B941A00049557 /* AboutView.swift */; };
 		AA0838C02F3B941A00049557 /* RootfsResetButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0838BF2F3B941A00049557 /* RootfsResetButton.swift */; };
@@ -72,9 +68,24 @@
 		AAF10F0F2F50A00000049557 /* libswscale.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AAF10F102F50A00000049557 /* libswscale.framework */; };
 		AAF10F112F50A00000049557 /* libswscale.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = AAF10F102F50A00000049557 /* libswscale.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		AC0000202 /* ProviderCustomizationGenerated.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000201 /* ProviderCustomizationGenerated.swift */; };
+		AC873741D88B461590FA2011 /* MSPetZip.c in Sources */ = {isa = PBXBuildFile; fileRef = AC873741D88B461590FA2012 /* MSPetZip.c */; };
 		B02B7ADBAB47BDB33F664A21 /* VoiceProvider+Vendors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BB45FC87D39AE9AB4495BE9 /* VoiceProvider+Vendors.swift */; };
 		BB1000100F700000000000AA /* ContextPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000110F700000000000AA /* ContextPolicy.swift */; };
 		BB1000120F700000000000AA /* ContextPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000110F700000000000AA /* ContextPolicy.swift */; };
+		BE1611160000000000000001 /* MiniSightPetEffects.m in Sources */ = {isa = PBXBuildFile; fileRef = BE1611160000000000000002 /* MiniSightPetEffects.m */; };
+		BE1611160000000000000004 /* MiniSightActionLibrary.m in Sources */ = {isa = PBXBuildFile; fileRef = BE1611160000000000000005 /* MiniSightActionLibrary.m */; };
+		BE1611160000000000000007 /* MiniSightLyrics.m in Sources */ = {isa = PBXBuildFile; fileRef = BE1611160000000000000008 /* MiniSightLyrics.m */; };
+		BE1611161000000000000001 /* MiniSightWakeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE1611161000000000000002 /* MiniSightWakeController.swift */; };
+		BE1711170000000000000001 /* MiniSightResources.m in Sources */ = {isa = PBXBuildFile; fileRef = BE1711170000000000000002 /* MiniSightResources.m */; };
+		BE231123A000000000000001 /* MiniSightRhythmClient.m in Sources */ = {isa = PBXBuildFile; fileRef = BE231123A000000000000002 /* MiniSightRhythmClient.m */; };
+		BE251125D000000000000001 /* MiniSightDefaultAssets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE251125D000000000000002 /* MiniSightDefaultAssets.swift */; };
+		BE251125D000000000000003 /* MiniSightDefaults in Resources */ = {isa = PBXBuildFile; fileRef = BE251125D000000000000004 /* MiniSightDefaults */; };
+		BE2911290000000000000011 /* MSMusicScopedReader.m in Sources */ = {isa = PBXBuildFile; fileRef = BE2911290000000000000012 /* MSMusicScopedReader.m */; };
+		BE2911290000000000000021 /* MSWebsiteCooBank.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE2911290000000000000022 /* MSWebsiteCooBank.swift */; };
+		BE2911290000000000000031 /* MSWebsiteCooBankIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE2911290000000000000032 /* MSWebsiteCooBankIdentity.swift */; };
+		BE2911290000000000000041 /* MSPetSongReceipt.m in Sources */ = {isa = PBXBuildFile; fileRef = BE2911290000000000000042 /* MSPetSongReceipt.m */; };
+		BEA2026112300000000000001 /* ComposerEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEA2026112300000000000002 /* ComposerEffects.swift */; };
+		BEA2026112300000000000003 /* BorderBeam-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = BEA2026112300000000000004 /* BorderBeam-LICENSE.txt */; };
 		BKP000101 /* BackupFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = BKP000201 /* BackupFormat.swift */; };
 		BKP000102 /* BackupBlobStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BKP000202 /* BackupBlobStore.swift */; };
 		BKP000103 /* BackupJSONLWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = BKP000203 /* BackupJSONLWriter.swift */; };
@@ -104,9 +115,41 @@
 		BKP000143 /* BackupTransferStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = BKP000243 /* BackupTransferStatus.swift */; };
 		BKP000144 /* BackupSkippedFilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BKP000244 /* BackupSkippedFilesView.swift */; };
 		C0B1AF9A75C90C3C178A8804 /* VoiceTextSanitizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7656F4130247E4002A3AC0C /* VoiceTextSanitizer.swift */; };
+		C0FFEE000000000000000001 /* MiniSightPet.m in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000002 /* MiniSightPet.m */; };
+		C0FFEE100000000000000001 /* MiniSightAI.m in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE100000000000000002 /* MiniSightAI.m */; };
+		C0FFEE200000000000000001 /* ChatCore.c in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE200000000000000002 /* ChatCore.c */; };
+		C0FFEE300000000000000001 /* MiniSightLog.m in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE300000000000000002 /* MiniSightLog.m */; };
+		C0FFEE400000000000000001 /* MiniSightChatPanel.m in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE400000000000000002 /* MiniSightChatPanel.m */; };
+		C0FFEE500000000000000001 /* CoreMotion.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C0FFEE500000000000000002 /* CoreMotion.framework */; };
+		C0FFEE500000000000000004 /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C0FFEEA00000000000000003 /* CoreMedia.framework */; };
+		C0FFEE600000000000000001 /* ReplayKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C0FFEE600000000000000002 /* ReplayKit.framework */; };
+		C0FFEE600000000000000004 /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C0FFEEA00000000000000004 /* CoreVideo.framework */; };
+		C0FFEE700000000000000001 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C0FFEE700000000000000002 /* AVFoundation.framework */; };
+		C0FFEE900000000000000004 /* MiniSightAppRecorder.m in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE900000000000000003 /* MiniSightAppRecorder.m */; };
+		C0FFEE900000000000000005 /* MiniSightInAppRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE900000000000000006 /* MiniSightInAppRuntime.swift */; };
+		C0FFEE900000000000000010 /* MiniSightRecorderModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE900000000000000011 /* MiniSightRecorderModel.swift */; };
+		C0FFEEA00000000000000001 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AA26BD132F2E5FB800AECF2D /* QuartzCore.framework */; };
+		CB83E001 /* ProviderChatAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB83E002 /* ProviderChatAPI.swift */; };
+		CB83F001 /* ProviderTurnCompaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB83F002 /* ProviderTurnCompaction.swift */; };
+		CC12A101 /* ProviderTurnContinuationCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC12A102 /* ProviderTurnContinuationCodec.swift */; };
+		CDFCA385BE20F6A4103D888D /* MiniSightSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9CE2D5AF8B57EEC1795081D /* MiniSightSettings.swift */; };
+		D120ACADCE399B7E389AA99E /* ChatSearchEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5585B75D0D4E24D583E9215F /* ChatSearchEngine.swift */; };
+		D12AB000000000000000001 /* KWWKAI in Frameworks */ = {isa = PBXBuildFile; productRef = D12AB000000000000000003 /* KWWKAI */; };
+		D12AB000000000000000004 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = D12AB000000000000000006 /* NIOCore */; };
+		D13AB000000000000000200 /* SubscriptionHTTPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000100 /* SubscriptionHTTPClient.swift */; };
+		D13AB000000000000000201 /* SubscriptionLLMProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000101 /* SubscriptionLLMProvider.swift */; };
+		D13AB000000000000000202 /* SubscriptionModelsAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000102 /* SubscriptionModelsAPI.swift */; };
+		D13AB000000000000000203 /* SubscriptionOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000103 /* SubscriptionOAuthManager.swift */; };
+		D13AB000000000000000204 /* SubscriptionOAuthTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000104 /* SubscriptionOAuthTypes.swift */; };
+		D13AB000000000000000205 /* TraeOAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000105 /* TraeOAuth.swift */; };
+		D13AB000000000000000206 /* TraeProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000106 /* TraeProvider.swift */; };
+		D13AB000000000000000207 /* SubscriptionLoginSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000107 /* SubscriptionLoginSheet.swift */; };
+		D13AB000000000000000208 /* SubscriptionCredit.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000108 /* SubscriptionCredit.swift */; };
+		DC893741D88B461590FA2011 /* MSWebsiteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC893741D88B461590FA2012 /* MSWebsiteModel.swift */; };
+		DCA612010001AB1200000001 /* SessionNavigationRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCA612010001AB1200000002 /* SessionNavigationRecovery.swift */; };
+		E0DA0E4E0EC597E37519FDBF /* MiniSightAIPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98EA448072951D8177A4F8BD /* MiniSightAIPage.swift */; };
 		E51000001 /* MinisApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51000011 /* MinisApp.swift */; };
 		E51000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51000012 /* ContentView.swift */; };
-		DCA612010001AB1200000001 /* SessionNavigationRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCA612010001AB1200000002 /* SessionNavigationRecovery.swift */; };
 		E51000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E51000013 /* Assets.xcassets */; };
 		E51000004 /* Preview Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E51000014 /* Preview Assets.xcassets */; };
 		E52000001 /* LLMTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000011 /* LLMTypes.swift */; };
@@ -118,12 +161,6 @@
 		E52000007 /* ClaudeOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000016 /* ClaudeOAuthManager.swift */; };
 		E52000009 /* AnthropicModelsAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000018 /* AnthropicModelsAPI.swift */; };
 		E53000001 /* AIChatViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E53000011 /* AIChatViewModel.swift */; };
-		E5ATP0001 /* AttachmentProcessing.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5ATP0011 /* AttachmentProcessing.swift */; };
-		E5CAT0001 /* MiniSightCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CAT0011 /* MiniSightCatalog.swift */; };
-		BE2911290000000000000021 /* MSWebsiteCooBank.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE2911290000000000000022 /* MSWebsiteCooBank.swift */; };
-		BE2911290000000000000031 /* MSWebsiteCooBankIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE2911290000000000000032 /* MSWebsiteCooBankIdentity.swift */; };
-		DC893741D88B461590FA2011 /* MSWebsiteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC893741D88B461590FA2012 /* MSWebsiteModel.swift */; };
-		AC873741D88B461590FA2011 /* MSPetZip.c in Sources */ = {isa = PBXBuildFile; fileRef = AC873741D88B461590FA2012 /* MSPetZip.c */; };
 		E53000002 /* AIChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E53000012 /* AIChatView.swift */; };
 		E53000004 /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E53000014 /* ChatStore.swift */; };
 		E53000005 /* UsageStatsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E53000015 /* UsageStatsView.swift */; };
@@ -168,6 +205,8 @@
 		E5A000001 /* default_mount in Resources */ = {isa = PBXBuildFile; fileRef = E5A000011 /* default_mount */; };
 		E5ACB0001 /* AgentCallback.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5ACB0011 /* AgentCallback.swift */; };
 		E5ACB0002 /* AgentCallbackCellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5ACB0012 /* AgentCallbackCellView.swift */; };
+		E5AIO0001 /* MemoryMonthlyAIIO.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AIO0011 /* MemoryMonthlyAIIO.swift */; };
+		E5AIS0001 /* MemoryMonthlySummarizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AIS0011 /* MemoryMonthlySummarizer.swift */; };
 		E5AJR0001 /* AgentJobRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AJR0011 /* AgentJobRegistry.swift */; };
 		E5AJR0002 /* HelperRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AJR0012 /* HelperRunner.swift */; };
 		E5AJR0003 /* ModelTierResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AJR0013 /* ModelTierResolver.swift */; };
@@ -176,6 +215,7 @@
 		E5AS00001 /* AppShortcuts.strings in Resources */ = {isa = PBXBuildFile; fileRef = E5AS00010 /* AppShortcuts.strings */; };
 		E5AT00003 /* AudioTogglePlaybackIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AT00011 /* AudioTogglePlaybackIntent.swift */; };
 		E5AT00004 /* AudioTogglePlaybackIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AT00011 /* AudioTogglePlaybackIntent.swift */; };
+		E5ATP0001 /* AttachmentProcessing.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5ATP0011 /* AttachmentProcessing.swift */; };
 		E5BADGE001 /* SessionBadgeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5BADGE011 /* SessionBadgeStore.swift */; };
 		E5BRM0001 /* BrowserResourceMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5BRM0011 /* BrowserResourceMonitor.swift */; };
 		E5BSH0001 /* BashismDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5BSH0011 /* BashismDetector.swift */; };
@@ -191,6 +231,7 @@
 		E5CADM01 /* CorrectionAdmission.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CADM03 /* CorrectionAdmission.swift */; };
 		E5CADM02 /* CorrectionAdmission.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CADM03 /* CorrectionAdmission.swift */; };
 		E5CAL0001 /* CookieAuditLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CAL0002 /* CookieAuditLogger.swift */; };
+		E5CAT0001 /* MiniSightCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CAT0011 /* MiniSightCatalog.swift */; };
 		E5CCB0001 /* CorrectionContextBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CCB0011 /* CorrectionContextBuilder.swift */; };
 		E5CCB1001 /* CorrectionContextBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CCB0011 /* CorrectionContextBuilder.swift */; };
 		E5CFG0001 /* ConfigAuditEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CFG0011 /* ConfigAuditEntry.swift */; };
@@ -214,11 +255,9 @@
 		E5CR00001 /* ShellCommandRingBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CR00011 /* ShellCommandRingBuffer.swift */; };
 		E5CR00002 /* CrashReporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CR00012 /* CrashReporter.swift */; };
 		E5CR00003 /* CrashSignalHandler.m in Sources */ = {isa = PBXBuildFile; fileRef = E5CR00013 /* CrashSignalHandler.m */; };
+		E5CSPR01BF42F3B941A00049557 /* CSPRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CSPR01FR42F3B941A00049557 /* CSPRecovery.swift */; };
 		E5D00001 /* ProviderTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00011 /* ProviderTypes.swift */; };
 		E5D00002 /* ProviderInstance.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00012 /* ProviderInstance.swift */; };
-		CB83E001 /* ProviderChatAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB83E002 /* ProviderChatAPI.swift */; };
-		CC12A101 /* ProviderTurnContinuationCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC12A102 /* ProviderTurnContinuationCodec.swift */; };
-		CB83F001 /* ProviderTurnCompaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB83F002 /* ProviderTurnCompaction.swift */; };
 		E5D00003 /* ModelEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00013 /* ModelEntry.swift */; };
 		E5D00004 /* ModelGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00014 /* ModelGroup.swift */; };
 		E5D00005 /* ProviderConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00015 /* ProviderConfigStore.swift */; };
@@ -240,6 +279,7 @@
 		E5D0A101 /* ModelReleaseIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D0A102 /* ModelReleaseIndex.swift */; };
 		E5DA0001 /* VisionGroupResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5DA0002 /* VisionGroupResolver.swift */; };
 		E5DRC0010 /* DebugRPCConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5DRC0020 /* DebugRPCConfig.swift */; };
+		E5DSY0001 /* DSYMSymbolicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5DSY0011 /* DSYMSymbolicator.swift */; };
 		E5DVO0001 /* DebugViewOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5DVO0011 /* DebugViewOverlay.swift */; };
 		E5E000001 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5E000011 /* ShareViewController.swift */; };
 		E5E000003 /* ShareViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5E000013 /* ShareViewModel.swift */; };
@@ -251,10 +291,6 @@
 		E5E000009 /* MinisShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = E5E000010 /* MinisShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		E5E00000A /* MainInterface.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = E5E00001A /* MainInterface.storyboard */; };
 		E5E0000A1 /* ExternalFileImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5E0000A2 /* ExternalFileImporter.swift */; };
-		E5MIMP01BF42F3B941A00049557 /* MemoryImportInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MIMP01FR42F3B941A00049557 /* MemoryImportInbox.swift */; };
-		E5CSPR01BF42F3B941A00049557 /* CSPRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CSPR01FR42F3B941A00049557 /* CSPRecovery.swift */; };
-		E5MKYV01BF42F3B941A00049557 /* MultiKeyManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MKYV01FR42F3B941A00049557 /* MultiKeyManagerView.swift */; };
-		E5MKEY01BF42F3B941A00049557 /* ProviderMultiKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MKEY01FR42F3B941A00049557 /* ProviderMultiKeys.swift */; };
 		E5F000001 /* ISHExecutionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F000011 /* ISHExecutionCoordinator.swift */; };
 		E5F000002 /* MinisFsRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F000012 /* MinisFsRouter.swift */; };
 		E5F00001 /* LLMProviderFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F00002 /* LLMProviderFactory.swift */; };
@@ -292,15 +328,10 @@
 		E5HBV0001 /* HelperBlockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5HBV0011 /* HelperBlockView.swift */; };
 		E5I000001 /* SpeechRecognitionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5I000011 /* SpeechRecognitionManager.swift */; };
 		E5I000002 /* AudioWaveformView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5I000012 /* AudioWaveformView.swift */; };
-		BEA2026112300000000000001 /* ComposerEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEA2026112300000000000002 /* ComposerEffects.swift */; };
-		BEA2026112300000000000003 /* BorderBeam-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = BEA2026112300000000000004 /* BorderBeam-LICENSE.txt */; };
 		E5IP00001 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = E5IP00010 /* InfoPlist.strings */; };
+		E5IPS0001 /* CrashIPSSymbolicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5IPS0011 /* CrashIPSSymbolicator.swift */; };
 		E5J000001 /* LoggingManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5J000011 /* LoggingManager.swift */; };
 		E5J000002 /* LogManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5J000012 /* LogManagementView.swift */; };
-		E5IPS0001 /* CrashIPSSymbolicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5IPS0011 /* CrashIPSSymbolicator.swift */; };
-		E5DSY0001 /* DSYMSymbolicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5DSY0011 /* DSYMSymbolicator.swift */; };
-		E5AIS0001 /* MemoryMonthlySummarizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AIS0011 /* MemoryMonthlySummarizer.swift */; };
-		E5AIO0001 /* MemoryMonthlyAIIO.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AIO0011 /* MemoryMonthlyAIIO.swift */; };
 		E5J000003 /* ConfigAuditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5J000013 /* ConfigAuditView.swift */; };
 		E5J000020 /* FileHandleSafeWrite.m in Sources */ = {isa = PBXBuildFile; fileRef = E5J000021 /* FileHandleSafeWrite.m */; };
 		E5J000030 /* NSTextContainerSetSizeGuard.m in Sources */ = {isa = PBXBuildFile; fileRef = E5J000031 /* NSTextContainerSetSizeGuard.m */; };
@@ -358,7 +389,6 @@
 		E5L200NF2 /* NFCOffload.m in Sources */ = {isa = PBXBuildFile; fileRef = E5L200NF1 /* NFCOffload.m */; };
 		E5L200SS2 /* SessionsOffload.m in Sources */ = {isa = PBXBuildFile; fileRef = E5L200SS1 /* SessionsOffload.m */; };
 		E5L200SS4 /* SessionsOffloadBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5L200SS3 /* SessionsOffloadBridge.swift */; };
-		F01DE2000000000000000002 /* SessionFoldersBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F01DE2000000000000000001 /* SessionFoldersBridge.swift */; };
 		E5LC00001 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = E5LC00002 /* Localizable.xcstrings */; };
 		E5LC00003 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = E5LC00002 /* Localizable.xcstrings */; };
 		E5LD00001 /* ToolLoopDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5LD00003 /* ToolLoopDetector.swift */; };
@@ -372,9 +402,13 @@
 		E5M000007 /* MarkdownRenderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5M000017 /* MarkdownRenderView.swift */; };
 		E5MDS0003 /* MarkdownStripper.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MDS0013 /* MarkdownStripper.swift */; };
 		E5MDT0001 /* ModelDisplayTraits.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MDT0011 /* ModelDisplayTraits.swift */; };
+		E5MIMP01BF42F3B941A00049557 /* MemoryImportInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MIMP01FR42F3B941A00049557 /* MemoryImportInbox.swift */; };
+		E5MKEY01BF42F3B941A00049557 /* ProviderMultiKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MKEY01FR42F3B941A00049557 /* ProviderMultiKeys.swift */; };
+		E5MKYV01BF42F3B941A00049557 /* MultiKeyManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MKYV01FR42F3B941A00049557 /* MultiKeyManagerView.swift */; };
 		E5MNT0001 /* MountedFoldersManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MNT0101 /* MountedFoldersManager.swift */; };
 		E5MNT0002 /* MountedFolderCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MNT0102 /* MountedFolderCoordinator.swift */; };
 		E5MNT0003 /* MountedFoldersSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MNT0103 /* MountedFoldersSettingsView.swift */; };
+		E5MPG001 /* ModelPagination.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MPG002 /* ModelPagination.swift */; };
 		E5MSC0001 /* MarkdownSnapshotCollector.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MSC0011 /* MarkdownSnapshotCollector.swift */; };
 		E5MSS0001 /* ModelSearchScorer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5MSS0011 /* ModelSearchScorer.swift */; };
 		E5N0000012F3B941A00049557 /* SkillStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5N0000112F3B941A00049557 /* SkillStore.swift */; };
@@ -406,6 +440,11 @@
 		E5QA0001 /* QuickActionRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QA0101 /* QuickActionRouter.swift */; };
 		E5QA0002 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QA0102 /* AppDelegate.swift */; };
 		E5QA0003 /* QuickActionWorkflow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QA0103 /* QuickActionWorkflow.swift */; };
+		E5QCARD01 /* QuestionCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QCARD01R /* QuestionCardView.swift */; };
+		E5QEXPT01 /* ChatExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QEXPT01R /* ChatExportView.swift */; };
+		E5QQUOT01 /* ProviderQuotaService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QQUOT01R /* ProviderQuotaService.swift */; };
+		E5QREL01 /* RelayQuotaProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QREL01R /* RelayQuotaProtocol.swift */; };
+		E5QSRCH01 /* ChatSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QSRCH01R /* ChatSearchView.swift */; };
 		E5QT00001 /* ModelQuickTestSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QT00011 /* ModelQuickTestSheet.swift */; };
 		E5R000001 /* ICloudBackupManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5R000011 /* ICloudBackupManager.swift */; };
 		E5R000002 /* ICloudBackupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5R000012 /* ICloudBackupView.swift */; };
@@ -417,10 +456,13 @@
 		E5S000005 /* CloudKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E5S000015 /* CloudKit.framework */; };
 		E5S000006 /* SyncDirtyScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5S000016 /* SyncDirtyScanner.swift */; };
 		E5SAC0010 /* SubAgentsCollection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SAC0020 /* SubAgentsCollection.swift */; };
+		E5SACC01 /* SubscriptionAccounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SACC01R /* SubscriptionAccounts.swift */; };
 		E5SCH0001 /* ScheduledJobRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SCH0011 /* ScheduledJobRunner.swift */; };
 		E5SCH0002 /* ScheduledOffload.m in Sources */ = {isa = PBXBuildFile; fileRef = E5SCH0012 /* ScheduledOffload.m */; };
 		E5SCH0003 /* ScheduledOffloadBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SCH0013 /* ScheduledOffloadBridge.swift */; };
 		E5SCH0004 /* HelperSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SCH0014 /* HelperSettingsView.swift */; };
+		E5SCHED01 /* ScheduledTasksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SCHED01R /* ScheduledTasksView.swift */; };
+		E5SCHK01 /* SubscriptionCheckinCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SCHK01R /* SubscriptionCheckinCoordinator.swift */; };
 		E5SD00009 /* ShortcutRunTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SD00019 /* ShortcutRunTracker.swift */; };
 		E5SDS0001 /* SessionDeletionSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SDS0011 /* SessionDeletionSupport.swift */; };
 		E5SHV0001 /* SharedFolderVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SHV0101 /* SharedFolderVisibility.swift */; };
@@ -538,34 +580,40 @@
 		E6A000004 /* AntigravityAgentProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6A000014 /* AntigravityAgentProvider.swift */; };
 		E7A000001 /* OpenRouterModelsAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7A000011 /* OpenRouterModelsAPI.swift */; };
 		E7A000002 /* OpenRouterOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7A000012 /* OpenRouterOAuthManager.swift */; };
+		E8172243CE0FF08A8D15E41F /* MiniSightDialoguePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24A46ABE8E0073E8B63D2163 /* MiniSightDialoguePage.swift */; };
 		E8A000001 /* OffloadPermissionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8A000011 /* OffloadPermissionManager.swift */; };
 		E8A000002 /* OffloadPermissionDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8A000012 /* OffloadPermissionDialog.swift */; };
-		F1MCA001 /* MCPApprovalDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1MCA002 /* MCPApprovalDialog.swift */; };
 		E8A000003 /* OffloadPermissionSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8A000013 /* OffloadPermissionSettingsView.swift */; };
 		EAB000051 /* SyncMigrationDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAB000050 /* SyncMigrationDetailView.swift */; };
 		EAB000071 /* UploadPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAB000070 /* UploadPolicy.swift */; };
 		EAB000081 /* CloudSyncSettingsV2View.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAB000080 /* CloudSyncSettingsV2View.swift */; };
+		EV1160000000000000000001 /* EnvVarImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = EV1160000000000000000011 /* EnvVarImport.swift */; };
+		EV1160000000000000000002 /* EnvVarExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = EV1160000000000000000012 /* EnvVarExport.swift */; };
+		EV1160000000000000000003 /* EnvVarImportPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = EV1160000000000000000013 /* EnvVarImportPreview.swift */; };
+		EV1160000000000000000004 /* EnvVarTransferViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = EV1160000000000000000014 /* EnvVarTransferViews.swift */; };
 		EXA000001 /* xAIModelsAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = EXA000011 /* xAIModelsAPI.swift */; };
 		EXA000002 /* XAITokenStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = EXA000012 /* XAITokenStorage.swift */; };
 		EXA000003 /* XAIOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = EXA000013 /* XAIOAuthManager.swift */; };
+		F01DE2000000000000000002 /* SessionFoldersBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F01DE2000000000000000001 /* SessionFoldersBridge.swift */; };
 		F1A00020 /* MessageListInfrastructure.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A00021 /* MessageListInfrastructure.swift */; };
 		F1CPCONSTB /* CopilotConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1CPCONST /* CopilotConstants.swift */; };
 		F1CPMGRB /* CopilotOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1CPMGR /* CopilotOAuthManager.swift */; };
 		F1CPMODELSB /* CopilotModelsAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1CPMODELS /* CopilotModelsAPI.swift */; };
 		F1CPSHEETB /* CopilotDeviceLoginSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1CPSHEET /* CopilotDeviceLoginSheet.swift */; };
+		F1DEV001 /* DeveloperSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1DEV002 /* DeveloperSettings.swift */; };
+		F1FAP001 /* FileAttachmentPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1FAP002 /* FileAttachmentPreview.swift */; };
 		F1M00012 /* AudioPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1M00011 /* AudioPlayback.swift */; };
 		F1M00014 /* VideoPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1M00013 /* VideoPlayer.swift */; };
 		F1M00016 /* ImagePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1M00015 /* ImagePreview.swift */; };
 		F1M00018 /* AudioPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1M00017 /* AudioPreview.swift */; };
 		F1M00020 /* MessageImageGallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1M00019 /* MessageImageGallery.swift */; };
-		F1FAP001 /* FileAttachmentPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1FAP002 /* FileAttachmentPreview.swift */; };
-		F1DEV001 /* DeveloperSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1DEV002 /* DeveloperSettings.swift */; };
-		F1PLG001 /* PluginDevView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1PLG002 /* PluginDevView.swift */; };
-		F1MSS001 /* MiniSightSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1MSS002 /* MiniSightSettingsView.swift */; };
+		F1MCA001 /* MCPApprovalDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1MCA002 /* MCPApprovalDialog.swift */; };
 		F1MCF001 /* MiniSightConfirm.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1MCF002 /* MiniSightConfirm.swift */; };
 		F1MCPDCRB /* MCPOAuthDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1MCPDCR /* MCPOAuthDiscovery.swift */; };
 		F1MCPOAUTHB /* MCPOAuthController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1MCPOAUTH /* MCPOAuthController.swift */; };
 		F1MCPSTOREB /* MCPStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1MCPSTORE /* MCPStore.swift */; };
+		F1MSS001 /* MiniSightSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1MSS002 /* MiniSightSettingsView.swift */; };
+		F1PLG001 /* PluginDevView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1PLG002 /* PluginDevView.swift */; };
 		F1S00012 /* ChatSessionIdEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1S00011 /* ChatSessionIdEnvironment.swift */; };
 		F1T00011 /* ToolLiveSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1T00010 /* ToolLiveSheet.swift */; };
 		F1VMCPB1 /* MCPIntegrationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1VMCP01 /* MCPIntegrationsView.swift */; };
@@ -578,7 +626,9 @@
 		F1W00101 /* PrintHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1W00100 /* PrintHelper.swift */; };
 		F1W00901 /* LazyLongTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1W00900 /* LazyLongTextView.swift */; };
 		F1W0E101 /* WebLoadError.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1W0E100 /* WebLoadError.swift */; };
+		FCA41672E4F16454494A6D8B /* MiniSightConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D6DE242CC618A8346E99F28 /* MiniSightConfigStore.swift */; };
 		FDD896F80E0A14A7B60B12EF /* VoiceLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28E23EA0E199D6D50EBC76F2 /* VoiceLog.swift */; };
+		IOS15COMPAT0000000000000B /* iOS15Compat.swift in Sources */ = {isa = PBXBuildFile; fileRef = IOS15COMPAT0000000000000A /* iOS15Compat.swift */; };
 		LOC00001 /* AppLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = LOC00002 /* AppLocalization.swift */; };
 		RCL000010 /* Rclone.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = RCL000020 /* Rclone.xcframework */; };
 		RCL000110 /* RcloneBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = RCL000210 /* RcloneBridge.swift */; };
@@ -593,50 +643,6 @@
 		RCL000119 /* BackupHistoryDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = RCL000219 /* BackupHistoryDetailView.swift */; };
 		RCL000120 /* BackupCategoryIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = RCL000220 /* BackupCategoryIcon.swift */; };
 		RCL000121 /* BackupHUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = RCL000221 /* BackupHUD.swift */; };
-		BE1711170000000000000001 /* MiniSightResources.m in Sources */ = {isa = PBXBuildFile; fileRef = BE1711170000000000000002 /* MiniSightResources.m */; };
-		C0FFEE000000000000000001 /* MiniSightPet.m in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000002 /* MiniSightPet.m */; };
-		BE1611160000000000000001 /* MiniSightPetEffects.m in Sources */ = {isa = PBXBuildFile; fileRef = BE1611160000000000000002 /* MiniSightPetEffects.m */; };
-		BE2911290000000000000041 /* MSPetSongReceipt.m in Sources */ = {isa = PBXBuildFile; fileRef = BE2911290000000000000042 /* MSPetSongReceipt.m */; };
-		BE2911290000000000000011 /* MSMusicScopedReader.m in Sources */ = {isa = PBXBuildFile; fileRef = BE2911290000000000000012 /* MSMusicScopedReader.m */; };
-		BE231123A000000000000001 /* MiniSightRhythmClient.m in Sources */ = {isa = PBXBuildFile; fileRef = BE231123A000000000000002 /* MiniSightRhythmClient.m */; };
-		BE1611160000000000000004 /* MiniSightActionLibrary.m in Sources */ = {isa = PBXBuildFile; fileRef = BE1611160000000000000005 /* MiniSightActionLibrary.m */; };
-		BE1611160000000000000007 /* MiniSightLyrics.m in Sources */ = {isa = PBXBuildFile; fileRef = BE1611160000000000000008 /* MiniSightLyrics.m */; };
-		C0FFEE100000000000000001 /* MiniSightAI.m in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE100000000000000002 /* MiniSightAI.m */; };
-		C0FFEE200000000000000001 /* ChatCore.c in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE200000000000000002 /* ChatCore.c */; };
-		C0FFEE300000000000000001 /* MiniSightLog.m in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE300000000000000002 /* MiniSightLog.m */; };
-		C0FFEE400000000000000001 /* MiniSightChatPanel.m in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE400000000000000002 /* MiniSightChatPanel.m */; };
-		C0FFEE500000000000000001 /* CoreMotion.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C0FFEE500000000000000002 /* CoreMotion.framework */; };
-		C0FFEE600000000000000001 /* ReplayKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C0FFEE600000000000000002 /* ReplayKit.framework */; };
-		C0FFEE700000000000000001 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C0FFEE700000000000000002 /* AVFoundation.framework */; };
-		C0FFEE500000000000000004 /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C0FFEEA00000000000000003 /* CoreMedia.framework */; };
-		C0FFEE600000000000000004 /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C0FFEEA00000000000000004 /* CoreVideo.framework */; };
-		C0FFEEA00000000000000001 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AA26BD132F2E5FB800AECF2D /* QuartzCore.framework */; };
-		C0FFEE900000000000000004 /* MiniSightAppRecorder.m in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE900000000000000003 /* MiniSightAppRecorder.m */; };
-		C0FFEE900000000000000005 /* MiniSightInAppRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE900000000000000006 /* MiniSightInAppRuntime.swift */; };
-		C0FFEE900000000000000010 /* MiniSightRecorderModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE900000000000000011 /* MiniSightRecorderModel.swift */; };
-		A15E9A170000000000000001 /* MiniSightSignal.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15E9A170000000000000002 /* MiniSightSignal.swift */; };
-		A15E9A170000000000000003 /* MiniSightHostAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15E9A170000000000000004 /* MiniSightHostAdapter.swift */; };
-		CDFCA385BE20F6A4103D888D /* MiniSightSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9CE2D5AF8B57EEC1795081D /* MiniSightSettings.swift */; };
-		FCA41672E4F16454494A6D8B /* MiniSightConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D6DE242CC618A8346E99F28 /* MiniSightConfigStore.swift */; };
-		20176A14369C3E928DDE3B4C /* MiniSightVoiceBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03083761BE7ABA94B4DD74A4 /* MiniSightVoiceBridge.swift */; };
-		5A4318BD2D1F837735FAA183 /* MiniSightHomePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E68D884EB9F8A75C624AD5E /* MiniSightHomePage.swift */; };
-		BE251125D000000000000001 /* MiniSightDefaultAssets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE251125D000000000000002 /* MiniSightDefaultAssets.swift */; };
-		BE251125D000000000000003 /* MiniSightDefaults in Resources */ = {isa = PBXBuildFile; fileRef = BE251125D000000000000004 /* MiniSightDefaults */; };
-		E0DA0E4E0EC597E37519FDBF /* MiniSightAIPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98EA448072951D8177A4F8BD /* MiniSightAIPage.swift */; };
-		E8172243CE0FF08A8D15E41F /* MiniSightDialoguePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24A46ABE8E0073E8B63D2163 /* MiniSightDialoguePage.swift */; };
-		4747D26C804CC6201A3E41DD /* MiniSightBlip.m in Sources */ = {isa = PBXBuildFile; fileRef = 2027A85A60830ED6F755AABD /* MiniSightBlip.m */; };
-		A15E9A180000000000000001 /* MSApprovalSummaryBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = A15E9A180000000000000002 /* MSApprovalSummaryBridge.m */; };
-		D12AB000000000000000001 /* KWWKAI in Frameworks */ = {isa = PBXBuildFile; productRef = D12AB000000000000000003 /* KWWKAI */; };
-		D12AB000000000000000004 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = D12AB000000000000000006 /* NIOCore */; };
-		D13AB000000000000000200 /* SubscriptionHTTPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000100 /* SubscriptionHTTPClient.swift */; };
-		D13AB000000000000000201 /* SubscriptionLLMProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000101 /* SubscriptionLLMProvider.swift */; };
-		D13AB000000000000000202 /* SubscriptionModelsAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000102 /* SubscriptionModelsAPI.swift */; };
-		D13AB000000000000000203 /* SubscriptionOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000103 /* SubscriptionOAuthManager.swift */; };
-		D13AB000000000000000204 /* SubscriptionOAuthTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000104 /* SubscriptionOAuthTypes.swift */; };
-		D13AB000000000000000205 /* TraeOAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000105 /* TraeOAuth.swift */; };
-		D13AB000000000000000206 /* TraeProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000106 /* TraeProvider.swift */; };
-		D13AB000000000000000207 /* SubscriptionLoginSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000107 /* SubscriptionLoginSheet.swift */; };
-		D13AB000000000000000208 /* SubscriptionCredit.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13AB000000000000000108 /* SubscriptionCredit.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -721,34 +727,36 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		BE1611161000000000000002 /* MiniSightWakeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightWakeController.swift; sourceTree = "<group>"; };
-		E5MPG002 /* ModelPagination.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelPagination.swift; sourceTree = "<group>"; };
-		160649A00000000000000002 /* MemoryDocumentStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryDocumentStore.swift; sourceTree = "<group>"; };
-		E5QSRCH01R /* ChatSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatSearchView.swift; path = Views/Chat/ChatSearchView.swift; sourceTree = SOURCE_ROOT; };
-		E5SCHED01R /* ScheduledTasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScheduledTasksView.swift; path = Views/Settings/ScheduledTasksView.swift; sourceTree = SOURCE_ROOT; };
-		E5QCARD01R /* QuestionCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = QuestionCardView.swift; path = Views/Chat/QuestionCardView.swift; sourceTree = SOURCE_ROOT; };
-		E5QEXPT01R /* ChatExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatExportView.swift; path = Views/Chat/ChatExportView.swift; sourceTree = SOURCE_ROOT; };
-		E5QREL01R /* RelayQuotaProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RelayQuotaProtocol.swift; path = Providers/RelayQuotaProtocol.swift; sourceTree = SOURCE_ROOT; };
-		E5SACC01R /* SubscriptionAccounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionAccounts.swift; path = Providers/Subscription/SubscriptionAccounts.swift; sourceTree = SOURCE_ROOT; };
-		E5SCHK01R /* SubscriptionCheckinCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionCheckinCoordinator.swift; path = Providers/Subscription/SubscriptionCheckinCoordinator.swift; sourceTree = SOURCE_ROOT; };
-		E5QQUOT01R /* ProviderQuotaService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ProviderQuotaService.swift; path = Providers/ProviderQuotaService.swift; sourceTree = SOURCE_ROOT; };
-		160649A00000000000000004 /* ScopedMemoryLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScopedMemoryLibraryView.swift; sourceTree = "<group>"; };
-		IOS15COMPAT0000000000000A /* iOS15Compat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "iOS15Compat.swift"; sourceTree = "<group>"; };
-
+		03083761BE7ABA94B4DD74A4 /* MiniSightVoiceBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightVoiceBridge.swift; sourceTree = "<group>"; };
 		0ED149397BEA7E0408C92688 /* GroupVoiceModelsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GroupVoiceModelsView.swift; sourceTree = "<group>"; };
 		0F5379380323FA8C6477708C /* GroupSlotPicker.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GroupSlotPicker.swift; sourceTree = "<group>"; };
+		160649A00000000000000002 /* MemoryDocumentStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryDocumentStore.swift; sourceTree = "<group>"; };
+		160649A00000000000000004 /* ScopedMemoryLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScopedMemoryLibraryView.swift; sourceTree = "<group>"; };
 		16FF3462D09402F14B610CD6 /* VoiceWaveformView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceWaveformView.swift; sourceTree = "<group>"; };
+		2027A85A60830ED6F755AABD /* MiniSightBlip.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightBlip.m; sourceTree = "<group>"; };
+		24A46ABE8E0073E8B63D2163 /* MiniSightDialoguePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightDialoguePage.swift; sourceTree = "<group>"; };
 		28E23EA0E199D6D50EBC76F2 /* VoiceLog.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceLog.swift; sourceTree = "<group>"; };
 		2BB45FC87D39AE9AB4495BE9 /* VoiceProvider+Vendors.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "VoiceProvider+Vendors.swift"; sourceTree = "<group>"; };
 		424510790AF3FB2452D3CCE3 /* VoiceOutputPlayer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceOutputPlayer.swift; sourceTree = "<group>"; };
+		463EB6CE46FA86ADD929FB40 /* ContentDirection.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ContentDirection.swift; sourceTree = "<group>"; };
 		4D1A2B7331C508B0D3E77D28 /* InlineVoiceInputView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = InlineVoiceInputView.swift; sourceTree = "<group>"; };
+		4D6DE242CC618A8346E99F28 /* MiniSightConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightConfigStore.swift; sourceTree = "<group>"; };
 		535D58AA5C4B7B563E4C8821 /* VoiceInputModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceInputModels.swift; sourceTree = "<group>"; };
+		5585B75D0D4E24D583E9215F /* ChatSearchEngine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ChatSearchEngine.swift; sourceTree = "<group>"; };
 		5F3D1138DBE516F31D76ABF4 /* VoiceProviderTemplate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceProviderTemplate.swift; sourceTree = "<group>"; };
+		69E6F3D2788D50714EA42842 /* ar */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.strings; name = ar; path = ar.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		6E68D884EB9F8A75C624AD5E /* MiniSightHomePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightHomePage.swift; sourceTree = "<group>"; };
 		7A302B074A0BE0AFED8EC7E9 /* SpeechPlayerControl.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SpeechPlayerControl.swift; sourceTree = "<group>"; };
 		84758F712C9B9178FA9D0EF2 /* VoiceProvider.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceProvider.swift; sourceTree = "<group>"; };
 		86DD7E40E65177AB39C55882 /* VoiceProviderResolver.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceProviderResolver.swift; sourceTree = "<group>"; };
 		88993FC8E3F0199C6638F664 /* VoiceProvider+System.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "VoiceProvider+System.swift"; sourceTree = "<group>"; };
+		98EA448072951D8177A4F8BD /* MiniSightAIPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightAIPage.swift; sourceTree = "<group>"; };
 		A11Y0002 /* ChatAccessibilityAnnouncer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAccessibilityAnnouncer.swift; sourceTree = "<group>"; };
+		A15E9A170000000000000002 /* MiniSightSignal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightSignal.swift; sourceTree = "<group>"; };
+		A15E9A170000000000000004 /* MiniSightHostAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightHostAdapter.swift; sourceTree = "<group>"; };
+		A15E9A180000000000000002 /* MSApprovalSummaryBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSApprovalSummaryBridge.m; sourceTree = "<group>"; };
+		A15E9A180000000000000003 /* MSApprovalSummaryBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MSApprovalSummaryBridge.h; sourceTree = "<group>"; };
+		A15E9A180000000000000004 /* MiniSightApprovalSummaryCore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightApprovalSummaryCore.h; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5D /* SystemVoiceCatalog.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SystemVoiceCatalog.swift; sourceTree = "<group>"; };
 		AA0838A12F3B941A00049557 /* AboutView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboutView.swift; sourceTree = "<group>"; };
 		AA0838BE2F3B941A00049557 /* RootfsManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootfsManagementView.swift; sourceTree = "<group>"; };
@@ -838,9 +846,31 @@
 		AAF10F102F50A00000049557 /* libswscale.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = libswscale.framework; path = ../../deps/frameworks/libswscale.framework; sourceTree = "<group>"; };
 		AC0000001 /* ProviderCustomization.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = ProviderCustomization.xcconfig; path = Configs/ProviderCustomization.xcconfig; sourceTree = "<group>"; };
 		AC0000201 /* ProviderCustomizationGenerated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ProviderCustomizationGenerated.swift; path = Generated/ProviderCustomizationGenerated.swift; sourceTree = "<group>"; };
+		AC873741D88B461590FA2012 /* MSPetZip.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = MSPetZip.c; sourceTree = "<group>"; };
 		B7E2CB0D0D63E6D6FDB45568 /* VoiceActivityDetector.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceActivityDetector.swift; sourceTree = "<group>"; };
 		BB1000010F700000000000AA /* MinisTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MinisTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB1000110F700000000000AA /* ContextPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextPolicy.swift; sourceTree = "<group>"; };
+		BE1611160000000000000002 /* MiniSightPetEffects.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightPetEffects.m; sourceTree = "<group>"; };
+		BE1611160000000000000003 /* MiniSightPetEffects.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightPetEffects.h; sourceTree = "<group>"; };
+		BE1611160000000000000005 /* MiniSightActionLibrary.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightActionLibrary.m; sourceTree = "<group>"; };
+		BE1611160000000000000006 /* MiniSightActionLibrary.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightActionLibrary.h; sourceTree = "<group>"; };
+		BE1611160000000000000008 /* MiniSightLyrics.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightLyrics.m; sourceTree = "<group>"; };
+		BE1611160000000000000009 /* MiniSightLyrics.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightLyrics.h; sourceTree = "<group>"; };
+		BE161116000000000000000A /* MiniSightLiveliness.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightLiveliness.h; sourceTree = "<group>"; };
+		BE1611161000000000000002 /* MiniSightWakeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightWakeController.swift; sourceTree = "<group>"; };
+		BE1611163000000000000004 /* MiniSightNameWakeState.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightNameWakeState.h; sourceTree = "<group>"; };
+		BE1711170000000000000002 /* MiniSightResources.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightResources.m; sourceTree = "<group>"; };
+		BE1711170000000000000003 /* MiniSightResources.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightResources.h; sourceTree = "<group>"; };
+		BE231123A000000000000002 /* MiniSightRhythmClient.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightRhythmClient.m; sourceTree = "<group>"; };
+		BE231123A000000000000003 /* MiniSightRhythmClient.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightRhythmClient.h; sourceTree = "<group>"; };
+		BE251125D000000000000002 /* MiniSightDefaultAssets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightDefaultAssets.swift; sourceTree = "<group>"; };
+		BE251125D000000000000004 /* MiniSightDefaults */ = {isa = PBXFileReference; lastKnownFileType = folder; name = MiniSightDefaults; path = Resources/MiniSightDefaults; sourceTree = "<group>"; };
+		BE2911290000000000000012 /* MSMusicScopedReader.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSMusicScopedReader.m; sourceTree = "<group>"; };
+		BE2911290000000000000022 /* MSWebsiteCooBank.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MSWebsiteCooBank.swift; sourceTree = "<group>"; };
+		BE2911290000000000000032 /* MSWebsiteCooBankIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MSWebsiteCooBankIdentity.swift; sourceTree = "<group>"; };
+		BE2911290000000000000042 /* MSPetSongReceipt.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSPetSongReceipt.m; sourceTree = "<group>"; };
+		BEA2026112300000000000002 /* ComposerEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerEffects.swift; sourceTree = "<group>"; };
+		BEA2026112300000000000004 /* BorderBeam-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "BorderBeam-LICENSE.txt"; sourceTree = "<group>"; };
 		BKP000201 /* BackupFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupFormat.swift; sourceTree = "<group>"; };
 		BKP000202 /* BackupBlobStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupBlobStore.swift; sourceTree = "<group>"; };
 		BKP000203 /* BackupJSONLWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupJSONLWriter.swift; sourceTree = "<group>"; };
@@ -869,12 +899,47 @@
 		BKP000242 /* BackupZipWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupZipWriter.swift; sourceTree = "<group>"; };
 		BKP000243 /* BackupTransferStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupTransferStatus.swift; sourceTree = "<group>"; };
 		BKP000244 /* BackupSkippedFilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupSkippedFilesView.swift; sourceTree = "<group>"; };
+		C0FFEE000000000000000002 /* MiniSightPet.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightPet.m; sourceTree = "<group>"; };
+		C0FFEE100000000000000002 /* MiniSightAI.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightAI.m; sourceTree = "<group>"; };
+		C0FFEE200000000000000002 /* ChatCore.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = tools/chat/ChatCore.c; sourceTree = "<group>"; };
+		C0FFEE200000000000000003 /* ChatCore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = tools/chat/ChatCore.h; sourceTree = "<group>"; };
+		C0FFEE300000000000000002 /* MiniSightLog.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightLog.m; sourceTree = "<group>"; };
+		C0FFEE400000000000000002 /* MiniSightChatPanel.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightChatPanel.m; sourceTree = "<group>"; };
+		C0FFEE500000000000000002 /* CoreMotion.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMotion.framework; path = System/Library/Frameworks/CoreMotion.framework; sourceTree = SDKROOT; };
+		C0FFEE600000000000000002 /* ReplayKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ReplayKit.framework; path = System/Library/Frameworks/ReplayKit.framework; sourceTree = SDKROOT; };
+		C0FFEE700000000000000002 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
+		C0FFEE900000000000000002 /* MiniSightAppRecorder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightAppRecorder.h; sourceTree = "<group>"; };
+		C0FFEE900000000000000003 /* MiniSightAppRecorder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightAppRecorder.m; sourceTree = "<group>"; };
+		C0FFEE900000000000000006 /* MiniSightInAppRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightInAppRuntime.swift; sourceTree = "<group>"; };
+		C0FFEE900000000000000007 /* MiniSightAI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightAI.h; sourceTree = "<group>"; };
+		C0FFEE900000000000000008 /* MiniSightPet.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightPet.h; sourceTree = "<group>"; };
+		C0FFEE900000000000000009 /* MiniSightChatPanel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightChatPanel.h; sourceTree = "<group>"; };
+		C0FFEE90000000000000000A /* MiniSightBridgeIO.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightBridgeIO.h; sourceTree = "<group>"; };
+		C0FFEE90000000000000000B /* MiniSightLog.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightLog.h; sourceTree = "<group>"; };
+		C0FFEE90000000000000000C /* MiniSightGeometry.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightGeometry.h; sourceTree = "<group>"; };
+		C0FFEE90000000000000000D /* MiniSightGravity.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightGravity.h; sourceTree = "<group>"; };
+		C0FFEE900000000000000011 /* MiniSightRecorderModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightRecorderModel.swift; sourceTree = "<group>"; };
+		C0FFEEA00000000000000003 /* CoreMedia.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMedia.framework; path = System/Library/Frameworks/CoreMedia.framework; sourceTree = SDKROOT; };
+		C0FFEEA00000000000000004 /* CoreVideo.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreVideo.framework; path = System/Library/Frameworks/CoreVideo.framework; sourceTree = SDKROOT; };
+		CB83E002 /* ProviderChatAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderChatAPI.swift; sourceTree = "<group>"; };
+		CB83F002 /* ProviderTurnCompaction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderTurnCompaction.swift; sourceTree = "<group>"; };
+		CC12A102 /* ProviderTurnContinuationCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderTurnContinuationCodec.swift; sourceTree = "<group>"; };
+		D13AB000000000000000100 /* SubscriptionHTTPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionHTTPClient.swift; path = Providers/Subscription/SubscriptionHTTPClient.swift; sourceTree = SOURCE_ROOT; };
+		D13AB000000000000000101 /* SubscriptionLLMProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionLLMProvider.swift; path = Providers/Subscription/SubscriptionLLMProvider.swift; sourceTree = SOURCE_ROOT; };
+		D13AB000000000000000102 /* SubscriptionModelsAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionModelsAPI.swift; path = Providers/Subscription/SubscriptionModelsAPI.swift; sourceTree = SOURCE_ROOT; };
+		D13AB000000000000000103 /* SubscriptionOAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionOAuthManager.swift; path = Providers/Subscription/SubscriptionOAuthManager.swift; sourceTree = SOURCE_ROOT; };
+		D13AB000000000000000104 /* SubscriptionOAuthTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionOAuthTypes.swift; path = Providers/Subscription/SubscriptionOAuthTypes.swift; sourceTree = SOURCE_ROOT; };
+		D13AB000000000000000105 /* TraeOAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TraeOAuth.swift; path = Providers/Subscription/TraeOAuth.swift; sourceTree = SOURCE_ROOT; };
+		D13AB000000000000000106 /* TraeProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TraeProvider.swift; path = Providers/Subscription/TraeProvider.swift; sourceTree = SOURCE_ROOT; };
+		D13AB000000000000000107 /* SubscriptionLoginSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionLoginSheet.swift; path = Views/Providers/SubscriptionLoginSheet.swift; sourceTree = SOURCE_ROOT; };
+		D13AB000000000000000108 /* SubscriptionCredit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionCredit.swift; path = Providers/Subscription/SubscriptionCredit.swift; sourceTree = SOURCE_ROOT; };
 		D7656F4130247E4002A3AC0C /* VoiceTextSanitizer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceTextSanitizer.swift; sourceTree = "<group>"; };
+		DC893741D88B461590FA2012 /* MSWebsiteModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MSWebsiteModel.swift; sourceTree = "<group>"; };
+		DCA612010001AB1200000002 /* SessionNavigationRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionNavigationRecovery.swift; sourceTree = "<group>"; };
 		DE154CF628D8699BD99CF9CB /* AudioSessionCoordinator.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioSessionCoordinator.swift; sourceTree = "<group>"; };
 		E51000010 /* Minis.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Minis.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E51000011 /* MinisApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MinisApp.swift; sourceTree = "<group>"; };
 		E51000012 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
-		DCA612010001AB1200000002 /* SessionNavigationRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionNavigationRecovery.swift; sourceTree = "<group>"; };
 		E51000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		E51000014 /* Preview Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Preview Assets.xcassets"; sourceTree = "<group>"; };
 		E52000011 /* LLMTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMTypes.swift; sourceTree = "<group>"; };
@@ -885,12 +950,6 @@
 		E52000016 /* ClaudeOAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeOAuthManager.swift; sourceTree = "<group>"; };
 		E52000018 /* AnthropicModelsAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnthropicModelsAPI.swift; sourceTree = "<group>"; };
 		E53000011 /* AIChatViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIChatViewModel.swift; sourceTree = "<group>"; };
-		E5ATP0011 /* AttachmentProcessing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentProcessing.swift; sourceTree = "<group>"; };
-		E5CAT0011 /* MiniSightCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightCatalog.swift; sourceTree = "<group>"; };
-		BE2911290000000000000022 /* MSWebsiteCooBank.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MSWebsiteCooBank.swift; sourceTree = "<group>"; };
-		BE2911290000000000000032 /* MSWebsiteCooBankIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MSWebsiteCooBankIdentity.swift; sourceTree = "<group>"; };
-		DC893741D88B461590FA2012 /* MSWebsiteModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MSWebsiteModel.swift; sourceTree = "<group>"; };
-		AC873741D88B461590FA2012 /* MSPetZip.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = MSPetZip.c; sourceTree = "<group>"; };
 		E53000012 /* AIChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIChatView.swift; sourceTree = "<group>"; };
 		E53000014 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
 		E53000015 /* UsageStatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageStatsView.swift; sourceTree = "<group>"; };
@@ -938,6 +997,8 @@
 		E5A000011 /* default_mount */ = {isa = PBXFileReference; lastKnownFileType = folder; path = default_mount; sourceTree = "<group>"; };
 		E5ACB0011 /* AgentCallback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentCallback.swift; sourceTree = "<group>"; };
 		E5ACB0012 /* AgentCallbackCellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentCallbackCellView.swift; sourceTree = "<group>"; };
+		E5AIO0011 /* MemoryMonthlyAIIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryMonthlyAIIO.swift; sourceTree = "<group>"; };
+		E5AIS0011 /* MemoryMonthlySummarizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryMonthlySummarizer.swift; sourceTree = "<group>"; };
 		E5AJR0011 /* AgentJobRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentJobRegistry.swift; sourceTree = "<group>"; };
 		E5AJR0012 /* HelperRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperRunner.swift; sourceTree = "<group>"; };
 		E5AJR0013 /* ModelTierResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelTierResolver.swift; sourceTree = "<group>"; };
@@ -947,6 +1008,7 @@
 		E5AS00012 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/AppShortcuts.strings"; sourceTree = "<group>"; };
 		E5AS00013 /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/AppShortcuts.strings"; sourceTree = "<group>"; };
 		E5AT00011 /* AudioTogglePlaybackIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioTogglePlaybackIntent.swift; sourceTree = "<group>"; };
+		E5ATP0011 /* AttachmentProcessing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentProcessing.swift; sourceTree = "<group>"; };
 		E5BADGE011 /* SessionBadgeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionBadgeStore.swift; sourceTree = "<group>"; };
 		E5BRM0011 /* BrowserResourceMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserResourceMonitor.swift; sourceTree = "<group>"; };
 		E5BSH0011 /* BashismDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BashismDetector.swift; sourceTree = "<group>"; };
@@ -961,6 +1023,7 @@
 		E5C0DE9B1 /* OpenCodeChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenCodeChannel.swift; sourceTree = "<group>"; };
 		E5CADM03 /* CorrectionAdmission.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorrectionAdmission.swift; sourceTree = "<group>"; };
 		E5CAL0002 /* CookieAuditLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CookieAuditLogger.swift; sourceTree = "<group>"; };
+		E5CAT0011 /* MiniSightCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightCatalog.swift; sourceTree = "<group>"; };
 		E5CCB0011 /* CorrectionContextBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorrectionContextBuilder.swift; sourceTree = "<group>"; };
 		E5CFG0011 /* ConfigAuditEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ConfigAuditEntry.swift; path = Config/Audit/ConfigAuditEntry.swift; sourceTree = "<group>"; };
 		E5CFG0012 /* ConfigAuditLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ConfigAuditLog.swift; path = Config/Audit/ConfigAuditLog.swift; sourceTree = "<group>"; };
@@ -984,11 +1047,9 @@
 		E5CR00012 /* CrashReporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashReporter.swift; sourceTree = "<group>"; };
 		E5CR00013 /* CrashSignalHandler.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = CrashSignalHandler.m; sourceTree = "<group>"; };
 		E5CR00014 /* CrashSignalHandler.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CrashSignalHandler.h; sourceTree = "<group>"; };
+		E5CSPR01FR42F3B941A00049557 /* CSPRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CSPRecovery.swift; sourceTree = "<group>"; };
 		E5D00011 /* ProviderTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderTypes.swift; sourceTree = "<group>"; };
 		E5D00012 /* ProviderInstance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderInstance.swift; sourceTree = "<group>"; };
-		CB83F002 /* ProviderTurnCompaction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderTurnCompaction.swift; sourceTree = "<group>"; };
-		CB83E002 /* ProviderChatAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderChatAPI.swift; sourceTree = "<group>"; };
-		CC12A102 /* ProviderTurnContinuationCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderTurnContinuationCodec.swift; sourceTree = "<group>"; };
 		E5D00013 /* ModelEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelEntry.swift; sourceTree = "<group>"; };
 		E5D00014 /* ModelGroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelGroup.swift; sourceTree = "<group>"; };
 		E5D00015 /* ProviderConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderConfigStore.swift; sourceTree = "<group>"; };
@@ -1010,6 +1071,7 @@
 		E5D0A102 /* ModelReleaseIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelReleaseIndex.swift; sourceTree = "<group>"; };
 		E5DA0002 /* VisionGroupResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisionGroupResolver.swift; sourceTree = "<group>"; };
 		E5DRC0020 /* DebugRPCConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugRPCConfig.swift; sourceTree = "<group>"; };
+		E5DSY0011 /* DSYMSymbolicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSYMSymbolicator.swift; sourceTree = "<group>"; };
 		E5DVO0011 /* DebugViewOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugViewOverlay.swift; sourceTree = "<group>"; };
 		E5E000010 /* MinisShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MinisShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		E5E000011 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
@@ -1022,10 +1084,6 @@
 		E5E000019 /* ShareCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareCoordinator.swift; sourceTree = "<group>"; };
 		E5E00001A /* MainInterface.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = MainInterface.storyboard; sourceTree = "<group>"; };
 		E5E0000A2 /* ExternalFileImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalFileImporter.swift; sourceTree = "<group>"; };
-		E5MIMP01FR42F3B941A00049557 /* MemoryImportInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryImportInbox.swift; sourceTree = "<group>"; };
-		E5CSPR01FR42F3B941A00049557 /* CSPRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CSPRecovery.swift; sourceTree = "<group>"; };
-		E5MKYV01FR42F3B941A00049557 /* MultiKeyManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultiKeyManagerView.swift; sourceTree = "<group>"; };
-		E5MKEY01FR42F3B941A00049557 /* ProviderMultiKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderMultiKeys.swift; sourceTree = "<group>"; };
 		E5F000011 /* ISHExecutionCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISHExecutionCoordinator.swift; sourceTree = "<group>"; };
 		E5F000012 /* MinisFsRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MinisFsRouter.swift; sourceTree = "<group>"; };
 		E5F00002 /* LLMProviderFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMProviderFactory.swift; sourceTree = "<group>"; };
@@ -1064,8 +1122,6 @@
 		E5HBV0011 /* HelperBlockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperBlockView.swift; sourceTree = "<group>"; };
 		E5I000011 /* SpeechRecognitionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechRecognitionManager.swift; sourceTree = "<group>"; };
 		E5I000012 /* AudioWaveformView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioWaveformView.swift; sourceTree = "<group>"; };
-		BEA2026112300000000000002 /* ComposerEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerEffects.swift; sourceTree = "<group>"; };
-		BEA2026112300000000000004 /* BorderBeam-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "BorderBeam-LICENSE.txt"; sourceTree = "<group>"; };
 		E5IP00011 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		E5IP00012 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		E5IP00013 /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -1084,12 +1140,9 @@
 		E5IP00026 /* ro */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ro; path = ro.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		E5IP00027 /* pt-BR */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "pt-BR"; path = "pt-BR.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		E5IP00028 /* hr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = hr; path = hr.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		E5IPS0011 /* CrashIPSSymbolicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashIPSSymbolicator.swift; sourceTree = "<group>"; };
 		E5J000011 /* LoggingManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoggingManager.swift; sourceTree = "<group>"; };
 		E5J000012 /* LogManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogManagementView.swift; sourceTree = "<group>"; };
-		E5IPS0011 /* CrashIPSSymbolicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashIPSSymbolicator.swift; sourceTree = "<group>"; };
-		E5DSY0011 /* DSYMSymbolicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSYMSymbolicator.swift; sourceTree = "<group>"; };
-		E5AIS0011 /* MemoryMonthlySummarizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryMonthlySummarizer.swift; sourceTree = "<group>"; };
-		E5AIO0011 /* MemoryMonthlyAIIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryMonthlyAIIO.swift; sourceTree = "<group>"; };
 		E5J000013 /* ConfigAuditView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigAuditView.swift; sourceTree = "<group>"; };
 		E5J000021 /* FileHandleSafeWrite.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = FileHandleSafeWrite.m; sourceTree = "<group>"; };
 		E5J000022 /* FileHandleSafeWrite.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = FileHandleSafeWrite.h; sourceTree = "<group>"; };
@@ -1174,7 +1227,6 @@
 		E5L200SS0 /* SessionsOffload.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SessionsOffload.h; sourceTree = "<group>"; };
 		E5L200SS1 /* SessionsOffload.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SessionsOffload.m; sourceTree = "<group>"; };
 		E5L200SS3 /* SessionsOffloadBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionsOffloadBridge.swift; sourceTree = "<group>"; };
-		F01DE2000000000000000001 /* SessionFoldersBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionFoldersBridge.swift; sourceTree = "<group>"; };
 		E5LC00002 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		E5LD00003 /* ToolLoopDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolLoopDetector.swift; sourceTree = "<group>"; };
 		E5LOCK101 /* SessionLockStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionLockStore.swift; sourceTree = "<group>"; };
@@ -1184,9 +1236,13 @@
 		E5M000017 /* MarkdownRenderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownRenderView.swift; sourceTree = "<group>"; };
 		E5MDS0013 /* MarkdownStripper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownStripper.swift; sourceTree = "<group>"; };
 		E5MDT0011 /* ModelDisplayTraits.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelDisplayTraits.swift; sourceTree = "<group>"; };
+		E5MIMP01FR42F3B941A00049557 /* MemoryImportInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryImportInbox.swift; sourceTree = "<group>"; };
+		E5MKEY01FR42F3B941A00049557 /* ProviderMultiKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderMultiKeys.swift; sourceTree = "<group>"; };
+		E5MKYV01FR42F3B941A00049557 /* MultiKeyManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultiKeyManagerView.swift; sourceTree = "<group>"; };
 		E5MNT0101 /* MountedFoldersManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountedFoldersManager.swift; sourceTree = "<group>"; };
 		E5MNT0102 /* MountedFolderCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountedFolderCoordinator.swift; sourceTree = "<group>"; };
 		E5MNT0103 /* MountedFoldersSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountedFoldersSettingsView.swift; sourceTree = "<group>"; };
+		E5MPG002 /* ModelPagination.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelPagination.swift; sourceTree = "<group>"; };
 		E5MSC0011 /* MarkdownSnapshotCollector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownSnapshotCollector.swift; sourceTree = "<group>"; };
 		E5MSS0011 /* ModelSearchScorer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelSearchScorer.swift; sourceTree = "<group>"; };
 		E5N0000112F3B941A00049557 /* SkillStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillStore.swift; sourceTree = "<group>"; };
@@ -1214,6 +1270,11 @@
 		E5QA0101 /* QuickActionRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickActionRouter.swift; sourceTree = "<group>"; };
 		E5QA0102 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		E5QA0103 /* QuickActionWorkflow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickActionWorkflow.swift; sourceTree = "<group>"; };
+		E5QCARD01R /* QuestionCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = QuestionCardView.swift; path = Views/Chat/QuestionCardView.swift; sourceTree = SOURCE_ROOT; };
+		E5QEXPT01R /* ChatExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatExportView.swift; path = Views/Chat/ChatExportView.swift; sourceTree = SOURCE_ROOT; };
+		E5QQUOT01R /* ProviderQuotaService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ProviderQuotaService.swift; path = Providers/ProviderQuotaService.swift; sourceTree = SOURCE_ROOT; };
+		E5QREL01R /* RelayQuotaProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RelayQuotaProtocol.swift; path = Providers/RelayQuotaProtocol.swift; sourceTree = SOURCE_ROOT; };
+		E5QSRCH01R /* ChatSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatSearchView.swift; path = Views/Chat/ChatSearchView.swift; sourceTree = SOURCE_ROOT; };
 		E5QT00011 /* ModelQuickTestSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelQuickTestSheet.swift; sourceTree = "<group>"; };
 		E5R000011 /* ICloudBackupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICloudBackupManager.swift; sourceTree = "<group>"; };
 		E5R000012 /* ICloudBackupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICloudBackupView.swift; sourceTree = "<group>"; };
@@ -1225,11 +1286,14 @@
 		E5S000015 /* CloudKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CloudKit.framework; path = System/Library/Frameworks/CloudKit.framework; sourceTree = SDKROOT; };
 		E5S000016 /* SyncDirtyScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncDirtyScanner.swift; sourceTree = "<group>"; };
 		E5SAC0020 /* SubAgentsCollection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubAgentsCollection.swift; path = Config/Collections/SubAgentsCollection.swift; sourceTree = "<group>"; };
+		E5SACC01R /* SubscriptionAccounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionAccounts.swift; path = Providers/Subscription/SubscriptionAccounts.swift; sourceTree = SOURCE_ROOT; };
 		E5SCH0010 /* ScheduledOffload.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ScheduledOffload.h; sourceTree = "<group>"; };
 		E5SCH0011 /* ScheduledJobRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledJobRunner.swift; sourceTree = "<group>"; };
 		E5SCH0012 /* ScheduledOffload.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ScheduledOffload.m; sourceTree = "<group>"; };
 		E5SCH0013 /* ScheduledOffloadBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledOffloadBridge.swift; sourceTree = "<group>"; };
 		E5SCH0014 /* HelperSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperSettingsView.swift; sourceTree = "<group>"; };
+		E5SCHED01R /* ScheduledTasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScheduledTasksView.swift; path = Views/Settings/ScheduledTasksView.swift; sourceTree = SOURCE_ROOT; };
+		E5SCHK01R /* SubscriptionCheckinCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionCheckinCoordinator.swift; path = Providers/Subscription/SubscriptionCheckinCoordinator.swift; sourceTree = SOURCE_ROOT; };
 		E5SD00019 /* ShortcutRunTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutRunTracker.swift; sourceTree = "<group>"; };
 		E5SDS0011 /* SessionDeletionSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionDeletionSupport.swift; sourceTree = "<group>"; };
 		E5SHV0101 /* SharedFolderVisibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedFolderVisibility.swift; sourceTree = "<group>"; };
@@ -1331,7 +1395,6 @@
 		E7A000012 /* OpenRouterOAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenRouterOAuthManager.swift; sourceTree = "<group>"; };
 		E8A000011 /* OffloadPermissionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OffloadPermissionManager.swift; sourceTree = "<group>"; };
 		E8A000012 /* OffloadPermissionDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OffloadPermissionDialog.swift; sourceTree = "<group>"; };
-		F1MCA002 /* MCPApprovalDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPApprovalDialog.swift; sourceTree = "<group>"; };
 		E8A000013 /* OffloadPermissionSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OffloadPermissionSettingsView.swift; sourceTree = "<group>"; };
 		E8AB343B6D865C37CC5E9EDB /* VoiceInputPanel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceInputPanel.swift; sourceTree = "<group>"; };
 		EAB00001A /* WebAppShortcut.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebAppShortcut.swift; sourceTree = "<group>"; };
@@ -1344,27 +1407,35 @@
 		EAB000050 /* SyncMigrationDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncMigrationDetailView.swift; sourceTree = "<group>"; };
 		EAB000070 /* UploadPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadPolicy.swift; sourceTree = "<group>"; };
 		EAB000080 /* CloudSyncSettingsV2View.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSyncSettingsV2View.swift; sourceTree = "<group>"; };
+		ECF6287A1C447E06B1AB36E9 /* fa */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.strings; name = fa; path = fa.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		EFD2AD6B057EA5FDE6601143 /* ChatSearchMarkdownText.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ChatSearchMarkdownText.swift; sourceTree = "<group>"; };
+		EV1160000000000000000011 /* EnvVarImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvVarImport.swift; sourceTree = "<group>"; };
+		EV1160000000000000000012 /* EnvVarExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvVarExport.swift; sourceTree = "<group>"; };
+		EV1160000000000000000013 /* EnvVarImportPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvVarImportPreview.swift; sourceTree = "<group>"; };
+		EV1160000000000000000014 /* EnvVarTransferViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvVarTransferViews.swift; sourceTree = "<group>"; };
 		EXA000011 /* xAIModelsAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = xAIModelsAPI.swift; sourceTree = "<group>"; };
 		EXA000012 /* XAITokenStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XAITokenStorage.swift; sourceTree = "<group>"; };
 		EXA000013 /* XAIOAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XAIOAuthManager.swift; sourceTree = "<group>"; };
+		F01DE2000000000000000001 /* SessionFoldersBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionFoldersBridge.swift; sourceTree = "<group>"; };
 		F1A00021 /* MessageListInfrastructure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageListInfrastructure.swift; sourceTree = "<group>"; };
 		F1CPCONST /* CopilotConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CopilotConstants.swift; path = ../../Providers/Copilot/CopilotConstants.swift; sourceTree = "<group>"; };
 		F1CPMGR /* CopilotOAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CopilotOAuthManager.swift; path = ../../Providers/Copilot/OAuth/CopilotOAuthManager.swift; sourceTree = "<group>"; };
 		F1CPMODELS /* CopilotModelsAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CopilotModelsAPI.swift; path = ../../Providers/Copilot/CopilotModelsAPI.swift; sourceTree = "<group>"; };
 		F1CPSHEET /* CopilotDeviceLoginSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CopilotDeviceLoginSheet.swift; path = ../../Views/Providers/CopilotDeviceLoginSheet.swift; sourceTree = "<group>"; };
+		F1DEV002 /* DeveloperSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeveloperSettings.swift; sourceTree = "<group>"; };
+		F1FAP002 /* FileAttachmentPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileAttachmentPreview.swift; sourceTree = "<group>"; };
 		F1M00011 /* AudioPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPlayback.swift; sourceTree = "<group>"; };
 		F1M00013 /* VideoPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlayer.swift; sourceTree = "<group>"; };
 		F1M00015 /* ImagePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImagePreview.swift; sourceTree = "<group>"; };
 		F1M00017 /* AudioPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPreview.swift; sourceTree = "<group>"; };
 		F1M00019 /* MessageImageGallery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageImageGallery.swift; sourceTree = "<group>"; };
-		F1FAP002 /* FileAttachmentPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileAttachmentPreview.swift; sourceTree = "<group>"; };
-		F1DEV002 /* DeveloperSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeveloperSettings.swift; sourceTree = "<group>"; };
-		F1PLG002 /* PluginDevView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginDevView.swift; sourceTree = "<group>"; };
-		F1MSS002 /* MiniSightSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightSettingsView.swift; sourceTree = "<group>"; };
+		F1MCA002 /* MCPApprovalDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPApprovalDialog.swift; sourceTree = "<group>"; };
 		F1MCF002 /* MiniSightConfirm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightConfirm.swift; sourceTree = "<group>"; };
 		F1MCPDCR /* MCPOAuthDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPOAuthDiscovery.swift; sourceTree = "<group>"; };
 		F1MCPOAUTH /* MCPOAuthController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPOAuthController.swift; sourceTree = "<group>"; };
 		F1MCPSTORE /* MCPStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPStore.swift; sourceTree = "<group>"; };
+		F1MSS002 /* MiniSightSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightSettingsView.swift; sourceTree = "<group>"; };
+		F1PLG002 /* PluginDevView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginDevView.swift; sourceTree = "<group>"; };
 		F1S00011 /* ChatSessionIdEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatSessionIdEnvironment.swift; sourceTree = "<group>"; };
 		F1T00010 /* ToolLiveSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolLiveSheet.swift; sourceTree = "<group>"; };
 		F1VMCP01 /* MCPIntegrationsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPIntegrationsView.swift; sourceTree = "<group>"; };
@@ -1378,6 +1449,8 @@
 		F1W00900 /* LazyLongTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LazyLongTextView.swift; sourceTree = "<group>"; };
 		F1W0E100 /* WebLoadError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebLoadError.swift; sourceTree = "<group>"; };
 		F2941B643B8A2F048A2B154E /* VoiceProviderFactory.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceProviderFactory.swift; sourceTree = "<group>"; };
+		F9CE2D5AF8B57EEC1795081D /* MiniSightSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightSettings.swift; sourceTree = "<group>"; };
+		IOS15COMPAT0000000000000A /* iOS15Compat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOS15Compat.swift; sourceTree = "<group>"; };
 		LOC00002 /* AppLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLocalization.swift; sourceTree = "<group>"; };
 		RCL000020 /* Rclone.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = Rclone.xcframework; path = ../../deps/frameworks/Rclone.xcframework; sourceTree = "<group>"; };
 		RCL000210 /* RcloneBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RcloneBridge.swift; path = Remote/RcloneBridge.swift; sourceTree = "<group>"; };
@@ -1392,69 +1465,10 @@
 		RCL000219 /* BackupHistoryDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupHistoryDetailView.swift; sourceTree = "<group>"; };
 		RCL000220 /* BackupCategoryIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupCategoryIcon.swift; sourceTree = "<group>"; };
 		RCL000221 /* BackupHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupHUD.swift; sourceTree = "<group>"; };
-		BE1711170000000000000002 /* MiniSightResources.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightResources.m; sourceTree = "<group>"; };
-		BE1711170000000000000003 /* MiniSightResources.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightResources.h; sourceTree = "<group>"; };
-		C0FFEE000000000000000002 /* MiniSightPet.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightPet.m; sourceTree = "<group>"; };
-		BE1611160000000000000002 /* MiniSightPetEffects.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightPetEffects.m; sourceTree = "<group>"; };
-		BE1611160000000000000003 /* MiniSightPetEffects.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightPetEffects.h; sourceTree = "<group>"; };
-		BE2911290000000000000042 /* MSPetSongReceipt.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSPetSongReceipt.m; sourceTree = "<group>"; };
-		BE2911290000000000000012 /* MSMusicScopedReader.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSMusicScopedReader.m; sourceTree = "<group>"; };
-		BE231123A000000000000002 /* MiniSightRhythmClient.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightRhythmClient.m; sourceTree = "<group>"; };
-		BE231123A000000000000003 /* MiniSightRhythmClient.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightRhythmClient.h; sourceTree = "<group>"; };
-		BE1611160000000000000005 /* MiniSightActionLibrary.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightActionLibrary.m; sourceTree = "<group>"; };
-		BE1611160000000000000006 /* MiniSightActionLibrary.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightActionLibrary.h; sourceTree = "<group>"; };
-		BE1611160000000000000008 /* MiniSightLyrics.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightLyrics.m; sourceTree = "<group>"; };
-		BE1611160000000000000009 /* MiniSightLyrics.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightLyrics.h; sourceTree = "<group>"; };
-		BE161116000000000000000A /* MiniSightLiveliness.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightLiveliness.h; sourceTree = "<group>"; };
-		BE1611163000000000000004 /* MiniSightNameWakeState.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightNameWakeState.h; sourceTree = "<group>"; };
-		C0FFEE100000000000000002 /* MiniSightAI.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightAI.m; sourceTree = "<group>"; };
-		C0FFEE200000000000000002 /* ChatCore.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = tools/chat/ChatCore.c; sourceTree = "<group>"; };
-		C0FFEE200000000000000003 /* ChatCore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = tools/chat/ChatCore.h; sourceTree = "<group>"; };
-		C0FFEE900000000000000002 /* MiniSightAppRecorder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightAppRecorder.h; sourceTree = "<group>"; };
-		C0FFEE900000000000000007 /* MiniSightAI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightAI.h; sourceTree = "<group>"; };
-		C0FFEE900000000000000008 /* MiniSightPet.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightPet.h; sourceTree = "<group>"; };
-		C0FFEE900000000000000009 /* MiniSightChatPanel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightChatPanel.h; sourceTree = "<group>"; };
-		C0FFEE90000000000000000A /* MiniSightBridgeIO.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightBridgeIO.h; sourceTree = "<group>"; };
-		C0FFEE90000000000000000B /* MiniSightLog.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightLog.h; sourceTree = "<group>"; };
-		C0FFEE90000000000000000C /* MiniSightGeometry.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightGeometry.h; sourceTree = "<group>"; };
-		C0FFEE90000000000000000D /* MiniSightGravity.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightGravity.h; sourceTree = "<group>"; };
-		C0FFEEA00000000000000003 /* CoreMedia.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMedia.framework; path = System/Library/Frameworks/CoreMedia.framework; sourceTree = SDKROOT; };
-		C0FFEEA00000000000000004 /* CoreVideo.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreVideo.framework; path = System/Library/Frameworks/CoreVideo.framework; sourceTree = SDKROOT; };
-		C0FFEE300000000000000002 /* MiniSightLog.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightLog.m; sourceTree = "<group>"; };
-		C0FFEE400000000000000002 /* MiniSightChatPanel.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightChatPanel.m; sourceTree = "<group>"; };
-		C0FFEE500000000000000002 /* CoreMotion.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMotion.framework; path = System/Library/Frameworks/CoreMotion.framework; sourceTree = SDKROOT; };
-		C0FFEE600000000000000002 /* ReplayKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ReplayKit.framework; path = System/Library/Frameworks/ReplayKit.framework; sourceTree = SDKROOT; };
-		C0FFEE700000000000000002 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
-		C0FFEE900000000000000003 /* MiniSightAppRecorder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightAppRecorder.m; sourceTree = "<group>"; };
-		A15E9A180000000000000002 /* MSApprovalSummaryBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSApprovalSummaryBridge.m; sourceTree = "<group>"; };
-		A15E9A180000000000000003 /* MSApprovalSummaryBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MSApprovalSummaryBridge.h; sourceTree = "<group>"; };
-		A15E9A180000000000000004 /* MiniSightApprovalSummaryCore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MiniSightApprovalSummaryCore.h; sourceTree = "<group>"; };
-		C0FFEE900000000000000006 /* MiniSightInAppRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightInAppRuntime.swift; sourceTree = "<group>"; };
-		C0FFEE900000000000000011 /* MiniSightRecorderModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightRecorderModel.swift; sourceTree = "<group>"; };
-		A15E9A170000000000000002 /* MiniSightSignal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightSignal.swift; sourceTree = "<group>"; };
-		A15E9A170000000000000004 /* MiniSightHostAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightHostAdapter.swift; sourceTree = "<group>"; };
-		F9CE2D5AF8B57EEC1795081D /* MiniSightSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightSettings.swift; sourceTree = "<group>"; };
-		4D6DE242CC618A8346E99F28 /* MiniSightConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightConfigStore.swift; sourceTree = "<group>"; };
-		03083761BE7ABA94B4DD74A4 /* MiniSightVoiceBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightVoiceBridge.swift; sourceTree = "<group>"; };
-		6E68D884EB9F8A75C624AD5E /* MiniSightHomePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightHomePage.swift; sourceTree = "<group>"; };
-		BE251125D000000000000002 /* MiniSightDefaultAssets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightDefaultAssets.swift; sourceTree = "<group>"; };
-		BE251125D000000000000004 /* MiniSightDefaults */ = {isa = PBXFileReference; lastKnownFileType = folder; name = MiniSightDefaults; path = Resources/MiniSightDefaults; sourceTree = "<group>"; };
-		98EA448072951D8177A4F8BD /* MiniSightAIPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightAIPage.swift; sourceTree = "<group>"; };
-		24A46ABE8E0073E8B63D2163 /* MiniSightDialoguePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightDialoguePage.swift; sourceTree = "<group>"; };
-		2027A85A60830ED6F755AABD /* MiniSightBlip.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MiniSightBlip.m; sourceTree = "<group>"; };
-		D13AB000000000000000100 /* SubscriptionHTTPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionHTTPClient.swift; path = Providers/Subscription/SubscriptionHTTPClient.swift; sourceTree = SOURCE_ROOT; };
-		D13AB000000000000000101 /* SubscriptionLLMProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionLLMProvider.swift; path = Providers/Subscription/SubscriptionLLMProvider.swift; sourceTree = SOURCE_ROOT; };
-		D13AB000000000000000102 /* SubscriptionModelsAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionModelsAPI.swift; path = Providers/Subscription/SubscriptionModelsAPI.swift; sourceTree = SOURCE_ROOT; };
-		D13AB000000000000000103 /* SubscriptionOAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionOAuthManager.swift; path = Providers/Subscription/SubscriptionOAuthManager.swift; sourceTree = SOURCE_ROOT; };
-		D13AB000000000000000104 /* SubscriptionOAuthTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionOAuthTypes.swift; path = Providers/Subscription/SubscriptionOAuthTypes.swift; sourceTree = SOURCE_ROOT; };
-		D13AB000000000000000105 /* TraeOAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TraeOAuth.swift; path = Providers/Subscription/TraeOAuth.swift; sourceTree = SOURCE_ROOT; };
-		D13AB000000000000000106 /* TraeProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TraeProvider.swift; path = Providers/Subscription/TraeProvider.swift; sourceTree = SOURCE_ROOT; };
-		D13AB000000000000000107 /* SubscriptionLoginSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionLoginSheet.swift; path = Views/Providers/SubscriptionLoginSheet.swift; sourceTree = SOURCE_ROOT; };
-		D13AB000000000000000108 /* SubscriptionCredit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionCredit.swift; path = Providers/Subscription/SubscriptionCredit.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		E5EXC0001 /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
+		E5EXC0001 /* Exceptions for "MinisTests" folder in "MinisTests" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Standalone/BackupPackageNameTests.swift,
@@ -1467,6 +1481,8 @@
 				Standalone/SkillDescriptionStaleTests.swift,
 				Standalone/SoulIconSourceTests.swift,
 				Standalone/UsageAttributionClobberTests.swift,
+				Standalone/EnvVarImportTests.swift,
+				Standalone/EnvVarExportTests.swift,
 				Standalone/VADStartRollbackTests.swift,
 				ThinkingLevelTests.swift,
 			);
@@ -1475,9 +1491,40 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		AA0838CB2F3CA8A900049557 /* Terminal */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Terminal; sourceTree = "<group>"; };
-		AA8A568C2F6FBB7A00A3E54E /* MinisUITests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = MinisUITests; sourceTree = "<group>"; };
-		BB1000012F700000000000AA /* MinisTests */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (E5EXC0001 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = MinisTests; sourceTree = "<group>"; };
+		AA0838CB2F3CA8A900049557 /* Terminal */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = Terminal;
+			sourceTree = "<group>";
+		};
+		AA8A568C2F6FBB7A00A3E54E /* MinisUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = MinisUITests;
+			sourceTree = "<group>";
+		};
+		BB1000012F700000000000AA /* MinisTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				E5EXC0001 /* Exceptions for "MinisTests" folder in "MinisTests" target */,
+			);
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = MinisTests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1530,6 +1577,16 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		274E059C9012252A7A08E0C5 /* Chat */ = {
+			isa = PBXGroup;
+			children = (
+				5585B75D0D4E24D583E9215F /* ChatSearchEngine.swift */,
+				EFD2AD6B057EA5FDE6601143 /* ChatSearchMarkdownText.swift */,
+			);
+			name = Chat;
+			path = Chat;
+			sourceTree = "<group>";
+		};
 		42A3821DABA8773E8A5BA57E /* Voice */ = {
 			isa = PBXGroup;
 			children = (
@@ -1743,6 +1800,7 @@
 				AA26BD0E2F2E5FA500AECF2D /* Frameworks */,
 				E51000032 /* Products */,
 				AACCC6B4300B9D590053F20D /* Recovered References */,
+				E717CE1BCCE2E3788FC94930 /* Agent */,
 			);
 			sourceTree = "<group>";
 		};
@@ -2164,6 +2222,9 @@
 				E5CSPR01FR42F3B941A00049557 /* CSPRecovery.swift */,
 				E5E000017 /* SharedContainerStore.swift */,
 				AADDA9E02F6ECCF400B66649 /* ThumbnailCache.swift */,
+				EV1160000000000000000011 /* EnvVarImport.swift */,
+				EV1160000000000000000012 /* EnvVarExport.swift */,
+				463EB6CE46FA86ADD929FB40 /* ContentDirection.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -2320,6 +2381,15 @@
 				E6A000013 /* AntigravityOAuthManager.swift */,
 			);
 			path = OAuth;
+			sourceTree = "<group>";
+		};
+		E717CE1BCCE2E3788FC94930 /* Agent */ = {
+			isa = PBXGroup;
+			children = (
+				274E059C9012252A7A08E0C5 /* Chat */,
+			);
+			name = Agent;
+			path = Agent;
 			sourceTree = "<group>";
 		};
 		E7A000030 /* OpenRouter */ = {
@@ -2604,6 +2674,8 @@
 				E5S000014 /* CloudSyncSettingsView.swift */,
 				E5G000013 /* EnhancedBackgroundSettingsView.swift */,
 				E5P000012 /* EnvironmentVariablesView.swift */,
+				EV1160000000000000000013 /* EnvVarImportPreview.swift */,
+				EV1160000000000000000014 /* EnvVarTransferViews.swift */,
 				E5J000012 /* LogManagementView.swift */,
 				E5IPS0011 /* CrashIPSSymbolicator.swift */,
 				E5DSY0011 /* DSYMSymbolicator.swift */,
@@ -2894,6 +2966,8 @@
 				ro,
 				"pt-BR",
 				hr,
+				ar,
+				fa,
 			);
 			mainGroup = E51000030;
 			packageReferences = (
@@ -3500,6 +3574,10 @@
 				E5PRIV01 /* EnvVarPrivacyStore.swift in Sources */,
 				E5PRIV02 /* EnvVarRedactor.swift in Sources */,
 				E5P000002 /* EnvironmentVariablesView.swift in Sources */,
+				EV1160000000000000000001 /* EnvVarImport.swift in Sources */,
+				EV1160000000000000000002 /* EnvVarExport.swift in Sources */,
+				EV1160000000000000000003 /* EnvVarImportPreview.swift in Sources */,
+				EV1160000000000000000004 /* EnvVarTransferViews.swift in Sources */,
 				E5P000003 /* DeepLinkCoordinator.swift in Sources */,
 				E5P000004 /* DeepLinkRouter.swift in Sources */,
 				E5CFG0001 /* ConfigAuditEntry.swift in Sources */,
@@ -3612,6 +3690,9 @@
 				8B886DA8A270E8FB58A9A1FA /* SpeechPlayerControl.swift in Sources */,
 				7A49962E84F115865D41B933 /* AudioSessionCoordinator.swift in Sources */,
 				C0B1AF9A75C90C3C178A8804 /* VoiceTextSanitizer.swift in Sources */,
+				D120ACADCE399B7E389AA99E /* ChatSearchEngine.swift in Sources */,
+				466E17167A46E893F5E31666 /* ChatSearchMarkdownText.swift in Sources */,
+				9BB3E4E0A4507E6D13ADA5BA /* ContentDirection.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -3712,6 +3793,8 @@
 				E5IP00026 /* ro */,
 				E5IP00027 /* pt-BR */,
 				E5IP00028 /* hr */,
+				69E6F3D2788D50714EA42842 /* ar */,
+				ECF6287A1C447E06B1AB36E9 /* fa */,
 			);
 			name = InfoPlist.strings;
 			sourceTree = "<group>";
@@ -4120,7 +4203,6 @@
 		E5FP00070 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				CODE_SIGN_ENTITLEMENTS = FileProvider/FileProvider.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -4129,6 +4211,7 @@
 				INFOPLIST_FILE = FileProvider/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Minis Files";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -4147,7 +4230,6 @@
 		E5FP00071 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				CODE_SIGN_ENTITLEMENTS = FileProvider/FileProvider.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -4156,6 +4238,7 @@
 				INFOPLIST_FILE = FileProvider/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Minis Files";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -4174,14 +4257,6 @@
 		E5H000070 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-
-				OTHER_LDFLAGS = (
-					"-weak_framework",
-					ActivityKit,
-					"-weak_framework",
-					AppIntents,
-				);
 				CODE_SIGN_ENTITLEMENTS = AgentWidget/AgentWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -4190,12 +4265,19 @@
 				INFOPLIST_FILE = AgentWidget/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Agent Activity";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.16;
+				OTHER_LDFLAGS = (
+					"-weak_framework",
+					ActivityKit,
+					"-weak_framework",
+					AppIntents,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.openminis.app.AgentWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -4208,14 +4290,6 @@
 		E5H000071 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-
-				OTHER_LDFLAGS = (
-					"-weak_framework",
-					ActivityKit,
-					"-weak_framework",
-					AppIntents,
-				);
 				CODE_SIGN_ENTITLEMENTS = AgentWidget/AgentWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -4224,12 +4298,19 @@
 				INFOPLIST_FILE = AgentWidget/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Agent Activity";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.16;
+				OTHER_LDFLAGS = (
+					"-weak_framework",
+					ActivityKit,
+					"-weak_framework",
+					AppIntents,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.openminis.app.AgentWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -4307,9 +4388,6 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCLocalSwiftPackageReference section */
-/* End XCLocalSwiftPackageReference section */
-
 /* Begin XCRemoteSwiftPackageReference section */
 		B318C2F47DB3F301A17E49BE /* XCRemoteSwiftPackageReference "RealTimeCutVADLibrary" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -4317,6 +4395,22 @@
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 1.0.0;
+			};
+		};
+		D12AB000000000000000002 /* XCRemoteSwiftPackageReference "kwwk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/EYHN/kwwk.git";
+			requirement = {
+				kind = revision;
+				revision = a7fe8390d8ef82686c67dadd4f250c82a44a0ee9;
+			};
+		};
+		D12AB000000000000000005 /* XCRemoteSwiftPackageReference "swift-nio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-nio.git";
+			requirement = {
+				kind = exactVersion;
+				version = 2.103.0;
 			};
 		};
 		E52000020 /* XCRemoteSwiftPackageReference "SwiftAnthropic" */ = {
@@ -4343,24 +4437,23 @@
 				minimumVersion = 1.7.3;
 			};
 		};
-		D12AB000000000000000002 /* XCRemoteSwiftPackageReference "kwwk" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/EYHN/kwwk.git";
-			requirement = { kind = revision; revision = a7fe8390d8ef82686c67dadd4f250c82a44a0ee9; };
-		};
-		D12AB000000000000000005 /* XCRemoteSwiftPackageReference "swift-nio" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/apple/swift-nio.git";
-			requirement = { kind = exactVersion; version = 2.103.0; };
-		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-
 		C42120806C66A2C804F89620 /* RealTimeCutVADLibrary */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = B318C2F47DB3F301A17E49BE /* XCRemoteSwiftPackageReference "RealTimeCutVADLibrary" */;
 			productName = RealTimeCutVADLibrary;
+		};
+		D12AB000000000000000003 /* KWWKAI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D12AB000000000000000002 /* XCRemoteSwiftPackageReference "kwwk" */;
+			productName = KWWKAI;
+		};
+		D12AB000000000000000006 /* NIOCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D12AB000000000000000005 /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOCore;
 		};
 		E52000021 /* SwiftAnthropic */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -4381,16 +4474,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = E5X000020 /* XCRemoteSwiftPackageReference "SwiftMath" */;
 			productName = SwiftMath;
-		};
-		D12AB000000000000000003 /* KWWKAI */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = D12AB000000000000000002 /* XCRemoteSwiftPackageReference "kwwk" */;
-			productName = KWWKAI;
-		};
-		D12AB000000000000000006 /* NIOCore */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = D12AB000000000000000005 /* XCRemoteSwiftPackageReference "swift-nio" */;
-			productName = NIOCore;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

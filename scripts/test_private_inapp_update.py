@@ -15,20 +15,25 @@ def run(cmd,expected=0):
  assert r.returncode==expected,r.stdout+r.stderr
  return r.stdout
 checks={
- 'consent explicit UI':all(t in s for t in ['允许私有应用更新？','enableAfterExplicitConsent(to: chosen)','proposedUpdateCredential','撤销授权']),
+ 'no extra update consent UI':all(t not in s for t in ['允许私有应用更新？','enableAfterExplicitConsent','proposedUpdateCredential','撤销授权','管理本机 GitHub 授权','confirmPrivateUpdateAuthorization','isAuthorized']),
+ 'no consent storage dependency':all(t not in s for t in ['readConsent','writeConsent','struct Consent','consentRequired','SecItem','private-update-consent.v1','local-github-token-consent']),
  'one exact stored credential':s.count('value(forKey: Self.tokenKey)')==1 and 'ProcessInfo.processInfo.environment' not in s,
- 'private verified repository':all(t in s for t in ['acceptValidation(userData: user, repositoryData: repo','repo.permissions.pull','repo.private','1_392_495_730']),
+ 'private verified repository':all(t in s for t in ['acceptValidation(userData: user, repositoryData: repo','repo.permissions.pull','repo.private','1_392_495_730','user.login == PrivateUpdateURLPolicy.owner','repo.id == PrivateUpdateURLPolicy.repositoryID','repo.full_name == PrivateUpdateURLPolicy.repository']),
  'bounded HTTP':all(t in s for t in ['data.count <= limit - body.count','h.expectedContentLength <= Int64(limit)','withTaskCancellationHandler']),
  'API and foreground redirect refusal':s.count('completionHandler(nil)')>=2 and 'credential.token' in s and 'background sessions' in s,
- 'no bearer persisted':all(t in s for t in ['authorizationBinding: credential.binding','sourceURL: record.sourceURL','sourceURL: url.absoluteString']) and 'sourceURL: signedURL' not in s,
+ 'no bearer persisted':all(t in s for t in ['authorizationBinding: credential.binding','sourceURL: record.sourceURL','sourceURL: url.absoluteString','!text.contains(credential.token)','!(text.removingPercentEncoding ?? text).contains(credential.token)']) and 'sourceURL: signedURL' not in s,
  'download transient credential-free':all(t in s for t in ['signedAssetRequest(signedURL)','launchPrivateTransfer(record, foreground: true)','launchPrivateTransfer(record, foreground: false)']),
  'cancel/restore gate':all(t in s for t in ['preparationTask?.cancel()','self.restorationID == restoreID','record.authorizationBinding == credential.binding','matching.suspend()']),
- 'save readback':all(t in s for t in ['saved.entryID == consent.entryID','saved.fingerprint == consent.fingerprint','if let _ = try readConsent()']),
+ 'effective credential and mutation binding':all(t in s for t in ['matches.count == 1','store.isEnabled(id: entry.id)','activeBinding != binding','candidate() == chosen, revision == credentialRevision','now.generation == expected.generation','now.entryID == expected.entryID','now.fingerprint == expected.fingerprint','credentialUnavailable','activeBinding = nil']),
  'original integrity/install':all(t in s for t in ['var hasher = SHA256()','hasher.finalize()','guard (attributes[.size] as? NSNumber)?.int64Value == record.manifest.size','handToTrollStore(file: file','confirmUpdateInstall','tasks.first { $0.taskDescription == saved.transferID }']),
  'bounded IPA and no-credential background':all(t in s for t in ['size <= 1024 * 1024 * 1024','received <= manifest.size','cdn.expectedContentLength == manifest.size','request.httpShouldHandleCookies = false']),
  'restore task owned and both outcomes current':all(t in s for t in ['restoreVerificationTask?.cancel(); restoreVerificationTask = nil','private func finishRestore(', 'guard !Task.isCancelled, self.restorationID == restoreID']),
- 'credential revision and UI notification':all(t in s for t in ['consent.credentialRevision == revision','now.credentialRevision == expected.credentialRevision','com.openminis.private-update-credential.changed','com.openminis.private-update-authorization.changed']),
+ 'credential revision and invalidation notification':all(t in s for t in ['let revision = credentialRevision','now.credentialRevision == expected.credentialRevision','com.openminis.private-update-credential.changed','com.openminis.private-update-authorization.changed','onInvalidated?()']),
+ 'automatic opt-out and manual check': 'guard enabled else { return }' in s and 'Button("检查更新") { updater.check(manual: true) }' in s,
+ 'fail closed and cancel/cache clear': all(t in s for t in ['case address, credentialUnavailable, credentialChanged, unverified, account','无法使用本机更新凭据','不会匿名下载','Self.cachedAuthorizationKey,Self.lastCheckKey,Self.checkedBuildKey,Self.pendingBuildKey','task?.cancel()','UpdateDownloadCoordinator.shared.cancel()']),
+ 'same private channel and bounded CDN': all(t in s for t in ['static let owner = "Niubiprass"','repositoryID: Int64 = 1_392_495_730','releases/tags/beta-latest','/github-production-release-asset/\\(repositoryID)/','signedFields.contains($0.name)']),
  'auth errors do not log signed URLs':'error?.localizedDescription' not in s and 'error=%@' not in s,
+ 'expired/forbidden credential invalidates': all(t in s for t in ['[401, 403, 404].contains(result.1.statusCode)','PrivateUpdateAuthorization.rejectServerCredential()']),
 }
 env=(ROOT/'src/ios/Shared/EnvVarStore.swift').read_text()
 for anchor in ['nonisolated private static func saveValue(', 'nonisolated private static func deleteValue(', 'func setEnabled(id:']:
@@ -36,7 +41,7 @@ for anchor in ['nonisolated private static func saveValue(', 'nonisolated privat
  assert 'notePrivateUpdateCredentialMutation(key)' in env[start:end],anchor
 assert 'guard key == "GITHUB_TOKEN" else { return }' in env
 assert all(checks.values()),[k for k,v in checks.items() if not v]
-for f in ['PolicyFixtures.swift','EnvVarStoreFixture.swift','TransportFixture.swift']:assert (HERE/f).is_file(),f
+for f in ['PolicyFixtures.swift','EnvVarStoreFixture.swift','TransportFixture.swift','CredentialFixtures.swift']:assert (HERE/f).is_file(),f
 result={'source_checks':checks,'swift_native':'NOTRUN','whole_updater_typecheck':'NOTRUN','live_github':False,'keychain_runtime':False,'phone_install':False,'commands':rows}
 if platform.system()!='Darwin' or not shutil.which('xcrun'):
  result['status']='BLOCKED_NO_APPLE_TOOLCHAIN' if a.require_native else 'SOURCE_ONLY_NATIVE_NOTRUN';rc=2 if a.require_native else 0
@@ -48,7 +53,7 @@ else:
    manifest='struct UpdateManifest:'+s.split('struct UpdateManifest:',1)[1].split('@MainActor\nfinal class UpdateChecker',1)[0]
    errors='struct UpdateError:'+s.split('struct UpdateError:',1)[1].split('// Checks and download retries share',1)[0]
    policy=(HERE/'PolicyFixtures.swift').read_text().replace('@main\n','').replace('static func main() throws','static func policy() throws')
-   host=d/'Host.swift';host.write_text('import Foundation\nimport Security\nimport CryptoKit\n'+manifest+errors+auth+network+'\n'+policy+'\n'+(HERE/'TransportFixture.swift').read_text())
+   host=d/'Host.swift';host.write_text('import Foundation\nimport Security\nimport CryptoKit\n'+manifest+errors+auth+network+'\n'+policy+'\n'+(HERE/'CredentialFixtures.swift').read_text()+'\n'+(HERE/'TransportFixture.swift').read_text())
    stub=HERE/'EnvVarStoreFixture.swift'
    for v in ['5','6']:
     exe=d/('host'+v)

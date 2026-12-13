@@ -192,7 +192,7 @@ class SourceContracts(unittest.TestCase):
             self.assertEqual((ROOT / name).read_bytes(), original)
         config = json.loads((ROOT / 'scripts/app-release.json').read_text())
         mode = json.loads((ROOT / 'scripts/app-release-validation-only.json').read_text())
-        self.assertEqual(config['build'], 426)
+        self.assertEqual(config['build'], 427)
         self.assertEqual(mode['build'], config['build'])
         self.assertEqual(config['version'], '1.16')
         self.assertIs(mode['publication_allowed'], False)

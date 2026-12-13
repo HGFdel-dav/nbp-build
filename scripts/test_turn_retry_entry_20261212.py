@@ -72,6 +72,7 @@ def extract(fallback, engine):
         'OWNER': declaration(fallback, '    private func checkTurnOwner('),
         'RETRY_CHECK': declaration(fallback, '    private func checkTurnRetry('),
         'ENTRY': declaration(fallback, '    func streamWithAutoRetry('),
+        'TASK_BUDGET': declaration(engine, 'final class ProviderTurnTaskBudget:'),
         'RUN': declaration(engine, 'final class ProviderTurnRun:'),
         'REQUEST': declaration(engine, 'final class ProviderTurnContinuationRequest:'),
         'REJECTION': declaration(engine, 'struct ProviderTurnLimitRejection:'),

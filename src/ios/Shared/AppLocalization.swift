@@ -55,6 +55,30 @@ enum AppBundle {
     }
 }
 
+// The picker swaps bundles live. System follows the app's actual launch
+// localization, not the keyboard language or the user's regional format.
+enum AppLayoutDirection {
+    static func effectiveLanguage(appLanguage: String) -> String {
+        appLanguage.isEmpty ? (Bundle.main.preferredLocalizations.first ?? "en") : appLanguage
+    }
+
+    static func isRightToLeft(language code: String) -> Bool {
+        Locale.characterDirection(forLanguage: code) == .rightToLeft
+    }
+
+    static var appTextIsRightToLeft: Bool {
+        let stored = UserDefaults.standard.string(forKey: "appLanguage") ?? ""
+        return isRightToLeft(language: effectiveLanguage(appLanguage: stored))
+    }
+}
+
+extension Bundle {
+    // Launch-only shell policy for the app root; does not change any view here.
+    static let forcesLeftToRightLayout = AppLayoutDirection.isRightToLeft(
+        language: AppLayoutDirection.effectiveLanguage(appLanguage: "")
+    )
+}
+
 /// Localized string that follows the in-app language override.
 ///
 /// Drop-in replacement for `String(localized:)`. Prefer this over

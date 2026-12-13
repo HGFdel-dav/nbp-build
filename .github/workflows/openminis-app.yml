@@ -139,10 +139,25 @@ jobs:
           CI_TEST_MODE: ${{ env.VERIFIED_TEST_MODE || 'full' }}
           CI_DIFF_BASE: ${{ env.VERIFIED_DIFF_BASE }}
         run: |
+          set -euo pipefail
           git log -1 --format='%H %s'
           python3 scripts/ci_select_tests.py --mode "$CI_TEST_MODE" --base "$CI_DIFF_BASE" --github-env "$GITHUB_ENV"
           source_mode=$(python3 -c "import os,sys; sys.path.insert(0,'scripts'); import ci_select_tests as s; files=s.git_changed_files(s.ROOT, os.environ.get('CI_DIFF_BASE') or None); print('full' if s.classify_paths(files, os.environ.get('CI_TEST_MODE','smart'))['run_full'] else 'smart')")
           echo "Resolved macOS source gate mode: $source_mode"
+          # Mandatory batch427 gates, outside smart/full selection: no native skip.
+          mkdir -p ci-evidence/batch427
+          python3 scripts/test_mcp_always_allow_entries_20261213.py
+          python3 scripts/test_private_update_no_consent_20261213.py
+          python3 scripts/test_mcp_builtin_and_workflow.py --require-native
+          python3 scripts/test_official_soul_3000_port_20261213.py
+          python3 scripts/test_official_envvar_transfer_port_20261213.py
+          python3 scripts/test_official_chat_search_port_20261213.py
+          python3 scripts/test_official_i18n_port_20261213.py
+          python3 scripts/test_official116_native_20261213.py --require-native --result ci-evidence/batch427/official-native.json
+          python3 scripts/test_compact_resume_20261212.py --require-native
+          python3 scripts/test_turn_continuation_runtime_20261212.py --require-native
+          python3 scripts/test_auto_compact_continue_20261213.py --require-native --result ci-evidence/batch427/continuation-native.json
+          python3 scripts/test_continuation_receipt_tail_20261213.py --require-native --result ci-evidence/batch427/receipt-tail-native.json
           if [ "$source_mode" != "full" ]; then
             python3 scripts/ci_select_tests.py --mode "$CI_TEST_MODE" --base "$CI_DIFF_BASE" --run
           else

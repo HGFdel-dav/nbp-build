@@ -14,6 +14,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Portable scripts that run cheaply on ubuntu-24.04 (1/10 macOS rate) BEFORE macOS starts.
 LINUX_PREFLIGHT = [
+    'scripts/test_batch427_required_gates.py',
+    'scripts/test_mcp_always_allow_entries_20261213.py',
+    'scripts/test_private_update_no_consent_20261213.py',
+    'scripts/test_publish_verified_app427.py',
+    'scripts/test_official_soul_3000_port_20261213.py',
+    'scripts/test_official_envvar_transfer_port_20261213.py',
+    'scripts/test_appstore115_lowrisk_160651.py',
+    'scripts/test_official_chat_search_port_20261213.py',
+    'scripts/test_chat_search_160651.py',
+    'scripts/test_official_i18n_port_20261213.py',
+    'scripts/test_official_native_runner_20261213.py',
     'scripts/test_openai_model_pagination_20261212.py',
     'scripts/test_app_release.py',
     'scripts/test_app_release_validation.py',

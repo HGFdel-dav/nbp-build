@@ -1,24 +1,46 @@
 #!/usr/bin/env python3
 """Source-contract tests for [T-115-chat-search]: in-chat search + jump.
 
-Flow: AIChatView navigation bar magnifier -> ChatSearchView sheet (SQLite
-search via existing ChatStore.searchMessages on the CURRENT session) ->
-onSelect(MessageSearchJump) -> pendingSearchJump applied in sheet onDismiss ->
-CollectionViewMessageListV3.searchJump consumed by the Coordinator
-(nonce-gated) -> scrollToItem + transient yellow flash.
+Flow: AIChatView magnifier -> current-session snapshot + pure occurrence engine
+(approved selective official 1.16 contract; --contract legacy reproduces the
+three retired SQLite/snippet wiring assertions verbatim) -> onSelect -> deferred
+sheet onDismiss -> unchanged V3 nonce-gated scroll and flash.
 
 Hard constraints:
 - The jump is applied ONLY after the sheet fully dismisses (onDismiss), so
   the list is visible before it scrolls.
 - No changes to streaming, layout or compaction paths.
 """
+import argparse
+import subprocess
 import unittest
 from pathlib import Path
 
-ROOT = Path('/var/minis/shared/OpenMinis-160649')
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE = '46c1180a5f6aa7b0a8ecc6a440794bd26251b367'
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--contract', choices=('official116', 'legacy'), default='official116',
+                    help='legacy retains all original wiring assertions and is expected to fail on the approved port')
+args, remaining = parser.parse_known_args()
 V3 = (ROOT / 'src/ios/Agent/MessageList/CollectionViewMessageListV3.swift').read_text()
 SEARCH = (ROOT / 'src/ios/Views/Chat/ChatSearchView.swift').read_text()
 CHAT = (ROOT / 'src/ios/Views/Chat/AIChatView.swift').read_text()
+ENGINE = (ROOT / 'src/ios/Agent/Chat/ChatSearchEngine.swift').read_text()
+
+
+def official_contract(test):
+    # Same source gates as the official-port bad-variant harness, not a second
+    # weaker token list. Retired checks remain runnable under --contract legacy.
+    import test_official_chat_search_port_20261213 as port
+    sources = {key: (ROOT / path).read_text() for key, path in port.FILES.items()}
+    for label, ok in port.guards(sources).items():
+        with test.subTest(contract=label):
+            test.assertTrue(ok, label)
+    for path in ('src/ios/Views/Chat/AIChatView.swift',
+                 'src/ios/Agent/MessageList/CollectionViewMessageListV3.swift',
+                 'src/ios/Agent/Chat/ChatStore.swift'):
+        old = subprocess.check_output(['git', 'show', BASELINE + ':' + path], cwd=ROOT)
+        test.assertEqual((ROOT / path).read_bytes(), old, path + ' must remain byte-identical')
 
 
 class ChatSearchViewSource(unittest.TestCase):
@@ -28,9 +50,19 @@ class ChatSearchViewSource(unittest.TestCase):
         self.assertIn('struct ChatSearchView: View', SEARCH)
         self.assertIn('let onSelect: (MessageSearchJump) -> Void', SEARCH)
         self.assertIn('TextField(AppLocalized("Search current chat…"), text: $query)', SEARCH)
+        if args.contract == 'official116':
+            self.assertIn('Button(AppLocalized("Done")) {\n                        isActive = false\n                        invalidateSearch()\n                        dismiss()', SEARCH)
+            return
         self.assertIn('Button(AppLocalized("Done")) { dismiss() }', SEARCH)
 
     def test_uses_existing_store_search_only(self):
+        if args.contract == 'official116':
+            official_contract(self)
+            self.assertIn('loadMessages(sessionId: request.sessionId)', SEARCH)
+            self.assertNotIn('searchMessages(', SEARCH)
+            self.assertIn('static let perUnitLimit = 200', ENGINE)
+            self.assertIn('static let totalLimit = 2000', ENGINE)
+            return
         # Reuses ChatStore.searchMessages (SQLite LIKE + snippet) — no new
         # query engine, scoped to the current session.
         self.assertIn('await ChatStore.shared.searchMessages(', SEARCH)
@@ -39,6 +71,14 @@ class ChatSearchViewSource(unittest.TestCase):
         self.assertIn('limit: 50', SEARCH)
 
     def test_result_maps_to_uuid_jump(self):
+        if args.contract == 'official116':
+            self.assertIn('canJump ? message.id : nil', SEARCH)
+            self.assertIn('canJump: false', SEARCH)
+            self.assertIn('guard let messageId = hit.messageId else { return }', SEARCH)
+            self.assertIn('.disabled(hit.messageId == nil)', SEARCH)
+            self.assertIn('MessageSearchJump(messageId: messageId, nonce: Int.random', SEARCH)
+            self.assertNotIn('UUID(uuidString: r.messageId)', SEARCH)
+            return
         self.assertIn('UUID(uuidString: r.messageId)', SEARCH)
         self.assertIn('MessageSearchJump(\n                    messageId: hit.id', SEARCH)
         self.assertIn('nonce: Int.random', SEARCH)
@@ -111,4 +151,5 @@ class ChatViewIntegrationSource(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main(verbosity=2)
+    print('SEARCH CONTRACT:', args.contract, '; source only, not Swift runtime', flush=True)
+    unittest.main(argv=[str(__file__)] + remaining, verbosity=2)

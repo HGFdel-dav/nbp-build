@@ -123,6 +123,9 @@ extension AIChatViewModel {
             logger.info("[ReloadTrace] DEFER reason=\(reason) sid=\(sessionId.prefix(8)) — canResume with unpersisted candidate (blocks=\(candidate.blocks.count) > committed=\(self.committedBlockCount)); not overwriting in-memory interrupted content")
             return
         }
+        // IDs/order do not prove unchanged tool contents. Fail closed even
+        // on SKIP-LOAD; only an untouched in-memory task may auto-handoff.
+        invalidateCompactionResume()
         let dbMessages = await ChatStore.shared.loadMessages(sessionId: sessionId)
         // [T-stream-empty-banner-trace race fix] Re-check after the
         // `await loadMessages` suspension: a `send()` invocation
@@ -196,6 +199,7 @@ extension AIChatViewModel {
     /// matching how they appeared during the live session.
     func loadSession() async {
         guard let sessionId else { return }
+        invalidateCompactionResume() // Full reload never reconstructs task permission.
         // [T-ios-entry-black-gap] A cached VM can have messages empty while
         // hasCompletedInitialLoad is still true from its previous visit. The
         // composer then paints a blank black message area with no loading

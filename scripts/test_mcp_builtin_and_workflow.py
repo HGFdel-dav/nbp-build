@@ -288,7 +288,7 @@ def main():
     swift = shutil.which('swiftc')
     if platform.system() != 'Darwin' or not swift:
         print('NATIVE_NOTRUN: Apple Swift unavailable; source checks are not runtime proof', flush=True)
-        return 1 if args.require_native or platform.system() == 'Darwin' else 0
+        return 1  # NOTRUN must never look like a successful native run, including on Linux.
     with tempfile.TemporaryDirectory(prefix='mcp-approval-') as directory:
         f = pathlib.Path(directory) / 'main.swift'; out = pathlib.Path(directory) / 'policy'
         f.write_text(source)

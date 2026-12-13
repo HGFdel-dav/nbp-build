@@ -56,14 +56,14 @@ def function(text, signature):
 
 
 def fragments(v, c, p):
-    assistant = function(v, '    private func resume(afterCompaction: Bool)')
+    assistant = function(v, '    private func resume(afterCompaction: Bool,')
     unanswered = function(v, '    private func resumeUnansweredUserTurn(')
     def preflight(body):
         task = body.split('        currentTask = Task { [weak self] in\n', 1)[1]
-        return task.split('            do {\n                try await self.runAgentLoop', 1)[0]
+        return task.split('            do {\n                if afterCompaction { logger.info("[CompactResume] handoff=resumed") }', 1)[0]
     def scope(body):
-        marker = '        let automaticSession = '
-        if marker not in body: return ''
+        marker = '        let automaticTaskBudget = '
+        assert marker in body, 'automatic handoff must capture budget'
         capture = marker + body.split(marker, 1)[1]
         ending = '        }\n'
         closure = capture.index('let automaticScopeValid:')
@@ -73,6 +73,7 @@ def fragments(v, c, p):
     # Queue-block reset is part of the real success tail, not duplicated logic.
     success = '        compactionQueueBlockedSessionId = nil\n' + success
     return {
+        'TASK_BUDGET': function((ROOT / 'src/ios/Providers/ProviderTurnCompaction.swift').read_text(), 'final class ProviderTurnTaskBudget:'),
         'RESUME_REGION': section(v, '    // BEGIN COMPACTION RESUME', '    // END COMPACTION RESUME'),
         'USER_BUBBLE': function(v, '    static func isUserBubbleEntry('),
         'PAIRING_KEY': function(p, '    static func pairingKey('),
@@ -80,6 +81,8 @@ def fragments(v, c, p):
         'RESTORED_ANCHOR': function(p, '    static func restoredCompactAnchor('),
         'BUDGET_TARGET': function(c, '    func budgetCompactionTarget('),
         'DRAIN': function(c, '    func schedulePostCompactDrain()'),
+        'ENTRY': function(c, '    func autoCompactOnEntryIfNeeded()'),
+        'COMPACT_ALL': function(c, '    func compactAll()'),
         'SUCCESS_TAIL': success,
         'ASSISTANT_SCOPE': scope(assistant),
         'ASSISTANT_PREFLIGHT': preflight(assistant),
@@ -90,7 +93,7 @@ def fragments(v, c, p):
 
 def contracts(v, c, p):
     f = fragments(v, c, p); r = f['RESUME_REGION']
-    a = function(v, '    private func resume(afterCompaction: Bool)')
+    a = function(v, '    private func resume(afterCompaction: Bool,')
     arm = function(r, '    private func armCompactionResume()')
     current = function(r, '    func currentCompactionResumeTicket()')
     gate = function(r, '    func resumeAfterSuccessfulCompaction()')
@@ -103,7 +106,7 @@ def contracts(v, c, p):
         'history_carrier_only': all(x in current for x in ['agentHistory.dropFirst(ticket.historyCount).allSatisfy', '$0.role == .assistant && $0.parts.isEmpty', '($0.reasoningContent ?? "").isEmpty', '$0.reasoningEcho == nil', '== ticket.tailRawId', '== ticket.userRawId']),
         'new_marker_before_task': all(x in gate for x in ['marker.version >= 2', 'marker.id != ticket.markerIdBefore', 'anchorIndex < taskIndex']),
         'queue_and_idle_gate': all(x in gate for x in ['!Task.isCancelled', '!isProcessing', '!isCompacting', '!isQueueBlockedByCompaction', 'promptQueue.isEmpty', '!postCompactDrainPending']),
-        'consume_before_resume': gate.index('invalidateCompactionResume()') < gate.index('resume(afterCompaction: true)'),
+        'consume_before_resume': gate.index('invalidateCompactionResume()') < gate.index('resume(afterCompaction: true,'),
         'handoff_task_cancelable': 'currentTask = Task { @MainActor' in schedule and '!Task.isCancelled' in schedule and 'self.postCompactDrainPending = false' in schedule,
         'inloop_does_not_handoff': 'if !wasProcessingOnEntry && !Task.isCancelled' in f['SUCCESS_TAIL'],
         'queue_preserves_drain_priority': 'if promptQueue.isEmpty' in f['SUCCESS_TAIL'] and f['SUCCESS_TAIL'].index('invalidateCompactionResume()') < f['SUCCESS_TAIL'].index('schedulePostCompactDrain()'),
@@ -219,14 +222,14 @@ def main():
     compiler = shutil.which('swiftc')
     if not compiler:
         print('NATIVE NOTRUN: missing swiftc; source contracts only, no runtime proof')
-        return 1 if args.require_native or os.environ.get('V64R_REQUIRE_SWIFT') == '1' else 0
+        return 1
     with tempfile.TemporaryDirectory(prefix='compact-resume-') as directory:
         source = Path(directory) / 'main.swift'
         binary = Path(directory) / 'run'
         source.write_text(harness_text)
         for version in ('5', '6'):
             subprocess.run([compiler, '-swift-version', version, '-parse-as-library', str(source), '-o', str(binary)], check=True, timeout=120)
-            for mode in ('core', 'known-defects', 'preflight'):
+            for mode in ('core', 'known-defects', 'preflight', 'entry-budget'):
                 run = subprocess.run([str(binary), mode], capture_output=True, text=True, timeout=45)
                 if run.returncode:
                     raise SystemExit(run.stdout + run.stderr)

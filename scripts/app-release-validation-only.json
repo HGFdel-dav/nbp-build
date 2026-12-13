@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 426,
+  "build": 427,
   "publication_allowed": false,
-  "reason": "426 system-WebKit build candidate for HGFdel-dav/nbp-build. Includes reviewed local turn-continuation, retry-safety and MCP command-chain approval fixes on top of 425. No Gecko compilation, public IPA, beta-latest publication or installation. This declaration is not build authorization."
+  "reason": "427 combined candidate: the public build workflow remains build-and-verify-only with CMS-only delivery. Publication to the existing private beta-latest requires a separately checked, exact-source/artifact transaction. No public IPA, automatic installation, or unreviewed dependency port. This marker does not authorize build or publication."
 }

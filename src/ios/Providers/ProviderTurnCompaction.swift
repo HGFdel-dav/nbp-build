@@ -400,6 +400,31 @@ final class ProviderTurnContinuationRequest: @unchecked Sendable {
 }
 // END TURN CONTINUATION REQUEST
 
+// BEGIN TURN TASK BUDGET
+/// Shared only by an explicitly owned in-memory compaction handoff. Never
+/// reconstructed from history/receipts; a handoff cannot buy 200 more turns.
+final class ProviderTurnTaskBudget: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completedTurns = 0
+    private var recoverySpent = false
+    private var handoffSpent = false
+    var turns: Int {
+        lock.lock(); defer { lock.unlock() }; return completedTurns
+    }
+    func recordTurns(_ value: Int) {
+        lock.lock(); defer { lock.unlock() }; completedTurns = max(completedTurns, value)
+    }
+    func takeRecovery() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !recoverySpent else { return false }; recoverySpent = true; return true
+    }
+    func takeHandoff() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !handoffSpent else { return false }; handoffSpent = true; return true
+    }
+}
+// END TURN TASK BUDGET
+
 // Bound to ONE agent run and inherited by nested unstructured workers. The
 // compaction request is explicitly run with current=nil to prevent recursion.
 final class ProviderTurnRun: @unchecked Sendable {
@@ -447,6 +472,7 @@ final class ProviderTurnRun: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }; return rewritingStream
     }
     private var recoverySpent = false
+    let taskBudget: ProviderTurnTaskBudget
     let sessionForTrace: String?
     private var currentTrace: CompactLifecycleTrace?
     func installTrace(_ trace: CompactLifecycleTrace) {
@@ -494,10 +520,12 @@ final class ProviderTurnRun: @unchecked Sendable {
         return await compact(entryId)
     }
     init(session: String? = nil, usesContinuation: Bool = false,
+         taskBudget: ProviderTurnTaskBudget = ProviderTurnTaskBudget(),
          notice: @escaping @MainActor (String, Int, Int) -> Void = { _, _, _ in },
          enabled: @escaping @MainActor () -> Bool,
          ownsTurn: (@MainActor () -> Bool)? = nil,
          compact: @escaping @MainActor (String?) async -> [AgentMessage]?) {
+        self.taskBudget = taskBudget
         self.sessionForTrace = session; self.enabled = enabled; self.compact = compact
         // Default keeps older callers exactly as strict as before.
         self.ownsTurn = ownsTurn ?? enabled
@@ -505,7 +533,9 @@ final class ProviderTurnRun: @unchecked Sendable {
     }
     func takeRecovery() -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard !recoverySpent else { return false }; recoverySpent = true; return true
+        guard !recoverySpent else { return false }
+        guard taskBudget.takeRecovery() else { return false }
+        recoverySpent = true; return true
     }
     func hasSpentRecovery() -> Bool {
         lock.lock(); defer { lock.unlock() }; return recoverySpent

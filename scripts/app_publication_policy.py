@@ -13,6 +13,14 @@ def authorize(action, request=None):
     m = json.loads(marker.read_text())
     p.need(m.get('publication_allowed') is False and m.get('mode') == 'build-verify-only',
            'BUILD_VALIDATION_ONLY: marker semantics')
+    if action == 'publish-verified-app427':
+        p.need(m.get('build') == 427, 'BUILD_VALIDATION_ONLY: 427 marker required')
+        p.need(isinstance(request, dict) and set(request) == {
+            'action', 'http', 'host', 'work', 'env', 'grant', 'ipa', 'archives'}
+            and request['action'] == action, 'explicit exact 427 artifact request required')
+        import publish_verified_app427 as entry
+        return entry.candidate(request['http'], request['host'], Path(request['work']),
+                               request['env'], request['grant'], request['ipa'], request['archives'])
     if action == 'publish-codemagic-407':
         p.need(m.get('build') == 407 and request == {'action': 'publish-codemagic-407'},
                'explicit Codemagic 407 private-channel permission required')

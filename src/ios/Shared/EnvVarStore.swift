@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import UIKit
 import os.log
 
 private let logger = AppLogger(category: "EnvVarStore")
@@ -41,6 +42,14 @@ final class EnvVarStore: ObservableObject {
     /// Device-local opt-out by stable entry UUID. No secrets or activation
     /// flags are added to env-vars.json, portable backups, or cloud records.
     @Published private(set) var disabledEntryIDs: Set<String> = []
+    var waitingForProtectedData: Bool { !UIApplication.shared.isProtectedDataAvailable }
+
+    enum ImportPolicy: Hashable { case skip, overwrite }
+    struct ImportResult: Equatable {
+        enum Outcome: Equatable { case added, overwritten, skipped, failed(String) }
+        let key: String
+        let outcome: Outcome
+    }
 
     nonisolated private static let disabledEntryIDsKey = "envvar.disabled_entry_ids"
 
@@ -418,6 +427,175 @@ final class EnvVarStore: ObservableObject {
         saveEntries()
         markEntryDirty(entryId: entries[idx].id, operation: "upsert")
         logger.info("Updated env var: \(trimmedKey)")
+    }
+
+    /// A transfer must distinguish an absent item from a locked/error item;
+    /// the legacy optional reader remains unchanged for existing callers.
+    struct TransferSnapshot {
+        let values: [String: String]
+        let entryIDs: [String: [String]]
+    }
+    enum TransferError: Error {
+        case unavailable, stale, keychain, metadata
+    }
+
+    nonisolated private static func transferValue(forKey key: String) throws -> String? {
+        for sync in [true, false] {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: key,
+                kSecAttrSynchronizable as String: sync,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ]
+            var result: AnyObject?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            if status == errSecItemNotFound { continue }
+            guard status == errSecSuccess, let data = result as? Data,
+                  let value = String(data: data, encoding: .utf8) else { throw TransferError.keychain }
+            return value
+        }
+        return nil
+    }
+
+    func transferSnapshot(keys: Set<String>) throws -> TransferSnapshot {
+        guard !waitingForProtectedData, UIApplication.shared.isProtectedDataAvailable else {
+            throw TransferError.unavailable
+        }
+        var values: [String: String] = [:]
+        var ids: [String: [String]] = [:]
+        for key in keys {
+            let matches = entries.filter { $0.key == key }.map(\.id).sorted()
+            ids[key] = matches
+            if !matches.isEmpty {
+                guard let value = try Self.transferValue(forKey: key) else { throw TransferError.keychain }
+                values[key] = value
+            }
+        }
+        return TransferSnapshot(values: values, entryIDs: ids)
+    }
+
+    /// Preserve the 426 sanitizer; the official parser has an exception for
+    /// shortcut keys that this branch's manual editor does not support.
+    static func importStoredForm(_ value: String) -> String { sanitizeValue(value) }
+
+    private func persistImportedEntries(_ proposed: [EnvVarEntry]) throws {
+        let data = try JSONEncoder().encode(proposed)
+        try data.write(to: fileURL, options: .atomic)
+    }
+
+    nonisolated private static func removeImportedValue(forKey key: String) -> Bool {
+        var ok = true
+        for sync in [true, false] {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: key,
+                kSecAttrSynchronizable as String: sync,
+            ]
+            let status = SecItemDelete(query as CFDictionary)
+            if status != errSecSuccess && status != errSecItemNotFound { ok = false }
+        }
+        if ok { notePrivateUpdateCredentialMutation(key) }
+        EnvVarRedactor.invalidateCache()
+        return ok
+    }
+
+    /// Values are written before one atomic metadata commit. On failure,
+    /// attempt a checked rollback; never report a failed rollback as success.
+    /// This is NOT an OS-wide Keychain transaction (iCloud may write concurrently).
+    func importBatch(_ rows: [EnvVarImport.ParsedEntry], policy: ImportPolicy,
+                     expectedExisting: [String: String],
+                     expectedEntryIDs: [String: [String]]) -> [ImportResult] {
+        guard !waitingForProtectedData, UIApplication.shared.isProtectedDataAvailable else {
+            let reason = AppLocalized("Environment variables are not available until the device has been unlocked.")
+            return rows.map { ImportResult(key: $0.key, outcome: .failed(reason)) }
+        }
+        var proposed = entries
+        var results: [ImportResult] = []
+        var changedIDs: [String] = []
+        var rollback: [(key: String, old: String?, written: String, result: Int)] = []
+        var seen = Set<String>()
+        for row in rows {
+            let key = row.key
+            guard row.status == .new || row.status == .conflict else {
+                results.append(.init(key: key, outcome: .skipped)); continue
+            }
+            guard seen.insert(key).inserted else {
+                results.append(.init(key: key, outcome: .skipped)); continue
+            }
+            guard EnvVarImport.isValidKey(key), key == key.uppercased(),
+                  !row.value.isEmpty, Self.importStoredForm(row.value) == row.value else {
+                results.append(.init(key: key, outcome: .failed(AppLocalized("Invalid name or unsupported value")))); continue
+            }
+            let matches = entries.filter { $0.key == key }.map(\.id).sorted()
+            guard matches == expectedEntryIDs[key],
+                  (row.status == .new) == matches.isEmpty else {
+                results.append(.init(key: key, outcome: .failed(AppLocalized("This value changed after the preview. Review the import again.")))); continue
+            }
+            if !matches.isEmpty && policy != .overwrite {
+                results.append(.init(key: key, outcome: .skipped)); continue
+            }
+            do {
+                let old = try Self.transferValue(forKey: key)
+                guard old == expectedExisting[key] else { throw TransferError.stale }
+                guard Self.saveValue(row.value, forKey: key) else { throw TransferError.keychain }
+                rollback.append((key, old, row.value, results.count))
+                guard try Self.transferValue(forKey: key) == row.value else {
+                    // Include this row in the common rollback path.
+                    throw TransferError.metadata
+                }
+                if let index = proposed.firstIndex(where: { $0.key == key }) {
+                    // Import never changes existing notes, UUIDs, or activation.
+                    changedIDs.append(proposed[index].id)
+                    results.append(.init(key: key, outcome: .overwritten))
+                } else {
+                    let entry = EnvVarEntry(key: key, note: row.note ?? "")
+                    proposed.append(entry)
+                    changedIDs.append(entry.id)
+                    results.append(.init(key: key, outcome: .added))
+                }
+            } catch {
+                results.append(.init(key: key, outcome: .failed(AppLocalized("Could not safely save this variable. Review the import again."))))
+            }
+        }
+        guard !rollback.isEmpty else { return results }
+        let allWritesVerified = rollback.allSatisfy { item in
+            results.indices.contains(item.result) && (results[item.result].outcome == .added || results[item.result].outcome == .overwritten)
+        }
+        do {
+            guard allWritesVerified else { throw TransferError.metadata }
+            // Recheck the entire batch, not only the most recently written row.
+            // This narrows but cannot eliminate OS-wide Keychain races.
+            for item in rollback {
+                guard try Self.transferValue(forKey: item.key) == item.written else { throw TransferError.stale }
+            }
+            try persistImportedEntries(proposed)
+        } catch {
+            for item in rollback.reversed() {
+                var restored = false
+                do {
+                    let current = try Self.transferValue(forKey: item.key)
+                    if current == item.old { restored = true }
+                    else if current == item.written {
+                        if let old = item.old { restored = Self.saveValue(old, forKey: item.key) }
+                        else { restored = Self.removeImportedValue(forKey: item.key) }
+                        if restored { restored = try Self.transferValue(forKey: item.key) == item.old }
+                    }
+                } catch { restored = false }
+                let reason = restored
+                    ? AppLocalized("Import not saved; the previous value was restored.")
+                    : AppLocalized("Import failed and the previous value could not be verified. Check this variable before retrying.")
+                results[item.result] = .init(key: item.key, outcome: .failed(reason))
+            }
+            EnvVarRedactor.invalidateCache()
+            return results
+        }
+        entries = proposed
+        EnvVarRedactor.invalidateCache()
+        for id in changedIDs { markEntryDirty(entryId: id, operation: "upsert") }
+        return results
     }
 
     /// Update only the human-readable note without touching the

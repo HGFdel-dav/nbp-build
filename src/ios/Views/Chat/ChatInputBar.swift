@@ -1080,6 +1080,7 @@ struct QueuedAttachmentPreview: View {
 
 
 class PastableUITextView: UITextView, UIDropInteractionDelegate {
+    fileprivate let composerDirection = ComposerContentDirection()
     var onPasteImage: ((UIImage) -> Void)?
     var onPasteFile: ((URL) -> Void)?
     /// [T-turn-cost-ledger] Tapping the cost run in the placeholder.
@@ -1828,6 +1829,8 @@ struct PastableTextView: UIViewRepresentable {
             placeholderLabel.widthAnchor.constraint(equalTo: tv.widthAnchor),
         ])
         placeholderLabel.isHidden = !text.isEmpty
+        if AppLayoutDirection.appTextIsRightToLeft { placeholderLabel.textAlignment = .right }
+        tv.composerDirection.update(tv)
         return tv
     }
 
@@ -1946,6 +1949,7 @@ struct PastableTextView: UIViewRepresentable {
                 let full = NSRange(location: 0, length: (tv.text as NSString).length)
                 tv.textStorage.addAttribute(.paragraphStyle, value: para, range: full)
             }
+            tv.composerDirection.update(tv, replaced: true)
             if isClearing {
                 tv.selectedRange = NSRange(location: 0, length: 0)
                 if let label = tv.viewWithTag(999) as? UILabel {
@@ -2493,6 +2497,7 @@ struct PastableTextView: UIViewRepresentable {
             // gesture kept claiming the vertical drags the user needed for
             // scrolling.
             if let tv = textView as? PastableUITextView {
+                tv.composerDirection.update(tv)
                 tv.layoutIfNeeded()   // settle via layoutSubviews before reading
                 let scrollable = tv.overflowsMaxHeight
                 if parent.isScrollable != scrollable { parent.isScrollable = scrollable }

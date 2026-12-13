@@ -79,8 +79,10 @@ assert 'insertCompactMarkerUnlessCancelled(marker)' in compaction
 marker_i = compaction.index('insertCompactMarkerUnlessCancelled(marker)')
 gate_release = compaction.index('compactionQueueBlockedSessionId = nil')
 assert gate_release > marker_i, 'queue gate may be released only AFTER the marker commit'
-success_tail = compaction[gate_release:gate_release+900]
+from test_compact_resume_20261212 import function
+success_tail = function(compaction, '        if !wasProcessingOnEntry && !Task.isCancelled {')
 assert 'schedulePostCompactDrain()' in success_tail, 'post-compact drain must be the success tail (after marker + gate release)'
+assert compaction.index(success_tail) > gate_release, 'success tail must follow committed marker and queue gate release'
 assert 'compactionQueueBlockedSessionId = sessionId' in compaction, 'failure/cancel must still arm the queue gate (content preserved, no auto-retry)'
 
 # ── 5. 一次性闸门的重武装点：send / resume / retry 均开始新一轮 ──

@@ -14,6 +14,11 @@ struct EnvironmentVariablesView: View {
     @State private var prefillValue = ""
     @State private var prefillNote = ""
     @State private var overwriteConfirm: OverwriteRequest?
+    @State private var showingImportSource = false
+    @State private var showingImportFile = false
+    @State private var showingExport = false
+    @State private var importPreview: ImportPreviewData?
+    @State private var importMessage: String?
 
     private struct OverwriteRequest: Identifiable {
         let id = UUID()
@@ -73,7 +78,52 @@ struct EnvironmentVariablesView: View {
                     Image(systemName: "plus")
                 }
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { importMessage = nil; showingImportSource = true } label: {
+                        Label(AppLocalized("Import"), systemImage: "square.and.arrow.down")
+                    }
+                    Button { showingExport = true } label: {
+                        Label(AppLocalized("Export"), systemImage: "square.and.arrow.up")
+                    }.disabled(store.entries.isEmpty)
+                } label: { Image(systemName: "ellipsis.circle") }
+            }
         }
+        .confirmationDialog(AppLocalized("Import Environment Variables"), isPresented: $showingImportSource, titleVisibility: .visible) {
+            Button(AppLocalized("Paste from Clipboard")) {
+                startImport(text: UIPasteboard.general.string ?? "", fileName: nil)
+            }
+            Button(AppLocalized("Choose .env or JSON File…")) { showingImportFile = true }
+            Button(AppLocalized("Cancel"), role: .cancel) {}
+        }
+        .fileImporter(isPresented: $showingImportFile, allowedContentTypes: [.json, .plainText, .data]) { result in
+            switch result {
+            case .success(let url):
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let values = try url.resourceValues(forKeys: [.fileSizeKey])
+                    if let size = values.fileSize, size > EnvVarImport.maxBytes {
+                        importMessage = Self.importError(.tooLarge)
+                    } else {
+                        let handle = try FileHandle(forReadingFrom: url)
+                        defer { try? handle.close() }
+                        let data = try handle.read(upToCount: EnvVarImport.maxBytes + 1) ?? Data()
+                        startImport(data: data, fileName: url.lastPathComponent)
+                    }
+                } catch { importMessage = AppLocalized("Could not read the selected file.") }
+            case .failure(let error): importMessage = error.localizedDescription
+            }
+        }
+        .sheet(item: $importPreview) { preview in
+            EnvVarImportPreview(rows: preview.rows, existing: preview.existing, entryIDs: preview.entryIDs) { results in
+                importMessage = Self.importSummary(results)
+            }
+        }
+        .sheet(isPresented: $showingExport) { EnvVarExportSheet(entries: store.entries) }
+        .alert(AppLocalized("Environment Variable Import"), isPresented: Binding(
+            get: { importMessage != nil }, set: { if !$0 { importMessage = nil } }
+        )) { Button("OK") { importMessage = nil } } message: { Text(importMessage ?? "") }
         .sheet(isPresented: $showingAddSheet) {
             EnvVarFormSheet(mode: .add, initialKey: prefillKey, initialValue: prefillValue, initialNote: prefillNote) { key, value, note in
                 store.add(key: key, value: value, note: note)
@@ -136,6 +186,62 @@ struct EnvironmentVariablesView: View {
                 }
             )
         }
+    }
+
+    private func startImport(text: String, fileName: String?) {
+        startImport(data: Data(text.utf8), fileName: fileName)
+    }
+
+    private func startImport(data: Data, fileName: String?) {
+        guard !store.waitingForProtectedData else {
+            importMessage = AppLocalized("Environment variables are not available until the device has been unlocked.")
+            return
+        }
+        do {
+            let firstPass = try EnvVarImport.parse(data, fileName: fileName)
+            let keys = Set(firstPass.map(\.key))
+            let snapshot = try store.transferSnapshot(keys: keys)
+            var rows = try EnvVarImport.parse(data, fileName: fileName, existing: snapshot.values)
+            // Keep 426's value policy: do not silently strip Unicode/control
+            // characters or accept the official-only shortcut-key exception.
+            for i in rows.indices where !rows[i].value.isEmpty {
+                if rows[i].status == .new || rows[i].status == .conflict || rows[i].status == .identical {
+                    if EnvVarStore.importStoredForm(rows[i].value) != rows[i].value { rows[i].status = .sanitized }
+                }
+            }
+            guard !rows.isEmpty else {
+                importMessage = AppLocalized("No variables found. Use one KEY=VALUE per line, or a JSON object.")
+                return
+            }
+            importPreview = ImportPreviewData(rows: rows, existing: snapshot.values, entryIDs: snapshot.entryIDs)
+        } catch let error as EnvVarImport.FileError {
+            importMessage = Self.importError(error)
+        } catch {
+            importMessage = AppLocalized("Could not safely read the existing variables. Unlock the device and review the import again.")
+        }
+    }
+
+    private static func importError(_ error: EnvVarImport.FileError) -> String {
+        switch error {
+        case .tooLarge: return AppLocalized("The file is larger than 1 MB.")
+        case .tooManyEntries: return AppLocalized("The file has more than 500 variables.")
+        case .notText: return AppLocalized("The file is not UTF-8 text.")
+        case .invalidJSON: return AppLocalized("The JSON could not be read.")
+        case .topLevelNotObject: return AppLocalized("The JSON must be an object of names and values.")
+        }
+    }
+
+    private static func importSummary(_ results: [EnvVarStore.ImportResult]) -> String {
+        let added = results.filter { $0.outcome == .added }.count
+        let overwritten = results.filter { $0.outcome == .overwritten }.count
+        let skipped = results.filter { $0.outcome == .skipped }.count
+        let failed = results.compactMap { result -> String? in
+            if case .failed(let reason) = result.outcome { return "\(result.key): \(reason)" }
+            return nil
+        }
+        var message = AppLocalizedFormat("Added %lld, overwritten %lld, skipped %lld.", added, overwritten, skipped)
+        if !failed.isEmpty { message += "\n" + failed.joined(separator: "\n") }
+        return message
     }
 
     @ViewBuilder

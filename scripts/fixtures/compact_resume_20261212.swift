@@ -69,9 +69,21 @@ let logger = FixtureLogger()
 }
 enum KernelStatus: Equatable { case ready, booting, failed(String) }
 
+/* ACTUAL_TASK_BUDGET */
+enum CompactLifecycle { @TaskLocal static var trigger: String? }
+enum CompactOrigin { case slashCommand }
+enum ContextVerdict { case ok, needsCompact, exhausted }
 typealias AIChatViewModel = ResumeHarness
 @MainActor final class ResumeHarness {
     static var activeSessionId: String? = "s"
+    static let maxAgentTurns = 200
+    var autoCompactEnabled = true
+    var didCheckAutoCompactOnEntry = false
+    var verdict = ContextVerdict.needsCompact
+    var compactCalls = 0
+    var failCompact = false
+    var compactHook: (@MainActor () -> Void)?
+    var resumedBudget: ProviderTurnTaskBudget?
     var sessionId: String? = "s"
     var learnedTurnRunToken = UUID()
     var helperConfig: String? = nil
@@ -105,18 +117,43 @@ typealias AIChatViewModel = ResumeHarness
 /* ACTUAL_RESTORED_ANCHOR */
 /* ACTUAL_BUDGET_TARGET */
 /* ACTUAL_DRAIN */
+/* ACTUAL_ENTRY */
+/* ACTUAL_COMPACT_ALL */
 
     // Spy only: proves permission handoff, not execution of the app's full loop.
-    func resume(afterCompaction: Bool) { precondition(afterCompaction); resumed += 1 }
+    func resume(afterCompaction: Bool, inheritedTaskBudget: ProviderTurnTaskBudget? = nil) {
+        precondition(afterCompaction && inheritedTaskBudget != nil)
+        resumedBudget = inheritedTaskBudget; resumed += 1
+    }
+    func checkContextBeforeSend(site: String) -> ContextVerdict { verdict }
+    func appendSystemInfo(_ text: String, icon: String) {}
+    func startCompactTask(origin: CompactOrigin, operation: @escaping @MainActor () async -> Void) {
+        currentTask = Task { @MainActor in await operation() }
+    }
+    func compactBefore(_ ui: UUID, includesBoundary: Bool = true, explicitRawAnchor: String? = nil) async {
+        compactCalls += 1
+        if let raw = explicitRawAnchor { targets.append((ui, raw)) }
+        isCompacting = true
+        compactHook?()
+        isCompacting = false
+        if failCompact { compactionQueueBlockedSessionId = sessionId; return }
+        cachedLatestMarker = CompactMarker(id: UUID().uuidString,
+            lastCompactedMessageId: explicitRawAnchor ?? "old-a")
+        successTailProbe(wasProcessingOnEntry: false)
+    }
     func endBackgroundProcessing() {}
     func beginBackgroundProcessing() {}
     func drainQueuedPrompts() async { drained += 1; promptQueue.removeAll() }
-    func armForTest() { armCompactionResume() }
+    func armForTest() {
+        if activeCompactionTaskBudget == nil { activeCompactionTaskBudget = ProviderTurnTaskBudget() }
+        activeCompactionTaskToken = learnedTurnRunToken
+        armCompactionResume()
+    }
     func stopBoundary() {
         // Source contracts separately verify production cancel invokes these.
         invalidateCompactionResume(); userDidCancel = true; currentTask?.cancel()
     }
-    func scheduleProbe(afterCompaction: Bool = true) {
+    func scheduleProbe(afterCompaction: Bool = true, inheritedTaskBudget: ProviderTurnTaskBudget? = ProviderTurnTaskBudget()) {
         isProcessing = true
 /* ACTUAL_ASSISTANT_SCOPE */
         currentTask = Task { [weak self] in
@@ -125,7 +162,7 @@ typealias AIChatViewModel = ResumeHarness
             self.isProcessing = false
         }
     }
-    func scheduleUnansweredProbe(afterCompaction: Bool = true) {
+    func scheduleUnansweredProbe(afterCompaction: Bool = true, inheritedTaskBudget: ProviderTurnTaskBudget? = ProviderTurnTaskBudget()) {
         isProcessing = true
 /* ACTUAL_UNANSWERED_SCOPE */
         currentTask = Task { [weak self] in
@@ -175,8 +212,47 @@ func result(_ id: String) -> Part { .toolResult(id, "done", false, nil, nil, nil
         if mode == "core" { await core() }
         else if mode == "known-defects" { knownDefects() }
         else if mode == "preflight" { await preflight() }
+        else if mode == "entry-budget" { await entryBudget() }
         else { fatalError("unknown mode") }
         print("PASS native " + mode)
+    }
+    @MainActor static func entryBudget() async {
+        let h = makeHarness()
+        let budget = h.activeCompactionTaskBudget!
+        budget.recordTurns(199)
+        h.autoCompactOnEntryIfNeeded()
+        await settle(h); await settle(h)
+        expect(h.compactCalls == 1 && h.resumed == 1, "real entry -> compactAll -> success -> one handoff")
+        expect(h.targets.first?.1 == "old-a", "actual target precedes task")
+        expect(h.resumedBudget === budget && h.resumedBudget?.turns == 199, "same budget inherited, no reset")
+        h.successTailProbe(wasProcessingOnEntry: false); await settle(h)
+        expect(h.resumed == 1 && !budget.takeHandoff(), "one handoff per task")
+        do {
+            let cold = ResumeHarness(); cold.agentHistory = h.agentHistory; cold.messages = h.messages
+            cold.canResume = true; cold.cachedLatestMarker = h.cachedLatestMarker
+            cold.autoCompactOnEntryIfNeeded(); await settle(cold); await settle(cold)
+            expect(cold.compactCalls == 1 && cold.resumed == 0, "cold history can compact, never dispatch")
+        }
+        do {
+            let stopped = makeHarness(); stopped.compactHook = { stopped.stopBoundary() }
+            stopped.autoCompactOnEntryIfNeeded(); await settle(stopped)
+            expect(stopped.resumed == 0, "Stop during commit cannot handoff")
+        }
+        do {
+            let failed = makeHarness(); failed.failCompact = true
+            failed.autoCompactOnEntryIfNeeded(); await settle(failed)
+            expect(failed.resumed == 0 && failed.compactionQueueBlockedSessionId == "s", "failed commit keeps gate")
+        }
+        do {
+            let capped = makeHarness(); capped.activeCompactionTaskBudget!.recordTurns(200)
+            expect(!capped.resumeAfterSuccessfulCompaction(), "200-turn task cannot buy next turn")
+        }
+        do {
+            let shared = ProviderTurnTaskBudget()
+            expect(shared.takeRecovery() && !shared.takeRecovery(), "task recovery budget bounded")
+            shared.recordTurns(190); shared.recordTurns(3)
+            expect(shared.turns == 190, "task budget monotonic")
+        }
     }
     @MainActor static func core() async {
         do {

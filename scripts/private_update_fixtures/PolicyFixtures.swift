@@ -33,6 +33,8 @@ struct PrivateUpdatePolicyFixtures {
                     cdn.replacingOccurrences(of: "release-assets.githubusercontent.com", with: "release-assets.githubusercontent.com:443"),
                     cdn.replacingOccurrences(of: "https:", with: "http:"), cdn + "#fragment",
                     cdn + "&sig=second", cdn.replacingOccurrences(of: "spr=https", with: "spr=http"),
+                    cdn + "&access_token=fixture", cdn + "&token=fixture", cdn + "&Authorization=fixture",
+                    cdn.replacingOccurrences(of: "/1392495730/", with: "/99/"),
                     cdn.replacingOccurrences(of: "sig=fixture", with: "sig="),
                     cdn.components(separatedBy: "?")[0],
                     cdn.components(separatedBy: "?")[0] + "?x=1"] {
