@@ -60,6 +60,11 @@ args = sys.argv[1:]
 assert '-swift-version' in args and args[args.index('-swift-version')+1] in ('5','6')
 assert any(x.endswith('EnvVarImport.swift') for x in args) or any(x.endswith('ChatSearchEngine.swift') for x in args)
 assert any(x.endswith('main.swift') for x in args)
+assert '-parse-as-library' in args
+entry = pathlib.Path(next(x for x in args if x.endswith('main.swift'))).read_text()
+assert entry.count('import Foundation') == 1
+assert entry.startswith('import Foundation\\n@main enum FixtureMain {\\n    @MainActor static func main() {\\n')
+assert entry.endswith('\\n    }\\n}\\n') and '@MainActor func check(' in entry
 binary = pathlib.Path(args[args.index('-o')+1])
 outputs = json.loads(pathlib.Path(%r).read_text())
 output = outputs[binary.name]

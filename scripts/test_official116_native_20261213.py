@@ -32,7 +32,11 @@ def fixture_text(name):
     parts = text.split('let tests = #"""\n')
     if len(parts) != 2 or parts[1].count('\n"""#') != 1:
         raise AssertionError('fixture raw delimiter changed: ' + str(path))
-    return 'import Foundation\n' + parts[1].split('\n"""#', 1)[0] + '\n'
+    # Keep callers and the synchronous assertion counters on the same actor
+    # in both language modes. Leave the actual fixture statements unchanged.
+    body = parts[1].split('\n"""#', 1)[0].removeprefix('import Foundation\n')
+    return ('import Foundation\n@main enum FixtureMain {\n'
+            '    @MainActor static func main() {\n' + body + '\n    }\n}\n')
 
 
 def validate(name, output):
@@ -103,7 +107,7 @@ def run_suite(compiler, versions, logs, fixtures=None):
                     files.append(str(nodefile))
                 binary = work / name
                 label = 'swift' + version + '-' + name
-                invoke([compiler, '-swift-version', version] + files + [str(main), '-o', str(binary)], logs / (label + '-compile.log'), 180)
+                invoke([compiler, '-swift-version', version, '-parse-as-library'] + files + [str(main), '-o', str(binary)], logs / (label + '-compile.log'), 180)
                 if not binary.is_file() or not os.access(binary, os.X_OK):
                     raise AssertionError('compiler exited zero without executable: ' + name)
                 argv = [str(binary)]

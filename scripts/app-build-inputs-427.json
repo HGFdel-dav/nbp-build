@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "build": 427,
-  "parent": "2dedd1702cf801646f3da605d2939c72bdf100cd",
+  "parent": "fcdc7e5dde0193671c3a1dd6ac1c87ba528bf5b2",
   "excluded_manifest_path": "scripts/app-build-inputs-427.json",
   "files": {
     ".gitattributes": {
@@ -12087,7 +12087,7 @@
     "scripts/test_official116_native_20261213.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "1ce97643118ee1b55fe8034a7c26ffe720dbc625"
+      "git_blob": "f9bb01833b7388d48ec4ab451061fe4b4adbdd86"
     },
     "scripts/test_official_chat_search_port_20261213.py": {
       "mode": "100644",
@@ -12107,7 +12107,7 @@
     "scripts/test_official_native_runner_20261213.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "8b838567be11ea0a197c506fd1789a38e5047cce"
+      "git_blob": "4152878cead719c1228a7b6f662563d977ecc0e3"
     },
     "scripts/test_official_soul_3000_port_20261213.py": {
       "mode": "100644",
