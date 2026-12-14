@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "build": 428,
-  "parent": "93e7c6200f93e4b0685221ea7b0218eff19aab13",
+  "parent": "796cad6e3d8ba2bc8d245ca53256944a87df0cae",
   "excluded_manifest_path": "scripts/app-build-inputs-428.json",
   "files": {
     ".gitattributes": {
@@ -9762,7 +9762,7 @@
     "scripts/fixtures/api_format_task_20261213.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "3e7343b461048e1182d8557d94780ba2d5691c9b"
+      "git_blob": "338edce42853c00687337d86f4dfc9cfac2d7a3d"
     },
     "scripts/fixtures/approval428/cases.json": {
       "mode": "100644",

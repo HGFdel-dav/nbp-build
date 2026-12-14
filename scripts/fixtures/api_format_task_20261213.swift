@@ -243,7 +243,7 @@ final class FormatEngine: @unchecked Sendable {
             let repeated=await run(next)
             guard case .correctionFailed? = repeated as? ProviderChatAPIError else { preconditionFailure("second correction") }
             check(next.sent==[.chatCompletions] && store.cached("shared")==nil,"rebuild cannot replenish budget")
-            check(ProviderChatAPIBudget.current?.workingFormat("shared")== .chatCompletions && ProviderChatAPIBudget.current?.workingFormat("other")==nil,"working choice is scoped")
+            check(ProviderChatAPIBudget.current?.workingFormat("shared") == .chatCompletions && ProviderChatAPIBudget.current?.workingFormat("other") == nil, "working choice is scoped")
             labels.insert("shared")
         }
     }
