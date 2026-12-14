@@ -268,7 +268,8 @@ class SettingsUI(unittest.TestCase):
 
     def test_toggle_wording_matches_the_reference_app(self):
         self.assertIn('伪装 Codex 端', DETAIL)
-        self.assertIn('适配仅允许 Codex 的中转', DETAIL)
+        self.assertIn('旧站已验证的方式保留', DETAIL)
+        self.assertIn('明确准入拒绝时最多纠正一次，不更换 Key', DETAIL)
 
     def test_toggle_persists_through_the_store(self):
         i = DETAIL.index('private func codexClientMaskSection')

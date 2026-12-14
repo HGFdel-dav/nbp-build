@@ -189,7 +189,26 @@ def main():
     for k in ('chat', 'v3', 'store'):
         baseline = subprocess.run(['git','show','46c1180a5f6aa7b0a8ecc6a440794bd26251b367:'+FILES[k]],
                                   cwd=ROOT, capture_output=True)
-        results['baseline unchanged '+k] = baseline.returncode == 0 and baseline.stdout == (ROOT/FILES[k]).read_bytes()
+        actual = (ROOT / FILES[k]).read_bytes()
+        if k == 'v3':
+            # Only the reviewed 428 receipt rendering delta is permitted. Apply
+            # the frozen patch to 426 in isolation and compare every byte;
+            # the nonce/flash contracts above still use the live implementation.
+            import tempfile
+            patch = ''.join(json.loads((ROOT / 'scripts/fixtures/receipt428-v3.json').read_text())).encode()
+            assert hashlib.sha256(patch).hexdigest() == '11597cecae2c9c0e6c85dc76cc492eee9d9badd37a000af5b55f410f5a563526'
+            assert hashlib.sha256(baseline.stdout).hexdigest() == 'f273fba099eafadc2a53a3d3a36bdf6e7a867156d78fef15025e0659220f61b8'
+            with tempfile.TemporaryDirectory() as tmp:
+                f = Path(tmp) / FILES[k]
+                f.parent.mkdir(parents=True)
+                f.write_bytes(baseline.stdout)
+                subprocess.run(['git','apply','-'], input=patch, cwd=tmp, check=True)
+                from test_completion_projection_20261215 import project_completion428
+                approved=project_completion428(FILES[k],actual.decode()).encode()
+                results['V3 exact approved receipt rendering only'] = f.read_bytes() == approved
+                subprocess.run(['git','apply','--reverse','-'], input=patch, cwd=tmp, check=True)
+                actual = f.read_bytes()
+        results['baseline unchanged '+k] = baseline.returncode == 0 and baseline.stdout == actual
     behavior = synthetic_checks()
     # Transparent migration control: execute the UNMODIFIED 13-test suite from
     # pinned 426 twice. Original 426 inputs must pass 13/13; current inputs must

@@ -106,7 +106,7 @@ struct MCPIntegrationsView: View {
         .alert("风险提示", isPresented: $showRunCommandWarning) {
             Button("我了解，开启", role: .destructive) {
                 HostAccessPermission.confirmCommandExecutionAlwaysAllowed()
-                alwaysAllowRunCommand = true
+                alwaysAllowRunCommand = HostAccessPermission.isCommandExecutionAlwaysAllowed
             }
             Button("取消", role: .cancel) {}
         } message: {

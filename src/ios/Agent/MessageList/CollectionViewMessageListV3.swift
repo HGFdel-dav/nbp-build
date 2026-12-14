@@ -1447,7 +1447,8 @@ extension CollectionViewMessageListV3 {
             if sheetOverlayHost == nil {
                 let overlay = SheetOverlayView(toolPresenter: sheetPresenter,
                                                filePresenter: fileAttachmentPresenter,
-                                               compactPresenter: compactSummaryPresenter)
+                                               compactPresenter: compactSummaryPresenter,
+                                               currentNoticeSummary: { [weak self] in self?.vm?.latestTurnContinuationSummary() })
                 let host = UIHostingController(rootView: overlay)
                 host.view.backgroundColor = .clear
                 host.view.isUserInteractionEnabled = true
@@ -1702,7 +1703,7 @@ extension CollectionViewMessageListV3 {
                     return
                 }
                 let message = messages[msgIdx]
-                guard let block = message.blocks.first(where: { $0.id == blockId }) else {
+                guard let block = message.displayBlocks.first(where: { $0.id == blockId }) else {
                     AppLogger(category: "SnapshotDiag").warning("[SnapshotDiag] configureCell MISS blockId=\(blockId.uuidString.prefix(8)) in msg blocks=\(message.blocks.count) — block ID mismatch (vm.messages mutated since snapshot?)")
                     return
                 }
@@ -1909,6 +1910,7 @@ extension CollectionViewMessageListV3 {
 
         /// Subscriptions for bridge detailBlock → sheet presenter forwarding.
         private var bridgeSheetSubs: [UUID: AnyCancellable] = [:]
+        private var toolDetailsDisplayEnabled = ToolDetailsDisplayPolicy.isEnabled
 
         private func getOrCreateBridge(for message: ChatMessage, in messages: [ChatMessage]) -> CellStateBridgeV2 {
             if let existing = cellBridges[message.id] { return existing }
@@ -2821,6 +2823,11 @@ extension CollectionViewMessageListV3 {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in
                     guard let self, let vm = self.vm else { return }
+                    let detailsEnabled = ToolDetailsDisplayPolicy.isEnabled
+                    if self.toolDetailsDisplayEnabled != detailsEnabled {
+                        self.toolDetailsDisplayEnabled = detailsEnabled
+                        self.invalidateToolDetailHeightCaches()
+                    }
                     self.invalidateFooterHeightCaches()
                     self.applySnapshot(messages: vm.messages)
                 }
@@ -2874,6 +2881,29 @@ extension CollectionViewMessageListV3 {
             }
         }
 
+        /// A preference flip changes the tool's real geometry. Drop BOTH the
+        /// realised cell cache and layout cache before the new snapshot, not
+        /// just the footer caches. Off-screen tools are invalidated as well.
+        private func invalidateToolDetailHeightCaches() {
+            guard let vm, let cv = viewController?.collectionView,
+                  let layout = viewController?.messageListLayout,
+                  let ds = dataSource else { return }
+            var messagesByID: [UUID: ChatMessage] = [:]
+            for message in vm.messages { messagesByID[message.id] = message }
+            for (i, item) in ds.snapshot().itemIdentifiers.enumerated() {
+                switch item {
+                case .assistantBlock(let mid, let bid):
+                    guard let block = messagesByID[mid]?.blocks.first(where: { $0.id == bid }),
+                          block.kind.isToolKind else { continue }
+                case .toolCallGroup: break
+                default: continue
+                }
+                let cell = cv.cellForItem(at: IndexPath(item: i, section: 0)) as? SelfSizingCell
+                cell?.clearCachedHeight()
+                layout.invalidateHeight(at: i)
+            }
+        }
+
         // MARK: - Content Length Helper
 
         /// Total character count across all blocks of the last assistant message.
@@ -2905,7 +2935,7 @@ extension CollectionViewMessageListV3 {
                 ? msgs.last(where: { $0.role == .assistant }).map { [$0] } ?? []
                 : msgs.filter { liveIds.contains($0.id) }
             return considered.reduce(0) { acc, m in
-                acc + m.blocks.reduce(0) { $0 + $1.content.count }
+                acc + m.displayBlocks.reduce(0) { $0 + $1.content.count }
             }
         }
 
@@ -3540,7 +3570,7 @@ extension CollectionViewMessageListV3 {
                         for item in snapshot.itemIdentifiers {
                             guard case .assistantBlock(let mid, let bid) = item, bid == blockId,
                                   let message = self.vm?.messages.first(where: { $0.id == mid }),
-                                  let block = message.blocks.first(where: { $0.id == bid }) else { continue }
+                                  let block = message.displayBlocks.first(where: { $0.id == bid }) else { continue }
                             self.recordThinkingShape(item, expanded: block.isThinkingExpanded)
                             break
                         }
@@ -3628,7 +3658,7 @@ extension CollectionViewMessageListV3 {
                     // tap. Setting changes take effect on the next snapshot
                     // (the settings toggle posts .messageListNeedsResnapshot).
                     let collapseTools = UserDefaults.standard.bool(forKey: "appearance.collapseConsecutiveTools")
-                    let blocks = message.blocks
+                    let blocks = message.displayBlocks
                     var bi = 0
                     while bi < blocks.count {
                         let block = blocks[bi]
@@ -3919,7 +3949,7 @@ extension CollectionViewMessageListV3 {
                     case .toolCallGroup:
                         // [T-115-collapse-tools] Fixed-height "Ran N tools"
                         // summary row (no markdown / TextKit): exact 46pt.
-                        layout.setEstimatedHeight(46, at: i)
+                        layout.setEstimatedHeight(CGFloat(ToolDetailsDisplayPolicy.groupHeight()), at: i)
 
                     case .assistantHeader:
                         // Header is always a fixed "icon + name" label row.
@@ -3969,7 +3999,7 @@ extension CollectionViewMessageListV3 {
                     case .assistantBlock(let msgId, let blockId):
                         guard let msgIdx = messageIndex[msgId], msgIdx < messages.count else { continue }
                         let msg = messages[msgIdx]
-                        guard let block = msg.blocks.first(where: { $0.id == blockId }) else { continue }
+                        guard let block = msg.displayBlocks.first(where: { $0.id == blockId }) else { continue }
 
                         switch block.kind {
                         case .text:
@@ -4078,10 +4108,10 @@ extension CollectionViewMessageListV3 {
                         case .readImageTool:
                             // In V3 block cells, readImageTool renders as a
                             // ToolCapsuleView (36pt), same as other tool types.
-                            layout.setEstimatedHeight(36, at: i)
+                            layout.setEstimatedHeight(CGFloat(ToolDetailsDisplayPolicy.rowHeight()), at: i)
                         case .info:
                             let infoLines = max(1, block.content.components(separatedBy: "\n").count)
-                            layout.setEstimatedHeight(CGFloat(20 + infoLines * 16), at: i)
+                            layout.setEstimatedHeight(block.turnContinuation != nil ? 44 : CGFloat(20 + infoLines * 16), at: i)
                         case .questionCard:
                             // [T-115-ask-card] Height depends on question count
                             // / options / status — the estimate switch below
@@ -4090,8 +4120,14 @@ extension CollectionViewMessageListV3 {
                             layout.setEstimatedHeight(Self.estimateItemHeight(item, messages: messages, width: cvWidth,
                                      messageIndex: messageIndex, cache: &userBubbleHeightCache), at: i)
                         default:
-                            // Tool capsules (execute, browser, etc.) are 36pt
-                            layout.setEstimatedHeight(36, at: i)
+                            // Preserve the published compact seed when OFF.
+                            // When ON, helper cards and capsules have distinct bases.
+                            let isHelper: Bool
+                            if case .delegateTool = block.kind { isHelper = !HelperBlockInfo.isControlOnly(block) }
+                            else { isHelper = false }
+                            let height = ToolDetailsDisplayPolicy.isEnabled
+                                ? ToolDetailsDisplayPolicy.rowHeight(isHelperCard: isHelper) : 36
+                            layout.setEstimatedHeight(CGFloat(height), at: i)
                         }
 
                     case .wholeMessage(let msgId):
@@ -4621,8 +4657,9 @@ extension CollectionViewMessageListV3 {
         /// No on-screen view is touched; pure TextKit measurement (usedRect).
         static func measureUserBubbleHeight(for message: ChatMessage, cvWidth: CGFloat,
                                             cache: inout [String: CGFloat]) -> CGFloat? {
+            let receiptHeight: CGFloat = message.turnContinuationBlock == nil ? 0 : 52
             // [T-p3-agent-callback-cell] Callback cards have a fixed height.
-            if message.agentCallback != nil { return AgentCallbackCellView.rowHeight }
+            if message.agentCallback != nil { return AgentCallbackCellView.rowHeight + receiptHeight }
             // userDisplayText: strip the <user-attached-files> block, trim.
             var text = message.content
             if let start = text.range(of: "<user-attached-files>") {
@@ -4677,14 +4714,14 @@ extension CollectionViewMessageListV3 {
             guard !text.isEmpty else {
                 // Attachment-only message: return tiles height if any, else nil
                 // so the caller uses the coarse estimate (covers oddball cases).
-                return attachCount > 0 ? attachH : nil
+                return attachCount > 0 ? attachH + receiptHeight : (receiptHeight > 0 ? receiptHeight : nil)
             }
 
             // `usableTextWidth` is part of the key, so the queued vs sent forms
             // (which differ by the withdraw button's 28pt) can't share a cached
             // measurement — the entry is invalidated implicitly when the queue
             // drains. Stated here because that is load-bearing, not incidental.
-            let key = "\(text.count)|\(Int(usableTextWidth))|\(Int(fontSize))|\(attachCount)|\(text.hashValue)"
+            let key = "\(text.count)|\(Int(usableTextWidth))|\(Int(fontSize))|\(attachCount)|\(text.hashValue)" + (receiptHeight > 0 ? "|receipt" : "")
             if let cached = cache[key] {
                 return cached
             }
@@ -4762,7 +4799,7 @@ extension CollectionViewMessageListV3 {
             // bubble it is absorbed silently.
             let rowChrome: CGFloat = 7
             // bubble vertical padding (10*2) + row chrome + attachment block + 1pt safety.
-            let total = textH + 20 + rowChrome + attachH + 1
+            let total = textH + 20 + rowChrome + attachH + 1 + receiptHeight
             cache[key] = total
             #if DEBUG
             // [BottomGapDiag][user-bubble-estimate] Cheap trace of what this
@@ -4869,15 +4906,15 @@ extension CollectionViewMessageListV3 {
                 let c = msg(id)?.blocks.first?.content ?? ""
                 return "f#\(digest(c))"
             case .assistantBlock(let mid, let bid):
-                guard let b = msg(mid)?.blocks.first(where: { $0.id == bid }) else { return "b#?" }
+                guard let b = msg(mid)?.displayBlocks.first(where: { $0.id == bid }) else { return "b#?" }
                 let c = b.content
                 return "b#\(digest(c))#\(c.count)#\(b.kind)"
             case .toolCallGroup(let mid, let fid):
                 guard let m = msg(mid) else { return "g#?" }
-                let start = m.blocks.firstIndex(where: { $0.id == fid }) ?? 0
-                let end = ToolCallRunPolicy.runEnd(blocks: m.blocks, start: start)
+                let start = m.displayBlocks.firstIndex(where: { $0.id == fid }) ?? 0
+                let end = ToolCallRunPolicy.runEnd(blocks: m.displayBlocks, start: start)
                 let n = Swift.max(0, end - start)
-                return "g#\(n)#\(ToolCallRunPolicy.totalDuration(blocks: m.blocks, range: start..<end))"
+                return "g#\(n)#\(ToolCallRunPolicy.totalDuration(blocks: m.displayBlocks, range: start..<end))"
             }
         }
         #endif
@@ -4906,20 +4943,20 @@ extension CollectionViewMessageListV3 {
                 // length fingerprint, never the text itself).
                 let n = msg(id)?.content.utf8.count ?? 0
                 let a = msg(id)?.attachments.count ?? 0
-                return "w:\(id.uuidString):\(n):\(a)"
+                return "w:\(id.uuidString):\(n):\(a)" + (msg(id)?.turnContinuationBlock == nil ? "" : ":receipt")
             case .assistantHeader(let id):
                 return "h:\(id.uuidString)"
             case .assistantFooter(let id):
                 return "f:\(id.uuidString)"
             case .assistantBlock(let mid, let bid):
-                let block = msg(mid)?.blocks.first(where: { $0.id == bid })
+                let block = msg(mid)?.displayBlocks.first(where: { $0.id == bid })
                 let n = block?.content.utf8.count ?? 0
-                return "b:\(mid.uuidString):\(bid.uuidString):\(n)"
+                return "b:\(mid.uuidString):\(bid.uuidString):\(n)" + ToolDetailsDisplayPolicy.cacheSuffix(isTool: block?.kind.isToolKind == true)
             case .toolCallGroup(let mid, let fid):
                 guard let m = msg(mid) else { return "g:\(mid.uuidString):\(fid.uuidString)" }
-                let start = m.blocks.firstIndex(where: { $0.id == fid }) ?? 0
-                let end = ToolCallRunPolicy.runEnd(blocks: m.blocks, start: start)
-                return "g:\(mid.uuidString):\(fid.uuidString):\(Swift.max(0, end - start))"
+                let start = m.displayBlocks.firstIndex(where: { $0.id == fid }) ?? 0
+                let end = ToolCallRunPolicy.runEnd(blocks: m.displayBlocks, start: start)
+                return "g:\(mid.uuidString):\(fid.uuidString):\(Swift.max(0, end - start))" + ToolDetailsDisplayPolicy.cacheSuffix(isTool: true)
             }
         }
 
@@ -5009,7 +5046,7 @@ extension CollectionViewMessageListV3 {
                 return 28
             case .assistantBlock(let msgId, let blockId):
                 guard let msg = lookup(msgId),
-                      let block = msg.blocks.first(where: { $0.id == blockId }) else { return 44 }
+                      let block = msg.displayBlocks.first(where: { $0.id == blockId }) else { return 44 }
                 switch block.kind {
                 case .text:
                     if let attrStr = block.cachedAttributedString {
@@ -5058,7 +5095,7 @@ extension CollectionViewMessageListV3 {
                 // proved the split: with 40 here, every real tool capsule corrected
                 // 40→36 (-4) mid-decel; the +4 growths that motivated 40 were actually
                 // collapsed THINKING blocks (handled above with headerH = 40).
-                case .readImageTool: return 36
+                case .readImageTool: return CGFloat(ToolDetailsDisplayPolicy.rowHeight())
                 // [T-subagent-control-capsule] A delegateTool block is one of
                 // two very different views, and estimating both at 36 left a
                 // visible gap under every one of them.
@@ -5074,8 +5111,9 @@ extension CollectionViewMessageListV3 {
                     // `isControlOnly`, not `controlSummary`: same answer, and
                     // this runs per item on a layout hot path — no point
                     // building a localized label just to discard it.
-                    return HelperBlockInfo.isControlOnly(block) ? 36 : 58
+                    return CGFloat(ToolDetailsDisplayPolicy.rowHeight(isHelperCard: !HelperBlockInfo.isControlOnly(block)))
                 case .info:
+                    if block.turnContinuation != nil { return 44 }
                     let lineCount = max(1, block.content.components(separatedBy: "\n").count)
                     return CGFloat(20 + lineCount * 16)
                 case .questionCard:
@@ -5084,13 +5122,13 @@ extension CollectionViewMessageListV3 {
                     // + footnote while waiting; condensed answer-summary rows
                     // once answered. The measured height corrects on layout.
                     return Self.estimateQuestionCardHeight(block, width: width)
-                default: return 36  // Tool capsules (execute, browser, etc.): no wrapper pad
+                default: return CGFloat(ToolDetailsDisplayPolicy.rowHeight())  // Tool capsule; default OFF remains 36
                 }
             case .assistantFooter:
                 return 4
             case .toolCallGroup:
                 // [T-115-collapse-tools] Fixed-height summary row; no markdown.
-                return 46
+                return CGFloat(ToolDetailsDisplayPolicy.groupHeight())
             }
         }
 
@@ -6933,6 +6971,7 @@ private struct SheetOverlayView: View {
     @ObservedObject var toolPresenter: ToolSheetPresenter
     @ObservedObject var filePresenter: FileAttachmentPresenter
     @ObservedObject var compactPresenter: CompactSummaryPresenter
+    let currentNoticeSummary: () -> CompactMarker?
 
     private func dismissFilePreview() {
         filePresenter.sheet = nil
@@ -6987,6 +7026,9 @@ private struct SheetOverlayView: View {
                 Text(String(format: AppLocalized("%@ is unavailable. It may have been deleted or not yet synced from iCloud."), name))
             }
             .sheet(item: $toolPresenter.sheetData) { data in
+                if data.block.turnContinuation != nil {
+                    TurnContinuationNoticeDetailView(block: data.block, latestSummary: currentNoticeSummary())
+                } else {
                 // [T-agent-tool-sheet-unified] Every tool block — the agent
                 // block included — opens the same live sheet (this is the
                 // path a tap in the collection view actually takes), with
@@ -6999,6 +7041,7 @@ private struct SheetOverlayView: View {
                     onBrowserTakeover: toolPresenter.onBrowserTakeover,
                     onTakeoverDone: toolPresenter.onTakeoverDone
                 )
+                }
             }
             .onChange(of: toolPresenter.sheetData?.id) { newVal in
                 if newVal == nil {
@@ -7032,13 +7075,14 @@ private struct ToolCallGroupRowView: View {
     let message: ChatMessage
     let firstBlockId: UUID
     let onToggle: () -> Void
+    @AppStorage(ToolDetailsDisplayPolicy.settingsKey) private var showToolDetails = ToolDetailsDisplayPolicy.defaultValue
 
     /// The live run: consecutive settled tool blocks starting at the block
     /// identified by `firstBlockId`. Recomputed per render, so a run that
     /// grows (a new tool appended to the message) updates N / total time
     /// without any extra bookkeeping.
     private var run: (blocks: [AssistantBlock], count: Int) {
-        let blocks = message.blocks
+        let blocks = message.displayBlocks
         guard let start = blocks.firstIndex(where: { $0.id == firstBlockId }) else { return ([], 0) }
         let end = ToolCallRunPolicy.runEnd(blocks: blocks, start: start)
         guard end > start else { return ([], 0) }
@@ -7054,6 +7098,18 @@ private struct ToolCallGroupRowView: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: CGFloat(ToolDetailsDisplayPolicy.previewSpacing)) {
+            summaryBody
+                .frame(height: showToolDetails ? 46 : nil)
+            if showToolDetails, let lastTool = run.blocks.last {
+                ToolInlineDetailsView(block: lastTool, toolSnapshots: [])
+                    .padding(.horizontal, 16)
+                    .onTapGesture { onToggle() }
+            }
+        }
+    }
+
+    private var summaryBody: some View {
         Button(action: onToggle) {
             HStack(spacing: 8) {
                 Image(systemName: "hammer.fill")

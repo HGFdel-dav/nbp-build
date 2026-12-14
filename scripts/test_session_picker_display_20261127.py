@@ -21,6 +21,58 @@ PROVIDER_BASE='c3acd008d7359e2636396b884d9e2d224c6e9718'
 # Keep this file pinned to that known-good commit; comparing it to the older
 # picker-only baseline falsely rejects the existing production implementation.
 MULTIKEY_BASE='c053b83f68602a760ba588e5d8a9975e1feb27da'
+
+# Reverse only these anchored, single-occurrence 428 edits. Never derive the
+# allowed delta from the worktree: missing, moved or extra code must fail too.
+def check_428(path, base, edits):
+ current=(I/path).read_bytes().decode()
+ for approved, original in edits:
+  assert current.count(approved)==1,(path,approved)
+  current=current.replace(approved,original,1)
+ assert current==old(path,base),path
+
+MULTIKEY_428=(
+ ('    case credential, forbidden, identityRejected, quota, rateLimit, transient, gatewayTimeout, requestTooLarge, network, other\n'
+  '    case clientAdmissionDenied\n',
+  '    case credential, forbidden, identityRejected, quota, rateLimit, transient, gatewayTimeout, requestTooLarge, network, other\n'),
+ ('        case .clientAdmissionDenied: return false\n        default: return true\n',
+  '        default: return true\n'),
+ ('        case .clientAdmissionDenied: return "站点不允许此客户端（client_not_allowed）"\n'
+  '        case .quota: return AppLocalized("Insufficient balance or quota")\n',
+  '        case .quota: return AppLocalized("Insufficient balance or quota")\n'),
+ ('        guard depth < 16 else { return .other }\n'
+  '        if error is ProviderClientAdmissionRejection { return .clientAdmissionDenied }\n'
+  '        if error is ProviderChatAPINoReplayFailure || error is ProviderChatAPIError { return .other }\n',
+  '        guard depth < 16 else { return .other }\n'),
+ ('        if status == 403, ProviderClientAdmissionRejection.matches(status: 403, body: body) { return .clientAdmissionDenied }\n'
+  '        if status == 408 { return .network }\n',
+  '        if status == 408 { return .network }\n'),
+ ('            case .forbidden, .clientAdmissionDenied: return nil\n',
+  '            case .forbidden: return nil\n'),
+)
+INSTANCE_428=(
+ ('    var codexClientMask: Bool\n'
+  '    /// Raw optional mode preserves unknown future values in backups/sync.\n'
+  '    /// Missing stays legacy; selecting standard never changes the old switch.\n'
+  '    var responsesCompatibilityMode: String?\n'
+  '    var effectiveResponsesCompatibility: ProviderResponsesCompatibility {\n'
+  '        ProviderResponsesCompatibility(rawValue: responsesCompatibilityMode ?? "legacy") ?? .legacy\n'
+  '    }\n',
+  '    var codexClientMask: Bool\n'),
+ ('        claudeCodeClientMask: Bool = false,\n        responsesCompatibilityMode: String? = nil\n',
+  '        claudeCodeClientMask: Bool = false\n'),
+ ('        self.codexClientMask = codexClientMask\n        self.responsesCompatibilityMode = responsesCompatibilityMode\n',
+  '        self.codexClientMask = codexClientMask\n'),
+ ('        case codexClientMask, claudeCodeClientMask, responsesCompatibilityMode\n',
+  '        case codexClientMask, claudeCodeClientMask\n'),
+ ('        responsesCompatibilityMode = try c.decodeIfPresent(String.self, forKey: .responsesCompatibilityMode)\n'
+  '        claudeCodeClientMask = (try? c.decodeIfPresent(Bool.self, forKey: .claudeCodeClientMask)) ?? false\n',
+  '        claudeCodeClientMask = (try? c.decodeIfPresent(Bool.self, forKey: .claudeCodeClientMask)) ?? false\n'),
+ ('        try c.encodeIfPresent(responsesCompatibilityMode, forKey: .responsesCompatibilityMode)\n'
+  '        if claudeCodeClientMask { try c.encode(true, forKey: .claudeCodeClientMask) }\n',
+  '        if claudeCodeClientMask { try c.encode(true, forKey: .claudeCodeClientMask) }\n'),
+)
+
 def contracts():
  baseline=old('Views/Providers/UnifiedModelPicker.swift')
  stable=['private func entryRow(', 'private func groupRow(', 'private var toolbarContent:',
@@ -33,10 +85,13 @@ def contracts():
  assert host.replace('            useSessionDisplaySnapshots: true,\n','')==old('Views/Providers/SessionModelPicker.swift')
  for p in ['Views/Providers/ProviderInstancesView.swift','Providers/ProviderQuotaService.swift',
  'Providers/ProviderConfigStore.swift']:
-  assert (I/p).read_text()==old(p, PROVIDER_BASE),p
- assert (I/'Providers/ProviderMultiKeys.swift').read_text()==old('Providers/ProviderMultiKeys.swift', MULTIKEY_BASE)
- provider=(I/'Providers/ProviderInstance.swift').read_text()
- assert provider==old('Providers/ProviderInstance.swift', PROVIDER_BASE)
+  actual=(I/p).read_text()
+  if p=='Providers/ProviderConfigStore.swift':
+   from test_completion_projection_20261215 import project_completion428
+   actual=project_completion428('src/ios/'+p,actual)
+  assert actual==old(p, PROVIDER_BASE),p
+ check_428('Providers/ProviderMultiKeys.swift',MULTIKEY_BASE,MULTIKEY_428)
+ check_428('Providers/ProviderInstance.swift',PROVIDER_BASE,INSTANCE_428)
  assert '@ObservedObject private var quotaService' not in S
  for name in ['SessionPickerQuotaBadge(scope: sessionQuotaScope(inst), inHeader: false)',
  'SessionPickerQuotaBadge(scope: sessionQuotaScope(item.instance), inHeader: true)',

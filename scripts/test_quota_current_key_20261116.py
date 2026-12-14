@@ -281,19 +281,22 @@ class SourceContracts(unittest.TestCase):
         for marker in ('func lease(for instanceId:', 'func recordFailure(lease:', 'private func reserveCursor('):
             current = declaration(M, marker)
             if marker == 'func recordFailure(lease:':
-                # Companion success-time repair keeps lastUsed monotonic on
-                # failure too. Normalize ONLY that exact assignment; every
-                # cooldown/selection/count/owner rule still matches baseline.
-                current = current.replace('list[index].lastUsed = max(list[index].lastUsed ?? now, now)\n                list[index].updatedAt',
-                                          'list[index].lastUsed = now; list[index].updatedAt')
-                # Codex identity-rejection kind cannot rotate or cool a key;
-                # normalize ONLY its exhaustive switch arm inside cooldown().
-                self.assertIn('.identityRejected: return false', declaration(M, 'var mayTryAnotherKey: Bool'))
-                current = current.replace(
-                    '            // Nothing about the key is wrong, so do not park or cool it down.\n'
-                    '            case .identityRejected: return nil\n',
-                    '',
-                )
+                # Only these three exact single-site changes since b0bec05.
+                # Both non-key denials must stop before stats or cooldown.
+                policy = declaration(M, 'var mayTryAnotherKey: Bool')
+                self.assertIn('.identityRejected: return false', policy)
+                self.assertIn('case .clientAdmissionDenied: return false', policy)
+                self.assertIn('guard kind != .network, kind.mayTryAnotherKey else { return }', current)
+                for approved, original in (
+                    ('list[index].lastUsed = max(list[index].lastUsed ?? now, now)\n                list[index].updatedAt',
+                     'list[index].lastUsed = now; list[index].updatedAt'),
+                    ('            case .forbidden, .clientAdmissionDenied: return nil\n',
+                     '            case .forbidden: return nil\n'),
+                    ('            // Nothing about the key is wrong, so do not park or cool it down.\n'
+                     '            case .identityRejected: return nil\n', ''),
+                ):
+                    self.assertEqual(current.count(approved), 1, approved)
+                    current = current.replace(approved, original, 1)
             self.assertEqual(current, declaration(old, marker))
         self.assertIn('func effectiveDisplayRate', Q)
         self.assertIn('func setCustomCurrency', Q)

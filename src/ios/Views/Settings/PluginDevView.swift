@@ -51,12 +51,13 @@ enum HostAccessPermission {
     }
 
     static func confirmCommandExecutionAlwaysAllowed() {
+        guard isEnabled else { return }
         UserDefaults.standard.set(true, forKey: commandExecutionWarningAcknowledgedKey)
         UserDefaults.standard.set(true, forKey: commandExecutionAlwaysAllowKey)
     }
 
     static func shouldSkipCommandExecutionConfirmation(for command: String) -> Bool {
-        isEnabled && isCommandExecutionAlwaysAllowed
+        isEnabled && isCommandExecutionAlwaysAllowed && hasAcknowledgedCommandExecutionWarning
             && MiniSightSignal.isMCPRunCommandOnly(command)
     }
 
@@ -66,8 +67,20 @@ enum HostAccessPermission {
     static let dangerousTools = ["run_command", "write_file", "uninstall_app"]
 
     static func isDangerous(_ command: String) -> Bool {
-        guard command.contains("minis-mcp-cli") else { return false }
-        return dangerousTools.contains { command.contains($0) }
+        MiniSightSignal.requiresHostApproval(command)
+    }
+
+    /// Preserve the legacy single-reader shortcut; opt-in is a separate rule.
+    /// Incomplete analysis never establishes that the outer execution is safe.
+    static func needsApproval(for command: String) -> Bool {
+        isDangerous(command) && !isReadOnlyShell(command)
+    }
+
+    /// Re-read settings after asynchronous approval/delay. Revoking an opt-in
+    /// is not individual consent, and master OFF revokes either permission.
+    static func permitsExecutionAfterApproval(for command: String, individuallyApproved: Bool) -> Bool {
+        guard needsApproval(for: command) else { return true }
+        return isEnabled && (individuallyApproved || shouldSkipCommandExecutionConfirmation(for: command))
     }
 
     /// Conservative syntax classification. Only a command made entirely of
@@ -82,7 +95,10 @@ enum HostAccessPermission {
               let range = Range(match.range(at: 1), in: raw) else { return false }
         let literal = "\"" + String(raw[range]) + "\""
         guard let data = literal.data(using: .utf8),
-              let inner = try? JSONSerialization.jsonObject(with: data) as? String else { return false }
+              let inner = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) as? String else { return false }
+        // The old reader shortcut must never infer effects of expansions,
+        // heredocs or shell scripts. Explicit run_command opt-in is separate.
+        guard MiniSightSignal.isSupportedMCPCommandChain(inner) else { return false }
         if inner.isEmpty || inner.contains("`") { return false }
         if inner.range(of: #"(?<![0-9&])>>?(?!\s*/dev/null)(?!&1)"#, options: .regularExpression) != nil { return false }
         // Split and quote by raw UTF-8 bytes. ";&#x0301;" is one Swift
@@ -123,7 +139,7 @@ enum HostAccessPermission {
             var words = rawLine.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
             while let first = words.first, ["do","done","then","fi","else","{","}"].contains(first) { words.removeFirst() }
             if words.isEmpty { continue }
-            if words[0] == "for" { continue }
+            if words[0] == "for" { return false }
             var command = (words.first! as NSString).lastPathComponent
             var args = Array(words.dropFirst())
             if command == "timeout" { command = args.first.map { ($0 as NSString).lastPathComponent } ?? ""; args = Array(args.dropFirst()) }
@@ -138,7 +154,7 @@ enum HostAccessPermission {
             } else if command == "find" {
                 guard !args.contains("-delete") && !args.contains("-exec") else { return false }
             } else if command.hasPrefix("$") || command.hasPrefix("{") || command.contains("=") {
-                continue
+                return false
             } else if !readers.contains(command) {
                 return false
             }

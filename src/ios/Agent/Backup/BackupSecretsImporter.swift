@@ -13,10 +13,9 @@ private let logger = AppLogger(category: "Backup")
 /// half-restored state design §3.3 merged Providers+Credentials to prevent, and
 /// it made device migration — the feature's primary purpose — silently fail.
 ///
-/// Merge semantics match every other category (§8.2): a credential already
-/// present locally is NOT overwritten. Restoring an old backup must not clobber
-/// a key the user has since rotated; the local value is the newer one by
-/// definition, since the backup is a snapshot of the past.
+/// API keys keep the current value unless the caller explicitly chooses the
+/// backup's value. OAuth, environment variables and MCP keep their existing
+/// fill-if-absent rules; the API-key choice must not affect those paths.
 enum BackupSecretsImporter {
 
     struct Result {
@@ -26,8 +25,26 @@ enum BackupSecretsImporter {
         var envVarsSkippedExisting = 0
         var mcpOAuthRestored = 0
         var mcpOAuthSkippedExisting = 0
+        // Provider API-key fields processed (including rejected invalid values),
+        // never OAuth or subscription slots.
+        var apiKeysInBackup = 0
+        var apiKeysRestored = 0
+        var apiKeysKept = 0
+        var apiKeysFailed = 0
 
         var total: Int { providersRestored + envVarsRestored + mcpOAuthRestored }
+
+        mutating func recordAPIKey(_ outcome: BackupAPIKeyRestorePolicy.Outcome) {
+            if outcome != .noIncoming { apiKeysInBackup += 1 }
+            switch outcome {
+            case .noIncoming: break
+            case .restored: apiKeysRestored += 1
+            case .kept:
+                apiKeysKept += 1
+                providersSkippedExisting += 1
+            case .failed: apiKeysFailed += 1
+            }
+        }
     }
 
     /// Read `secrets.json` from an unpacked package root and apply it.
@@ -35,7 +52,8 @@ enum BackupSecretsImporter {
     /// Returns nil when the package carries no credential section at all —
     /// which is the normal case for a "share copy" export (§3.3).
     @MainActor
-    static func restore(from root: URL) -> Result? {
+    static func restore(from root: URL,
+                        apiKeyPolicy: BackupAPIKeyRestorePolicy = .keepCurrent) -> Result? {
         let url = root.appendingPathComponent("secrets.json")
         guard let data = try? Data(contentsOf: url) else { return nil }
         guard let secrets = try? JSONDecoder().decode(BackupSecrets.self, from: data) else {
@@ -64,12 +82,32 @@ enum BackupSecretsImporter {
             var wrote = false
             // Each field is independent: an instance may carry an apiKey, an
             // OAuth blob, or both, and a missing one must not block the others.
-            if let b64 = p.apiKey, let value = decode(b64) {
-                if ProviderKeychainHelper.loadAPIKey(instanceId: p.instanceId) == nil {
-                    ProviderKeychainHelper.saveAPIKey(value, instanceId: p.instanceId)
-                    wrote = true
+            if let b64 = p.apiKey {
+                // Reject ambiguous ownership or invalid incoming data before
+                // any API-key read/write. Existing OAuth rules remain below.
+                let value = decode(b64)
+                let uniqueSecret = secrets.providers.filter { $0.instanceId == p.instanceId }.count == 1
+                let uniqueOwner = ProviderConfigStore.shared.instances.filter { $0.id == p.instanceId }.count == 1
+                let sameType = p.providerType == nil || secretType == instance.providerType
+                let outcome: BackupAPIKeyRestorePolicy.Outcome
+                if uniqueSecret, uniqueOwner, sameType, let value,
+                   !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    outcome = apiKeyPolicy.restore(incoming: value,
+                        load: { ProviderKeychainHelper.loadAPIKey(instanceId: p.instanceId) },
+                        save: {
+                            guard !Task.isCancelled,
+                                  ProviderKeychainHelper.restoreAPIKeyForBackup($0, instanceId: p.instanceId,
+                                      replaceExisting: apiKeyPolicy == .useBackup) else {
+                                throw NSError(domain: "BackupAPIKeyRestore", code: 1)
+                            }
+                        })
                 } else {
-                    result.providersSkippedExisting += 1
+                    outcome = .failed
+                }
+                result.recordAPIKey(outcome)
+                if outcome == .restored { wrote = true }
+                if outcome == .failed {
+                    logger.error("[Restore] API key invalid, ambiguous, or could not be saved/read back; not counted as restored")
                 }
             }
             if let b64 = p.manualOAuthToken, let value = decode(b64),

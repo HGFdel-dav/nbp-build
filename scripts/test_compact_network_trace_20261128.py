@@ -172,7 +172,7 @@ MUTANTS = [
     ('incomplete_as_completed', 'default: noteFinish("incomplete")', 'default: noteFinish("completed")'),
     ('raw_payload_print', 'network?.malformed()', 'print(payload); network?.malformed()'),
     ('body_cap_lost', 'body.utf8.count + line.utf8.count > 16_384', 'body.utf8.count + line.utf8.count > Int.max'),
-    ('body_bytes_lost', '                    network?.line(line)\n                    if ProviderTurnRun', '                    if ProviderTurnRun'),
+    ('body_bytes_lost', '                    network?.line(line)\n                    if (ProviderTurnRun', '                    if (ProviderTurnRun'),
     ('build_failure_end_lost', 'network?.end(error: error, cancelled: Task.isCancelled)\n            throw error\n        }\n\n        // [T-ios-stream', 'throw error\n        }\n\n        // [T-ios-stream'),
     ('done_erases_length', 'beginEvent(); noteFinish("done")', 'beginEvent(); finish = "done"'),
     ('clock_not_monotonic', 'private let started = ProcessInfo.processInfo.systemUptime', 'private let started = Date().timeIntervalSince1970'),
@@ -230,6 +230,12 @@ def main():
         changed = mutate(source, old, new)
         try:
             failed = [key for key, value in contracts(changed).items() if not value]
+        except AssertionError as error:
+            # The independent exact Codex/428 layer can reject a mutation even
+            # before the historical network contracts run. Fixture corruption or
+            # unrelated assertions must not be counted as a killed source mutant.
+            if not any(tag in str(error) for tag in ['Approved cumulative hunk must be exact and unique', 'Unapproved production difference outside cumulative hunks']): raise
+            failed = ['independent_exact_layer_rejected']
         except (ValueError, IndexError):
             failed = ['required_structure_missing']
         results[name] = failed

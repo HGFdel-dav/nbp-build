@@ -185,14 +185,20 @@ class SourceContracts(unittest.TestCase):
     def test_other_providers_unchanged_and_release_identity(self):
         # This test now runs in the integrated release, not an isolated patch.
         # Keep the provider baseline exact while allowing the reviewed build bump.
-        paths = ['src/ios/Providers/Anthropic/AnthropicModelsAPI.swift',
-                 'src/ios/Providers/Gemini/GeminiModelsAPI.swift']
+        paths = ['src/ios/Providers/Gemini/GeminiModelsAPI.swift']
         for name in paths:
             original = subprocess.check_output(['git', 'show', f'{BASE}:{name}'], cwd=ROOT)
             self.assertEqual((ROOT / name).read_bytes(), original)
+        # 428 also repairs the Anthropic cursor. Accept only its exact reviewed
+        # file hash, then preserve this older provider-baseline comparison.
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        from test_anthropic_model_pagination_20261214 import reviewed_anthropic_base
+        original = subprocess.check_output(['git', 'show',
+            f'{BASE}:src/ios/Providers/Anthropic/AnthropicModelsAPI.swift'], cwd=ROOT)
+        self.assertEqual(reviewed_anthropic_base(ROOT), original)
         config = json.loads((ROOT / 'scripts/app-release.json').read_text())
         mode = json.loads((ROOT / 'scripts/app-release-validation-only.json').read_text())
-        self.assertEqual(config['build'], 427)
+        self.assertEqual(config['build'], 428)
         self.assertEqual(mode['build'], config['build'])
         self.assertEqual(config['version'], '1.16')
         self.assertIs(mode['publication_allowed'], False)

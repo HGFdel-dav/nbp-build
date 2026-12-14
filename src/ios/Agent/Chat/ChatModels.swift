@@ -47,12 +47,59 @@ struct AttachmentMeta: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Display-only receipt payload. A summary is a read-only reference to an
+/// existing matching compact marker, never a string stored in UserDefaults.
+struct TurnContinuationNotice {
+    var receipt: ProviderTurnContinuationReceipt
+    var positionKnown: Bool
+    var persistenceFailed: Bool = false
+    var rangeDescription: String = "未保存精确逐条范围"
+    var summary: String? = nil
+
+    var label: String {
+        let time = DateFormatter.localizedString(from: receipt.date, dateStyle: .short, timeStyle: .short)
+        return "最近一次自动整理 · " + time +
+            (persistenceFailed ? "（记录保存失败）" : "") +
+            (positionKnown ? "" : "（原历史位置无法恢复）")
+    }
+    var details: String {
+        let time = DateFormatter.localizedString(from: receipt.date, dateStyle: .medium, timeStyle: .medium)
+        let first = DateFormatter.localizedString(from: receipt.firstDate ?? receipt.date,
+                                                 dateStyle: .medium, timeStyle: .medium)
+        let operation: String
+        if receipt.method == "summary" {
+            operation = "生成AI摘要" + (summary == nil ? "；对应摘要现已无法读取" : "；可查看原有摘要")
+        } else if receipt.method == "request_repack" {
+            operation = "重打包旧请求；未生成AI摘要，聊天正文和工具结果没有因此删除。回执未保存重打包后的完整请求正文，不能据此展示或重建正文"
+        } else {
+            operation = "旧回执仅记录请求条目变化；没有可确认的AI摘要"
+        }
+        return "上次成功：\(time)\n记录最初发生：\(first)\n方式：\(operation)\n" +
+            "范围：当次请求中的旧助手记录 \(receipt.before) → \(receipt.after) 条（请求条目数，非删除的聊天消息数）。\n" +
+            rangeDescription + "\n" +
+            (positionKnown ? "提示保留在最初发生的历史位置，后续成功只更新此处结果。" :
+                "原记录没有可匹配的历史锚点；此处只展示记录，不代表最新回复发生了整理。") +
+            "\n这不是任务完成提示；当前错误、重试和继续入口仍独立保留。" +
+            (persistenceFailed ? "\n本次记录未保存成功，重进后可能只能查看先前保存的结果。" : "")
+    }
+}
+
 final class ChatMessage: Identifiable, ObservableObject {
     let id = UUID()
     let role: ChatMessageRole
     @Published var content: String
     /// For assistant turns: ordered list of content blocks (text + tool calls)
     @Published var blocks: [AssistantBlock] = []
+    /// Kept outside the provider's fixed-index blocks. Only the renderer folds
+    /// this metadata into displayBlocks; raw persistence never sees it.
+    @Published var turnContinuationBlock: AssistantBlock?
+    var turnContinuationAfterBlockCount: Int = 0
+    var displayBlocks: [AssistantBlock] {
+        guard let notice = turnContinuationBlock else { return blocks }
+        var displayed = blocks
+        displayed.insert(notice, at: min(max(0, turnContinuationAfterBlockCount), displayed.count))
+        return displayed
+    }
     /// Error that terminated this assistant turn (nil = no error).
     @Published var error: String?
     /// Number of mid-stream auto-retries that completed successfully before this turn finished.
@@ -595,6 +642,9 @@ final class AssistantBlock: Identifiable, ObservableObject {
     @Published var cachedAttributedString: NSAttributedString?
     /// The tool_use ID from the provider, used to match with snapshots.
     var toolUseId: String?
+    /// Raw-row provenance for visual placement only (not an API tool id).
+    var sourceSortOrder: Int?
+    @Published var turnContinuation: TurnContinuationNotice?
     /// Serialized JSON of the tool input arguments (for introspection in SessionMemoryView, etc.).
     var toolInputArgs: String?
     /// Streaming file content for file_write tool (live content as it arrives).

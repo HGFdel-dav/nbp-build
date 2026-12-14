@@ -1,0 +1,734 @@
+{
+  "schema": 1,
+  "provenance": {
+    "source": "synthetic equivalent, not a device log",
+    "command_sha256": "b89fbdcbcab43846ce3a543a10d60d90414213fb2512d36656b78f0e7507d988",
+    "executed_again": false
+  },
+  "cases": [
+    {
+      "id": "quoted tool names in a listing (synthetic)",
+      "command": "Q=/tmp/sample; ls -d \"$Q\"/example/fixture; command -v minis-mcp-cli; command -v minis-sessions-cli; minis-mcp-cli tools sample | python3 -c 'import json,sys;d=json.load(sys.stdin); print(json.dumps([x for x in d.get(\"tools\",[]) if x[\"name\"] in [\"get_app_info\",\"read_file\",\"run_command\"]],ensure_ascii=False))'; date -u",
+      "complete": true,
+      "requiresHostApproval": false,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "list_dir路径含run_command",
+      "command": "minis-mcp-cli call S list_dir '{\"path\":\"/tmp/run_command\"}'",
+      "complete": true,
+      "requiresHostApproval": false,
+      "runCommandOnly": false,
+      "invocations": [
+        "list_dir"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "工具名单含write_file",
+      "command": "minis-mcp-cli tools 越狱mcp | python3 -c 'import json,sys;d=json.load(sys.stdin); print(json.dumps([x for x in d.get(\"tools\",[]) if x[\"name\"] in [\"run_command\",\"write_file\"]],ensure_ascii=False))'",
+      "complete": true,
+      "requiresHostApproval": false,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "list_dir参数含write_file",
+      "command": "mcp call list_dir '{\"path\":\"/tmp/write_file/uninstall_app\"}'",
+      "complete": true,
+      "requiresHostApproval": false,
+      "runCommandOnly": false,
+      "invocations": [
+        "list_dir"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "仅输出工具调用字符串",
+      "command": "printf '%s' 'minis-mcp-cli call S run_command write_file uninstall_app'",
+      "complete": true,
+      "requiresHostApproval": false,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "python仅打印工具名",
+      "command": "python3 -c 'print(\"run_command write_file uninstall_app mcp-root\")'",
+      "complete": true,
+      "requiresHostApproval": false,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "ls变量只是路径",
+      "command": "Q=/tmp; ls -d \"$Q\"/run_command",
+      "complete": true,
+      "requiresHostApproval": false,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "真实单条run_command",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "短包装run_command",
+      "command": "mcp call run_command '{}'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "真实多行run_command",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'\nminis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command",
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "真实管道run_command",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}' | cat | wc -c",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "真实管道带json结果处理",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}' | python3 -c 'import json,sys;d=json.load(sys.stdin); print(json.dumps([x for x in d.get(\"tools\",[]) if x[\"name\"] in [\"run_command\",\"write_file\"]],ensure_ascii=False))'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "结果重定向与读取",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}' > /tmp/mcp-result.json; python3 -c 'import json; print(json.load(open(\"/tmp/mcp-result.json\")))'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "紧贴重定向",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'>/tmp/result",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "远端JSON工具名仍是payload",
+      "command": "mcp call run_command '{\"command\":\"echo write_file uninstall_app $(opaque)\"}'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "真实引号拼接run_command",
+      "command": "minis-mcp-cli call S run_'command' '{}'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "混合write_file",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'; mcp call write_file x",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command",
+        "write_file"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "混合uninstall_app",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'\nmcp call uninstall_app x",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command",
+        "uninstall_app"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "危险工具管道",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}' | minis-mcp-cli call S write_file x",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command",
+        "write_file"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "真实拼接write_file",
+      "command": "mcp call write_'file' '{}'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "write_file"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "真实uninstall_app",
+      "command": "minis-mcp-cli call S uninstall_app '{}'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "uninstall_app"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "混合其他设备工具",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'; mcp call get_app_info x",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command",
+        "get_app_info"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "读取App信息",
+      "command": "mcp call get_app_info '{}'",
+      "complete": true,
+      "requiresHostApproval": false,
+      "runCommandOnly": false,
+      "invocations": [
+        "get_app_info"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "原生越狱执行",
+      "command": "mcp-root true",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "mcp-root"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "原生安装",
+      "command": "mcp-appinst /tmp/a.ipa",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "mcp-appinst"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "原生日志读取",
+      "command": "mcp-logreader --tail 20",
+      "complete": true,
+      "requiresHostApproval": false,
+      "runCommandOnly": false,
+      "invocations": [
+        "mcp-logreader"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "env可见包装",
+      "command": "env LANG=C timeout 10 minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "未知设备工具",
+      "command": "mcp call mystery_tool '{}'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "mystery_tool"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "未知shell包装",
+      "command": "sh -c 'mcp call run_command x'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "未知shell启动参数",
+      "command": "sh -lc 'mcp-root true'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "mcp-root"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "heredoc不扫描body",
+      "command": "python3 <<'PY'\nprint(1)\nPY\nmcp call write_file x",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": null,
+      "legacyReader": false
+    },
+    {
+      "id": "先run后heredoc",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'; cat <<EOF\ndata\nEOF\nmcp call write_file x",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": null,
+      "legacyReader": false
+    },
+    {
+      "id": "未知脚本文件",
+      "command": "/tmp/opaque.sh",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "未知python文件",
+      "command": "python3 /tmp/opaque.py",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "未知python模块",
+      "command": "python3 -m opaque",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "未知python执行器",
+      "command": "python3 -c 'import subprocess; subprocess.run(\"mcp-root true\",shell=True)'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "未知python反射",
+      "command": "python3 -c '__import__(\"os\").system(\"mcp-root true\")'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "未知python别名",
+      "command": "python3 -c 'print=open;print(\"/tmp/x\",\"w\")'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "未知python变量call",
+      "command": "python3 -c 'd=open;d(\"/tmp/x\",\"w\")'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "python写文件",
+      "command": "python3 -c 'open(\"/tmp/x\",\"w\")'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "字符串伪装safe_open",
+      "command": "python3 -c 'print(\"open('\"'\"'safe'\"'\"')\");open(\"/tmp/x\",\"w\")'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "结果处理只读open",
+      "command": "python3 -c 'import json;print(json.load(open(\"/tmp/result\")))'",
+      "complete": true,
+      "requiresHostApproval": false,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "动态执行头",
+      "command": "$TOOL call S run_command x",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "动态设备工具",
+      "command": "minis-mcp-cli call S \"$TOOL\" x",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "$TOOL"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "命令替换",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'; echo \"$(mcp-root true)\"",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": null,
+      "legacyReader": false
+    },
+    {
+      "id": "反引号替换",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'; echo `mcp-root true`",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": null,
+      "legacyReader": false
+    },
+    {
+      "id": "不透明eval",
+      "command": "eval 'mcp call run_command x'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "不透明source",
+      "command": ". /tmp/opaque.sh",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "不透明rg-pre",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}' | rg --pre=mcp-root x /tmp/result",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "不透明sort-program",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}' | sort --compress-program=mcp-root /tmp/result",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "未知本地写命令",
+      "command": "cp /tmp/a /tmp/b",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "未闭合引号",
+      "command": "minis-mcp-cli tools 'S",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "NUL不许截断",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'\u0000",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": null,
+      "legacyReader": false
+    },
+    {
+      "id": "CRLF混危险",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'\r\nmcp call write_file x",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command",
+        "write_file"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "旧单条reader",
+      "command": "mcp call run_command '{\"command\":\"uname -a\"}'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": true
+    },
+    {
+      "id": "旧reader拒绝动态执行",
+      "command": "mcp call run_command '{\"command\":\"$TOOL\"}'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "旧reader拒绝命令替换",
+      "command": "mcp call run_command '{\"command\":\"echo $(mcp-root true)\"}'",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "空命令",
+      "command": "",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "超限不解析",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false,
+      "command_repeat": {
+        "text": "x",
+        "count": 65537
+      }
+    },
+    {
+      "id": "缺失逻辑链尾",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}' &&",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "缺失管道链尾",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}' |",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "缺失重定向目标",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}' >",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "无效重复连接符",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}' &&& cat",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "逻辑链换行继续",
+      "command": "minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}' &&\ncat /tmp/result",
+      "complete": true,
+      "requiresHostApproval": true,
+      "runCommandOnly": true,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "间接open调用",
+      "command": "python3 -c '(open)(\"/tmp/x\",\"w\")'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "容器返回open调用",
+      "command": "python3 -c 'd={\"x\":open};d.get(\"x\")(\"/tmp/x\",\"w\")'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "Unicode归一化open",
+      "command": "python3 -c '𝑜𝑝𝑒𝑛(\"/tmp/x\",\"w\")'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "Unicode字符串仍是数据",
+      "command": "python3 -c 'print(\"中文🐾 run_command write_file\")'",
+      "complete": true,
+      "requiresHostApproval": false,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "PYTHONPATH不透明执行",
+      "command": "PYTHONPATH=/tmp; python3 -c 'import json;print(1)'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    },
+    {
+      "id": "LD_PRELOAD不透明包装",
+      "command": "env LD_PRELOAD=/tmp/x.so minis-mcp-cli call S run_command '{\"command\":\"sh -c true\"}'",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [
+        "run_command"
+      ],
+      "legacyReader": false
+    },
+    {
+      "id": "PATH不透明执行头",
+      "command": "PATH=/tmp; ls",
+      "complete": false,
+      "requiresHostApproval": true,
+      "runCommandOnly": false,
+      "invocations": [],
+      "legacyReader": false
+    }
+  ]
+}

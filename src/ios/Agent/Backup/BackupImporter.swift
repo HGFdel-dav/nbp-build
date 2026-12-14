@@ -26,6 +26,8 @@ actor BackupImporter {
         var duplicateSessionsInsteadOfMerging = false
         /// Required when the package declares `encryption`; ignored otherwise.
         var passphrase: String?
+        /// Explicit, per-restore API-key choice; never a global opt-in.
+        var apiKeyRestorePolicy: BackupAPIKeyRestorePolicy = .keepCurrent
     }
 
     struct CategoryReport {
@@ -57,6 +59,11 @@ actor BackupImporter {
         /// Credentials left alone because a local one already exists — an old
         /// backup must not clobber a key the user has since rotated.
         var credentialsKept = 0
+        var apiKeysInBackup = 0
+        var apiKeysRestored = 0
+        var apiKeysKept = 0
+        var apiKeysFailed = 0
+        var apiKeyRestorePolicy: BackupAPIKeyRestorePolicy = .keepCurrent
         var failed: String?
     }
 

@@ -25,7 +25,7 @@ struct PrivateUpdatePolicyFixtures {
         for bad in ["0", "-1", "+17", "017", "17/", "17?x=1", "17#x", "9223372036854775808"] {
             assert(!p.isAssetAPI(u("https://api.github.com/repos/Niubiprass/OpenMinis/releases/assets/" + bad)))
         }
-        let cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/1392495730/opaque?sig=fixture&se=2099-01-01&spr=https"
+        let cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/1392495730/opaque?sig=fixture&se=2099-01-01T00:00:00Z&spr=https"
         assert(p.isCDN(u(cdn)))
         for bad in [cdn.replacingOccurrences(of: "release-assets.githubusercontent.com", with: "release-assets.githubusercontent.com.evil"),
                     cdn.replacingOccurrences(of: "release-assets.githubusercontent.com", with: "objects.githubusercontent.com"),

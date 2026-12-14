@@ -40,11 +40,11 @@ def failure_line(ex):
     return 'NBP_FAILURE no_retry=true stage='+stage+' kind='+kind+detail
 
 # Reviewed gitlinks for this 406 checkout (the three nested entries are from
-# e6521d9c:deps). A '-' is NOT generally a pass: Git uses it for any uninitialized module.
+# 8a61cd5d:deps). Nested module pins and the no-Linux checkout policy are unchanged.
 LINUX_MODULE='deps/ish/deps/linux'
 ISH_MODULES_BLOB='f797dcc301f4461de82bb33e4c99bbdf38c8d7a3'  # tracked .gitmodules: deps/linux, update=none
 MODULE_PINS={
-    'deps/ish':'e6521d9cfe9cd48f19917fc3b23aea622ba358b4',
+    'deps/ish':'8a61cd5d3a6e226d6a56cfd556123b8658225f69',
     'deps/ish/deps/libapps':'b8cacae35e5b11d64bb736a053921c16ca7faf9e',
     'deps/ish/deps/libarchive':'fc6563f5130d8a7ee1fc27c0e55baef35119f26c',
     LINUX_MODULE:'8ec9bf17f89c6dba818f3ed2427de4223e78644a',
@@ -171,6 +171,7 @@ def main(ci=None):
             run('git','submodule','update','--init','--recursive',env=env)
             verify_submodules(env)
             venv=work/'openminis-workflow-tools';run(sys.executable,'-m','venv',venv,env=env);vp=venv/'bin/python';run(vp,'-m','pip','install','--disable-pip-version-check','PyYAML==6.0.3','Pillow==12.0.0',env=env)
+            env['MINIS_ISH_ACCELERATION'] = 'runtime'
             jobs=read_steps(vp,env);steps={s.get('name'):s['run'] for s in jobs['build']};gate=next(s['run'] for s in jobs['build'] if s.get('id')=='source_gate')
             example=Path('src/ios/Configs/ProviderCustomization.xcconfig.example');config=example.with_suffix('');
             if not config.exists():shutil.copyfile(example,config)
@@ -244,6 +245,8 @@ def main(ci=None):
                 run(sys.executable,'scripts/verify_gecko_engine.py',env=engine_env)
         with clock('app-compile'):
             need(source_ok,'mandatory checks incomplete')
+            run(sys.executable,'scripts/prepare_ish_acceleration.py','--mode','runtime','--apply',env=env)
+            run(sys.executable,'scripts/verify_ish_acceleration.py','--native','--result',work/'jit-library.json',env=env)
             run(sys.executable,'scripts/cm406_nio155.py','verify-upstream',env={**env,**compile_overrides})
             shell(steps[COMPILE],{**env,**compile_overrides})
         with clock('ipa-package-and-verify'):

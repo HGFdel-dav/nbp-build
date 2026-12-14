@@ -594,7 +594,7 @@ final class UpdateChecker: ObservableObject {
                 self.manifest = fresh
                 self.ipaURL = ipa
                 self.showManifest()
-                NSLog("[AppUpdate] check success build=%d manual=%d", fresh.build, manual ? 1 : 0)
+                PrivateUpdateDiagnostics.checked(build: fresh.build, manual: manual)
                 if downloadAfterCheck, fresh.build > self.build {
                     guard self.schemeAvailable else { self.phase = .schemeMissing(fresh.version); return }
                     self.retryAction = .download
@@ -605,7 +605,7 @@ final class UpdateChecker: ObservableObject {
                 guard !Task.isCancelled, self.checkID == id else { return }
                 self.recordFailure(error)
                 self.phase = .failed(title: "检查失败", message: Self.errorText(error))
-                NSLog("[AppUpdate] check failed: %@", Self.errorText(error))
+                PrivateUpdateDiagnostics.failure(stage: .check, error: error)
             }
         }
     }
@@ -1526,7 +1526,9 @@ final class UpdateDownloadCoordinator: ObservableObject {
         do {
             guard currentAuthorizationMatches() else { throw UpdateError("更新授权已失效，不能保留或安装此下载") }
             guard let http = task.response as? HTTPURLResponse,
-                  let responseURL = http.url, PrivateUpdateURLPolicy.isCDN(responseURL) else {
+                  let responseURL = http.url,
+                  // A transfer started before expiry may finish afterwards.
+                  PrivateUpdateURLPolicy.isCDN(responseURL, assetName: record.manifest.ipa, requireUnexpired: false) else {
                 throw UpdateError("下载没有收到有效的私有资源响应")
             }
             guard http.statusCode == 200 else {
@@ -1590,7 +1592,9 @@ enum PrivateUpdateURLPolicy {
     static func isAPIMetadata(_ url: URL) -> Bool {
         [Endpoint.user, .repository, .release].contains { allowsAPI(url, endpoint: $0) }
     }
-    static func isCDN(_ url: URL) -> Bool { allowsSignedAsset(url) }
+    static func isCDN(_ url: URL, assetName: String? = nil, requireUnexpired: Bool = true) -> Bool {
+        allowsSignedAsset(url, assetName: assetName, requireUnexpired: requireUnexpired)
+    }
 
     enum Endpoint: Equatable, Sendable {
         case user, repository, release, asset(Int64)
@@ -1618,25 +1622,117 @@ enum PrivateUpdateURLPolicy {
         return url.absoluteString == expected.absoluteString
     }
 
-    static func allowsSignedAsset(_ url: URL) -> Bool {
-        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+    static let signedFields: Set<String> = ["sp", "sv", "sr", "spr", "se", "st", "skoid", "sktid",
+        "skt", "ske", "sks", "skv", "sig", "jwt", "rsct", "rscd",
+        "response-content-disposition", "response-content-type"]
+
+    enum SignedAssetRejection: Equatable {
+        case address, query, duplicate(String), unknownField, signature, expiry, field(String), resource
+        var code: String {
+            switch self {
+            case .address: return "address"
+            case .query: return "query"
+            case .duplicate: return "duplicate-field"
+            case .unknownField: return "unknown-field"
+            case .signature: return "signature"
+            case .expiry: return "expiry"
+            case .field: return "response-field"
+            case .resource: return "resource-mismatch"
+            }
+        }
+        var fieldName: String {
+            let name: String
+            switch self {
+            case .duplicate(let value), .field(let value): name = value
+            case .signature: name = "sig"
+            case .expiry: name = "se"
+            case .resource: name = "response-content-disposition"
+            default: return "none"
+            }
+            // A hostile query NAME can itself contain a secret. Never echo it.
+            return signedFields.contains(name) ? name : "unknown"
+        }
+    }
+
+    private static func dispositionFilename(_ value: String) -> String? {
+        guard value.utf8.count <= 256, value.utf8.allSatisfy({ (32...126).contains($0) }) else { return nil }
+        // GitHub uses a single attachment filename. '+' is the form-encoded
+        // separator in some SAS rscd values; it cannot be a safe asset-name byte.
+        let parts = value.replacingOccurrences(of: "+", with: " ").split(separator: ";", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == "attachment" else { return nil }
+        let parameter = parts[1].trimmingCharacters(in: .whitespaces)
+        guard parameter.hasPrefix("filename=") else { return nil }
+        var name = String(parameter.dropFirst("filename=".count))
+        if name.hasPrefix("\""), name.hasSuffix("\""), name.count >= 2 { name = String(name.dropFirst().dropLast()) }
+        return UpdateManifest.isSafeAssetName(name) ? name : nil
+    }
+
+    static func signedAssetRejection(_ url: URL, assetName: String? = nil, now: Date = Date(),
+                                     requireUnexpired: Bool = true) -> SignedAssetRejection? {
+        guard url.absoluteString.utf8.count <= 16384,
+              let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
               c.scheme == "https", c.host == "release-assets.githubusercontent.com",
               c.user == nil, c.password == nil, c.port == nil, c.fragment == nil,
               c.percentEncodedPath.hasPrefix("/github-production-release-asset/\(repositoryID)/"),
               !c.percentEncodedPath.contains("%"), !c.percentEncodedPath.contains("\\"),
-              !c.percentEncodedPath.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
-              let query = c.percentEncodedQuery, !query.isEmpty,
-              let items = c.queryItems, !items.isEmpty,
-              Set(items.map(\.name)).count == items.count,
-              items.contains(where: { $0.name == "sig" && !($0.value ?? "").isEmpty }),
-              items.contains(where: { $0.name == "se" && !($0.value ?? "").isEmpty }),
-              items.contains(where: { $0.name == "spr" && $0.value == "https" }) else { return false }
-        // Deliberately ONLY this current GitHub release-asset host and repository ID.
-        // Do not allow an API bearer disguised as a CDN query parameter.
-        let signedFields: Set<String> = ["sp", "sv", "sr", "spr", "se", "st", "skoid", "sktid",
-                                         "skt", "ske", "sks", "skv", "sig", "jwt", "rsct", "rscd"]
-        guard items.allSatisfy({ signedFields.contains($0.name) }) else { return false }
-        return !c.percentEncodedPath.hasSuffix("/")
+              !c.percentEncodedPath.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return .address }
+        let path = c.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
+        guard path.count == 4, path[0].isEmpty, UpdateManifest.isSafeAssetName(String(path[3])) else { return .address }
+        guard let query = c.percentEncodedQuery, !query.isEmpty,
+              let items = c.queryItems, !items.isEmpty, items.count <= 32 else { return .query }
+        if Set(items.map(\.name)).count != items.count {
+            let name = items.first { item in items.filter { $0.name == item.name }.count > 1 }?.name ?? ""
+            return .duplicate(name)
+        }
+        // Deliberately ONLY this host/repository, never an API bearer in query.
+        guard items.allSatisfy({ signedFields.contains($0.name) }) else { return .unknownField }
+        for item in items {
+            guard let value = item.value, !value.isEmpty, value.utf8.count <= 4096,
+                  value.utf8.allSatisfy({ (32...126).contains($0) }) else { return .field(item.name) }
+        }
+        let fields = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value!) })
+        guard let sig = fields["sig"], sig.utf8.count <= 1024,
+              sig.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [43, 47, 61, 45, 95].contains($0) }),
+              fields["spr"] == "https" else { return .signature }
+        guard let expiry = fields["se"], expiry.utf8.count <= 64 else { return .expiry }
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime]
+        var expires = format.date(from: expiry)
+        if expires == nil {
+            format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            expires = format.date(from: expiry)
+        }
+        guard let expires, !requireUnexpired || expires > now else { return .expiry }
+        if let assetName, !UpdateManifest.isSafeAssetName(assetName) { return .resource }
+        var filenames: [String] = []
+        for field in ["rscd", "response-content-disposition"] {
+            if let value = fields[field] {
+                guard let name = dispositionFilename(value) else { return .field(field) }
+                if let assetName, name != assetName { return .resource }
+                filenames.append(name)
+            }
+        }
+        guard Set(filenames).count <= 1 else { return .field("response-content-disposition") }
+        let name = assetName ?? filenames.first
+        var types: [String] = []
+        for field in ["rsct", "response-content-type"] {
+            if let value = fields[field] {
+                guard value.utf8.count <= 64,
+                      ["application/octet-stream", "application/json", "application/zip", "application/x-itunes-ipa"].contains(value) else { return .field(field) }
+                if let name {
+                    if name.lowercased().hasSuffix(".json"), !["application/json", "application/octet-stream"].contains(value) { return .field(field) }
+                    if name.lowercased().hasSuffix(".ipa"), value == "application/json" { return .field(field) }
+                }
+                types.append(value)
+            }
+        }
+        guard Set(types).count <= 1 else { return .field("response-content-type") }
+        return nil
+    }
+
+    static func allowsSignedAsset(_ url: URL, assetName: String? = nil, now: Date = Date(),
+                                  requireUnexpired: Bool = true) -> Bool {
+        signedAssetRejection(url, assetName: assetName, now: now, requireUnexpired: requireUnexpired) == nil
     }
 
     static func signedAssetRequest(_ url: URL) throws -> URLRequest {
@@ -1658,6 +1754,43 @@ enum PrivateUpdateURLPolicy {
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         return config
+    }
+}
+
+/// Only typed stages, numeric status/codes and allowlisted field names reach
+/// AppLogger's persistent log. Never interpolate Error, URL, headers or bodies.
+enum PrivateUpdateDiagnostics {
+    enum Stage: String { case check, identity, repository, release, manifest, assetLocation = "asset-location", cdnManifest = "cdn-manifest", cdnHead = "cdn-head", transport }
+    private static var logger: AppLogger { AppLogger(category: "AppUpdate") }
+    static func rejectionText(stage: Stage, http: Int?, rejection: PrivateUpdateURLPolicy.SignedAssetRejection) -> String {
+        "stage=\(stage.rawValue) http=\(http.map { String($0) } ?? "none") event=rejected reason=\(rejection.code) field=\(rejection.fieldName)"
+    }
+    static func rejected(stage: Stage, http: Int? = nil, rejection: PrivateUpdateURLPolicy.SignedAssetRejection) {
+        logger.warning(rejectionText(stage: stage, http: http, rejection: rejection))
+    }
+    static func received(stage: Stage, http: Int) {
+        let message = "stage=\(stage.rawValue) http=\(http) event=response"
+        if (200..<400).contains(http) { logger.info(message) } else { logger.warning(message) }
+    }
+    static func failure(stage: Stage, error: Error) {
+        let kind: String
+        if error is CancellationError { kind = "cancelled" }
+        else if let value = error as? PrivateUpdateError {
+            switch value {
+            case .address: kind = "address"
+            case .credentialUnavailable: kind = "credential-unavailable"
+            case .credentialChanged: kind = "credential-changed"
+            case .unverified: kind = "unverified"
+            case .account: kind = "account"
+            }
+        } else if error is UpdateError { kind = "update-policy" }
+        else if error is URLError { kind = "network" }
+        else { kind = "other" }
+        // NSError's numeric code is safe; its domain/description/userInfo are not.
+        logger.error("stage=\(stage.rawValue) http=none event=failed kind=\(kind) code=\((error as NSError).code)")
+    }
+    static func checked(build: Int, manual: Bool) {
+        logger.info("stage=check http=none event=success build=\(build) manual=\(manual ? 1 : 0)")
     }
 }
 
@@ -1909,14 +2042,20 @@ private enum PrivateUpdateAPI {
     struct Asset: Decodable { let id: Int64; let name: String; let size: Int64; let state: String }
     struct Release: Decodable { let id: Int64; let tag_name: String; let draft: Bool; let assets: [Asset] }
     static func request(_ url: URL, credential: PrivateUpdateCredential?, accept: String,
-                        head: Bool = false, limit: Int = 2 * 1024 * 1024) async throws -> (Data, HTTPURLResponse) {
+                        head: Bool = false, limit: Int = 2 * 1024 * 1024,
+                        stage: PrivateUpdateDiagnostics.Stage = .transport) async throws -> (Data, HTTPURLResponse) {
         let allowed: Bool
         if let _ = credential { allowed = PrivateUpdateURLPolicy.isAPIMetadata(url) || PrivateUpdateURLPolicy.isAssetAPI(url) }
         else { allowed = PrivateUpdateURLPolicy.isCDN(url) }
         guard allowed else {
+            PrivateUpdateDiagnostics.rejected(stage: stage, rejection: credential == nil
+                ? (PrivateUpdateURLPolicy.signedAssetRejection(url) ?? .address) : .address)
             throw UpdateError("私有更新地址不在允许范围")
         }
-        if let credential, !PrivateUpdateAuthorization.isCurrent(credential) { throw UpdateError("更新凭据已更改，请重新检查更新") }
+        if let credential, !PrivateUpdateAuthorization.isCurrent(credential) {
+            PrivateUpdateDiagnostics.failure(stage: stage, error: PrivateUpdateError.credentialChanged)
+            throw UpdateError("更新凭据已更改，请重新检查更新")
+        }
         var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25)
         r.httpShouldHandleCookies = false
         r.httpMethod = head ? "HEAD" : "GET"
@@ -1927,26 +2066,35 @@ private enum PrivateUpdateAPI {
             r.setValue("Bearer " + credential.token, forHTTPHeaderField: "Authorization")
             r.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         }
-        let result = try await PrivateUpdateHTTP(limit: limit).execute(r)
+        let result: (Data, HTTPURLResponse)
+        do { result = try await PrivateUpdateHTTP(limit: limit).execute(r) }
+        catch { PrivateUpdateDiagnostics.failure(stage: stage, error: error); throw error }
         try Task.checkCancellation()
+        PrivateUpdateDiagnostics.received(stage: stage, http: result.1.statusCode)
         if credential != nil, [401, 403, 404].contains(result.1.statusCode) {
             PrivateUpdateAuthorization.rejectServerCredential()
             throw UpdateError("更新凭据已失效或没有原私有仓库权限，已停止访问；不会匿名下载。", retryAfter: UpdateHTTPPolicy.retryAfter(result.1, now: Date()))
         }
-        guard result.1.url == url else { throw UpdateError("私有更新响应地址已变化") }
-        if let credential, !PrivateUpdateAuthorization.isCurrent(credential) { throw UpdateError("更新凭据已更改，请重新检查更新") }
+        guard result.1.url == url else {
+            PrivateUpdateDiagnostics.rejected(stage: stage, http: result.1.statusCode, rejection: .address)
+            throw UpdateError("私有更新响应地址已变化")
+        }
+        if let credential, !PrivateUpdateAuthorization.isCurrent(credential) {
+            PrivateUpdateDiagnostics.failure(stage: stage, error: PrivateUpdateError.credentialChanged)
+            throw UpdateError("更新凭据已更改，请重新检查更新")
+        }
         return result
     }
     static func checkedJSON<T: Decodable>(_ url: URL, credential: PrivateUpdateCredential, as type: T.Type) async throws -> T {
-        let (b,r) = try await request(url, credential: credential, accept: "application/vnd.github+json")
+        let (b,r) = try await request(url, credential: credential, accept: "application/vnd.github+json", stage: .release)
         try UpdateHTTPPolicy.requireOK(r, stage: "读取私有更新")
         do { return try JSONDecoder().decode(T.self, from: b) }
         catch { throw UpdateError("私有更新接口返回格式无效") }
     }
     static func verifyOwner(_ c: PrivateUpdateCredential) async throws {
-        let (user,ur) = try await request(PrivateUpdateURLPolicy.userAPI, credential: c, accept: "application/vnd.github+json")
+        let (user,ur) = try await request(PrivateUpdateURLPolicy.userAPI, credential: c, accept: "application/vnd.github+json", stage: .identity)
         try UpdateHTTPPolicy.requireOK(ur, stage: "验证更新账号")
-        let (repo,rr) = try await request(PrivateUpdateURLPolicy.repositoryAPI, credential: c, accept: "application/vnd.github+json")
+        let (repo,rr) = try await request(PrivateUpdateURLPolicy.repositoryAPI, credential: c, accept: "application/vnd.github+json", stage: .repository)
         try UpdateHTTPPolicy.requireOK(rr, stage: "验证私有仓库")
         guard ur.url == PrivateUpdateURLPolicy.userAPI, rr.url == PrivateUpdateURLPolicy.repositoryAPI else { throw UpdateError("更新身份响应地址不匹配") }
         try PrivateUpdateAuthorization.acceptValidation(userData: user, repositoryData: repo, for: c)
@@ -1964,21 +2112,31 @@ private enum PrivateUpdateAPI {
         }
         return a
     }
-    static func location(_ response: HTTPURLResponse, credential: PrivateUpdateCredential) throws -> URL {
+    static func location(_ response: HTTPURLResponse, credential: PrivateUpdateCredential,
+                         assetName: String? = nil) throws -> URL {
+        let stage = PrivateUpdateDiagnostics.Stage.assetLocation
         guard [301,302,303,307,308].contains(response.statusCode),
-              let text = response.value(forHTTPHeaderField: "Location"), let url = URL(string: text),
+              let text = response.value(forHTTPHeaderField: "Location"), text.utf8.count <= 16384,
               !text.contains(credential.token),
               !(text.removingPercentEncoding ?? text).contains(credential.token),
-              PrivateUpdateURLPolicy.isCDN(url) else { throw UpdateError("未取得安全的私有安装包下载地址") }
+              let url = URL(string: text) else {
+            PrivateUpdateDiagnostics.rejected(stage: stage, http: response.statusCode, rejection: .address)
+            throw UpdateError("未取得安全的私有安装包下载地址")
+        }
+        if let rejection = PrivateUpdateURLPolicy.signedAssetRejection(url, assetName: assetName) {
+            PrivateUpdateDiagnostics.rejected(stage: stage, http: response.statusCode, rejection: rejection)
+            throw UpdateError("未取得安全的私有安装包下载地址")
+        }
         return url
     }
-    static func assetData(_ id: Int64, credential: PrivateUpdateCredential, limit: Int) async throws -> Data {
+    static func assetData(_ id: Int64, credential: PrivateUpdateCredential, limit: Int,
+                          assetName: String? = nil) async throws -> Data {
         guard let url = PrivateUpdateURLPolicy.assetURL(id: id) else { throw UpdateError("私有资源编号无效") }
-        let (b,r) = try await request(url, credential: credential, accept: "application/octet-stream", limit: limit)
+        let (b,r) = try await request(url, credential: credential, accept: "application/octet-stream", limit: limit, stage: .manifest)
         if r.statusCode == 200 { return b }
         if [301,302,303,307,308].contains(r.statusCode) {
-            let url = try location(r, credential: credential)
-            let (data,response) = try await request(url, credential: nil, accept: "application/octet-stream", limit: limit)
+            let url = try location(r, credential: credential, assetName: assetName)
+            let (data,response) = try await request(url, credential: nil, accept: "application/octet-stream", limit: limit, stage: .cdnManifest)
             try UpdateHTTPPolicy.requireOK(response, stage: "读取私有版本清单")
             guard PrivateUpdateAuthorization.isCurrent(credential) else { throw UpdateError("更新授权已失效") }
             return data
@@ -1990,7 +2148,7 @@ private enum PrivateUpdateAPI {
         let r = try await release(c)
         let list = try unique("latest.json", in: r)
         guard list.size <= 65536 else { throw UpdateError("私有版本清单过大") }
-        let b = try await assetData(list.id, credential: c, limit: 65536)
+        let b = try await assetData(list.id, credential: c, limit: 65536, assetName: list.name)
         guard Int64(b.count) == list.size, let m = try? JSONDecoder().decode(UpdateManifest.self, from: b), m.isValid else { throw UpdateError("私有版本清单格式无效") }
         let ipa = try unique(m.ipa, in: r)
         guard ipa.size == m.size else { throw UpdateError("私有安装包大小与版本清单不符") }
@@ -2000,15 +2158,15 @@ private enum PrivateUpdateAPI {
         let (fresh,asset) = try await self.manifest(credential)
         guard fresh == manifest else { throw UpdateError("私有更新版本已变化，请重新检查后下载") }
         guard let url = PrivateUpdateURLPolicy.assetURL(id: asset.id) else { throw UpdateError("私有资源编号无效") }
-        let (_,r) = try await request(url, credential: credential, accept: "application/octet-stream", head: true, limit: 65536)
+        let (_,r) = try await request(url, credential: credential, accept: "application/octet-stream", head: true, limit: 65536, stage: .assetLocation)
         if r.statusCode == 401 || r.statusCode == 403 || r.statusCode == 404 {
             try UpdateHTTPPolicy.requireOK(r, stage: "授权私有安装包")
         }
-        let signedURL = try location(r, credential: credential)
+        let signedURL = try location(r, credential: credential, assetName: asset.name)
         // Apple background sessions follow redirects without consulting their
         // delegate. Before handing over a token-free capability, require the
         // official CDN HEAD to be 200 with exact size; recheck final response too.
-        let (_,cdn) = try await request(signedURL, credential: nil, accept: "application/octet-stream", head: true, limit: 0)
+        let (_,cdn) = try await request(signedURL, credential: nil, accept: "application/octet-stream", head: true, limit: 0, stage: .cdnHead)
         try UpdateHTTPPolicy.requireOK(cdn, stage: "验证私有安装包下载")
         guard cdn.expectedContentLength == manifest.size else { throw UpdateError("私有下载长度与版本清单不符") }
         try PrivateUpdateAuthorization.requireCurrent(credential, verified: true)

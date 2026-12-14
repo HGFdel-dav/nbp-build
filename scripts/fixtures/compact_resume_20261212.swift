@@ -15,9 +15,15 @@ struct AgentMessage: Sendable {
     var reasoningContent: String? = nil
     var reasoningEcho: String? = nil
 }
+struct FixtureToolBlock: Sendable {
+    enum Status: Sendable { case success, failed, cancelled, streaming, running }
+    var toolUseId: String?
+    var toolStatus: Status?
+}
 struct ChatMessage: Sendable {
     var id = UUID()
     var role: Role
+    var blocks: [FixtureToolBlock] = []
     var isQueued = false
     var isCompactedHistory = false
     var sourceSortOrder: Int? = nil
@@ -46,6 +52,9 @@ let logger = FixtureLogger()
     var authRevision: UInt = 1
     var bindings = [String: SessionModelBinding]()
     func binding(for session: String) -> SessionModelBinding? { bindings[session] }
+    func entry(for id: String) -> ModelEntry? { ModelEntry() }
+    func instance(for id: String) -> ProviderInstance? { ProviderInstance(id: id) }
+    func inferenceConfig(for session: String) -> FixtureInference { FixtureInference(revision: configRevision) }
     func reset() { configRevision = 1; authRevision = 1; bindings = [:] }
 }
 @MainActor final class SessionConcurrencyManager {
@@ -109,6 +118,10 @@ typealias AIChatViewModel = ResumeHarness
     var nativeRunCount = 0
     var compactionQueueBlockedSessionId: String? = nil
     var vmInstanceId = "fixture"
+    var folderRuntimeContext: FixtureFolder? = nil
+    var memoryEnabled = true
+    var effectiveSoulPrompt: String? = "fixture soul"
+    func resolveCurrentEntry() -> ModelEntry? { ModelEntry() }
 
 /* ACTUAL_RESUME_REGION */
 /* ACTUAL_USER_BUBBLE */
@@ -147,6 +160,7 @@ typealias AIChatViewModel = ResumeHarness
     func armForTest() {
         if activeCompactionTaskBudget == nil { activeCompactionTaskBudget = ProviderTurnTaskBudget() }
         activeCompactionTaskToken = learnedTurnRunToken
+        activeCompactionCredentialSnapshot = ProviderMultiKeyManager.shared.snapshot("instance")
         armCompactionResume()
     }
     func stopBoundary() {
@@ -344,7 +358,7 @@ func result(_ id: String) -> Part { .toolResult(id, "done", false, nil, nil, nil
             expect(!h.resumeAfterSuccessfulCompaction(), "missing marker") }
         do {
             let h = makeHarness()
-            h.agentHistory.append(AgentMessage(role: .assistant, dbMessageId: "error-carrier"))
+            h.agentHistory.append(AgentMessage(role: .assistant, parts: [], dbMessageId: "error-carrier"))
             expect(h.currentCompactionResumeTicket() != nil, "empty assistant error carrier allowed")
             expect(h.resumeAfterSuccessfulCompaction(), "carrier does not supersede task")
         }
@@ -352,9 +366,9 @@ func result(_ id: String) -> Part { .toolResult(id, "done", false, nil, nil, nil
             ("assistant text", AgentMessage(role: .assistant, parts: [.text("new work")], dbMessageId: "new")),
             ("new tool", AgentMessage(role: .assistant, parts: [call("new")], dbMessageId: "new")),
             ("new user", AgentMessage(role: .user, parts: [.text("new task")], dbMessageId: "new")),
-            ("reasoning", AgentMessage(role: .assistant, dbMessageId: "new", reasoningContent: "thinking")),
-            ("reasoning echo", AgentMessage(role: .assistant, dbMessageId: "new", reasoningEcho: "signature")),
-            ("empty user", AgentMessage(role: .user, dbMessageId: "new"))
+            ("reasoning", AgentMessage(role: .assistant, parts: [], reasoningContent: "thinking", dbMessageId: "new")),
+            ("reasoning echo", AgentMessage(role: .assistant, parts: [], reasoningEcho: ReasoningEcho(providerKind: "fixture", modelId: "model", items: []), dbMessageId: "new")),
+            ("empty user", AgentMessage(role: .user, parts: [], dbMessageId: "new"))
         ]
         for (name, addition) in additions {
             let h = makeHarness(); h.agentHistory.append(addition)
@@ -400,7 +414,7 @@ func result(_ id: String) -> Part { .toolResult(id, "done", false, nil, nil, nil
         for (name, history) in badPairs {
             let h = makeHarness(); h.agentHistory.insert(contentsOf: history, at: 2); h.armForTest()
             h.cachedLatestMarker?.id = "after-pair-check"
-            expect(h.currentCompactionResumeTicket() != nil, "bad pair still reaches pairing validation")
+            expect(h.currentCompactionResumeTicket() == nil, "bad pair invalidates the live content fingerprint before handoff")
             expect(!h.resumeAfterSuccessfulCompaction(), "reject " + name)
         }
         do {
@@ -420,7 +434,7 @@ func result(_ id: String) -> Part { .toolResult(id, "done", false, nil, nil, nil
             dbMessageId: "duplicate-completed"), at: 2)
         h.armForTest()
         h.cachedLatestMarker?.id = "after-duplicate-check"
-        expect(h.currentCompactionResumeTicket() != nil, "duplicate case reaches paired-history guard")
+        expect(h.currentCompactionResumeTicket() == nil, "completed duplicate call IDs invalidate the task content and pairing lease")
         expect(!h.resumeAfterSuccessfulCompaction(), "completed duplicate call ID must be rejected")
         let target = makeHarness()
         target.agentHistory[1].parts = [result("orphan")]

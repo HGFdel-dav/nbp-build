@@ -24,6 +24,9 @@ concurrency:
 env:
   IOS_DEPLOYMENT_TARGET: '15.5'
   MINIS_GECKO_COMPAT_BUILD: '0'
+  # Compile the mature iSH translator; runtime signature checks still decide
+  # whether executable memory may be used on the installed device.
+  MINIS_ISH_ACCELERATION: 'runtime'
 
 jobs:
   preflight-linux:
@@ -159,6 +162,22 @@ jobs:
           python3 scripts/test_auto_compact_continue_20261213.py --require-native --result ci-evidence/batch427/continuation-native.json
           python3 scripts/test_continuation_receipt_tail_20261213.py --require-native --result ci-evidence/batch427/receipt-tail-native.json
           python3 scripts/test_api_capacity_20261213.py --require-native --result ci-evidence/batch427/two-issues-native.json
+          # Mandatory batch428 merged gates: old batch427 gates above remain unchanged.
+          mkdir -p ci-evidence/batch428
+          python3 scripts/test_app_release_inputs_428.py
+          python3 scripts/test_batch428_projection.py
+          python3 scripts/test_codex_projection_20261214.py
+          python3 scripts/test_completion_projection_20261215.py
+          python3 scripts/test_approval_invocations_20261214.py --require-native --result ci-evidence/batch428/approval-native.json
+          python3 scripts/test_capacity_gate_20261214.py --require-native --result ci-evidence/batch428/capacity-native.json
+          python3 scripts/test_format_codex_20261214.py --require-native --legacy-projected --result ci-evidence/batch428/format-native.json
+          python3 scripts/test_continuation_receipt_position_20261214.py --require-native --result ci-evidence/batch428/notice-native.json
+          python3 scripts/test_private_update_response_fields_20261214.py
+          python3 scripts/test_anthropic_model_pagination_20261214.py --require-native --result ci-evidence/batch428/models-native.json
+          python3 scripts/test_codex_switch_20261214.py --require-native --result ci-evidence/batch428/codex-native.json
+          python3 scripts/test_backup_tool_details_20261214.py --require-native --result ci-evidence/batch428/backup-tools-native.json
+          python3 scripts/test_browser_window_20261215.py --native
+          python3 scripts/test_browser_tab_profile_20261215.py --require-native --result ci-evidence/batch428/browser-tab-native.json
           if [ "$source_mode" != "full" ]; then
             python3 scripts/ci_select_tests.py --mode "$CI_TEST_MODE" --base "$CI_DIFF_BASE" --run
           else
@@ -333,7 +352,7 @@ jobs:
             deps/include
             deps/alpine-rootfs.tar.gz
             deps/resources
-          key: native-v64r-ios15.5-${{ runner.arch }}-${{ hashFiles('deps/build_*.sh', 'deps/rclone-mobile/**', 'deps/prepare_alpine_rootfs.sh', '.gitmodules') }}
+          key: native-v64r-ios15.5-${{ runner.arch }}-${{ hashFiles('deps/build_*.sh', 'deps/rclone-mobile/**', 'deps/prepare_alpine_rootfs.sh', '.gitmodules', 'deps/acceleration-lock.json', 'deps/patches/**') }}
       - name: Cache Swift packages (SPMCache)
         if: env.APP_MODE == 'build'
         uses: actions/cache@v4
@@ -382,6 +401,14 @@ jobs:
           bash deps/build_ish.sh
           bash deps/prepare_alpine_rootfs.sh
           bash deps/build_rclone_ios.sh
+      - name: Verify actual runtime JIT library and startup guard
+        if: env.APP_MODE == 'build'
+        run: |
+          set -euo pipefail
+          # Cache hits must match the same permission-guarded native source too.
+          python3 scripts/prepare_ish_acceleration.py --mode runtime --apply
+          python3 scripts/test_ish_acceleration.py
+          python3 scripts/verify_ish_acceleration.py --native --result ci-evidence/batch428/jit-library.json
       - name: Prepare pinned Gecko engine and register project
         if: env.APP_MODE == 'build' && env.MINIS_GECKO_COMPAT_BUILD == '1'
         env:

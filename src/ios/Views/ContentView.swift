@@ -8581,6 +8581,7 @@ private struct AppearanceSettingsView: View {
     /// [T-115-collapse-tools] When true, consecutive tool calls in a reply are
     /// folded into a single "Ran N tools" row (App Store 1.15 折叠连续工具调用).
     @AppStorage("appearance.collapseConsecutiveTools") private var collapseConsecutiveToolCalls: Bool = false
+    @AppStorage(ToolDetailsDisplayPolicy.settingsKey) private var showToolDetails = ToolDetailsDisplayPolicy.defaultValue
     @ObservedObject private var fontSettings = FontSettings.shared
 
     private let iconOptions: [AppIconOption] = [
@@ -8696,10 +8697,13 @@ private struct AppearanceSettingsView: View {
             // untouched; off by default so existing chat appearance is unchanged.
             Section {
                 Toggle(AppLocalized("Collapse Consecutive Tool Calls"), isOn: $collapseConsecutiveToolCalls)
+                Toggle(AppLocalized("Show Tool Details"), isOn: $showToolDetails)
             } header: {
                 Text("Tool Calls")
             } footer: {
                 Text("When on, consecutive tool calls in a reply fold into one row showing how many ran and the total time. Tap the row to expand.")
+                Text("Shows short parameters and results under each tool. Tap to view full details. Folding remains independent.")
+                Text("Folded groups show the latest call's details; tap to expand every call.")
             }
             // [T-115-collapse-tools] Applying the setting takes effect on the
             // NEXT open chat (snapshot rebuilds read the key directly). For the
@@ -8710,6 +8714,9 @@ private struct AppearanceSettingsView: View {
                     name: .messageListNeedsResnapshot,
                     object: nil
                 )
+            }
+            .onChange(of: showToolDetails) { _ in
+                NotificationCenter.default.post(name: .messageListNeedsResnapshot, object: nil)
             }
 
             Section {

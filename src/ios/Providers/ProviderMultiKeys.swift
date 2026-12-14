@@ -61,6 +61,7 @@ struct ProviderConsumptionReporter: Sendable {
 
 enum MultiKeyFailureKind: Sendable {
     case credential, forbidden, identityRejected, quota, rateLimit, transient, gatewayTimeout, requestTooLarge, network, other
+    case clientAdmissionDenied
 
     var mayTryAnotherKey: Bool {
         switch self {
@@ -71,6 +72,7 @@ enum MultiKeyFailureKind: Sendable {
         // client's installation id, not the key: rotating keys cannot fix it
         // and every extra 403 feeds the relay's abuse scoring.
         case .network, .other, .requestTooLarge, .identityRejected: return false
+        case .clientAdmissionDenied: return false
         default: return true
         }
     }
@@ -81,6 +83,7 @@ enum MultiKeyFailureKind: Sendable {
         case .credential: return AppLocalized("Invalid API key")
         case .forbidden: return AppLocalized("Access denied")
         case .identityRejected: return AppLocalized("Access denied (client identity)")
+        case .clientAdmissionDenied: return "站点不允许此客户端（client_not_allowed）"
         case .quota: return AppLocalized("Insufficient balance or quota")
         case .rateLimit: return AppLocalized("Rate limited")
         case .transient: return AppLocalized("Service temporarily unavailable")
@@ -119,6 +122,8 @@ enum MultiKeyFailureKind: Sendable {
 
     private static func classifyUncancelled(_ error: Error, depth: Int) -> MultiKeyFailureKind {
         guard depth < 16 else { return .other }
+        if error is ProviderClientAdmissionRejection { return .clientAdmissionDenied }
+        if error is ProviderChatAPINoReplayFailure || error is ProviderChatAPIError { return .other }
         if let llm = error as? LLMError {
             switch llm {
             case .invalidAPIKey: return .credential
@@ -163,6 +168,7 @@ enum MultiKeyFailureKind: Sendable {
         }
         // Status-first exceptions: these concern transport or request size,
         // regardless of any quota wording the body happens to contain.
+        if status == 403, ProviderClientAdmissionRejection.matches(status: 403, body: body) { return .clientAdmissionDenied }
         if status == 408 { return .network }
         if status == 413 { return .requestTooLarge }
         if let status, (520...523).contains(status) { return .other }
@@ -1082,7 +1088,7 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
         func cooldown(_ failures: Int) -> TimeInterval? {
             switch kind {
             case .credential, .quota: return Self.recoveryInterval
-            case .forbidden: return nil
+            case .forbidden, .clientAdmissionDenied: return nil
             // Nothing about the key is wrong, so do not park or cool it down.
             case .identityRejected: return nil
             case .rateLimit: return 60

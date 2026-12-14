@@ -24,7 +24,8 @@ def gate(text):
  w=yaml.load(text,Loader=yaml.BaseLoader)
  return next(x['run'] for x in w['jobs']['build']['steps'] if x.get('id')=='source_gate')
 def check_order(text):
- body=gate(text);end=body.index('if [ "$source_mode" != "full" ]; then')
+ from test_batch428_required_gates import without428
+ body=without428(gate(text));end=body.index('if [ "$source_mode" != "full" ]; then')
  last=-1
  for command in COMMANDS:
   assert body.count(command)==1,command

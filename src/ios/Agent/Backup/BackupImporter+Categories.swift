@@ -129,7 +129,10 @@ extension BackupImporter {
         case .sharedFiles: return try importSharedFiles(root: root, fileIndex: fileIndex)
         case .skills: return try await importSkills(root: root, fileIndex: fileIndex)
         case .memory: return try await importMemory(root: root)
-        case .providers: return try await importProviders(root: root)
+        case .providers:
+            // Pass an immutable value snapshot across the actor hop.
+            let apiKeyPolicy = options.apiKeyRestorePolicy
+            return try await importProviders(root: root, apiKeyPolicy: apiKeyPolicy)
         case .mcpServers: return try await importMCPServers(root: root)
         case .voiceCorrections: return try await importVoiceCorrections(root: root)
         case .environmentVariables:
@@ -378,8 +381,9 @@ extension BackupImporter {
 
     // MARK: - Providers
 
-    private func importProviders(root: URL) async throws -> CategoryReport {
+    private func importProviders(root: URL, apiKeyPolicy: BackupAPIKeyRestorePolicy) async throws -> CategoryReport {
         var report = CategoryReport(category: BackupCategory.providers.rawValue)
+        report.apiKeyRestorePolicy = apiKeyPolicy
         let url = root.appendingPathComponent("data/provider_config.json")
         guard let data = try? Data(contentsOf: url) else { return report }
         let decoder = JSONDecoder()
@@ -466,7 +470,11 @@ extension BackupImporter {
 
         // §3.3: credentials belong to this category and restore with it.
         // Absent for a "share copy" package, which is why nil is not an error.
-        if let creds = await MainActor.run(body: { BackupSecretsImporter.restore(from: root) }) {
+        if let creds = await MainActor.run(body: { BackupSecretsImporter.restore(from: root, apiKeyPolicy: apiKeyPolicy) }) {
+            report.apiKeysInBackup = creds.apiKeysInBackup
+            report.apiKeysRestored = creds.apiKeysRestored
+            report.apiKeysKept = creds.apiKeysKept
+            report.apiKeysFailed = creds.apiKeysFailed
             report.credentialsRestored = creds.providersRestored
             report.credentialsKept = creds.providersSkippedExisting
                 + creds.envVarsSkippedExisting + creds.mcpOAuthSkippedExisting

@@ -11,6 +11,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 extern NSNotificationName const ISHProcessExitedNotification;
 extern NSNotificationName const ISHTerminalOutputNotification;
+extern NSNotificationName const ISHAccelerationDidChangeNotification;
+
+/// Permission/preferences and actual native execution are separate fields.
+@interface ISHRuntimeJITState : NSObject
+@property (nonatomic, readonly) BOOL built, requested, authorized, active, needsRelaunch;
+@property (nonatomic, copy, readonly) NSString *status, *detail, *engineReport;
+@end
 
 typedef void (^ISHOutputCallback)(NSData *data);
 typedef void (^ISHCommandCompletionCallback)(NSString *output, NSError * _Nullable error);
@@ -90,6 +97,20 @@ typedef void (^ISHCommandCompletionCallback)(NSString *output, NSError * _Nullab
 /// Call this when the network path changes (e.g. WiFi ↔ cellular switch).
 - (void)refreshDns;
 
+@end
+
+@interface ISHKernel (Acceleration)
+/// Startup-only in the pinned engine; a later preference never recompiles old blocks.
++ (BOOL)isRuntimeJITBuilt;
++ (BOOL)isRuntimeJITEnabled;
++ (void)setRuntimeJITEnabled:(BOOL)enabled;
++ (ISHRuntimeJITState *)currentRuntimeJITState;
++ (void)applyRuntimeJITEnvironment;
++ (BOOL)isAOJITBuilt;
++ (BOOL)isAOJITEnabled;
++ (void)setAOJITEnabled:(BOOL)enabled;
++ (void)applyAOJIT;
++ (NSString *)aojitStatusReport;
 @end
 
 /// One change event emitted by the fakefs bind-mount tracker. Mirrors

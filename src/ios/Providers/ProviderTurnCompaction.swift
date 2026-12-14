@@ -326,6 +326,15 @@ struct ProviderTurnContinuationReceipt: Codable, Sendable {
     let date: Date
     let before: Int
     let after: Int
+    // Optional v1 additions: hashes/ordinals only, never UI UUIDs or text.
+    var firstDate: Date? = nil
+    var anchorMessageHash: String? = nil
+    var anchorSortOrder: Int? = nil
+    var pendingAnchor: Bool? = nil
+    var method: String? = nil
+    var rangeFirstMessageHash: String? = nil
+    var rangeLastMessageHash: String? = nil
+    var summaryMarkerHash: String? = nil
 }
 
 /// UI-only metadata: no conversation text, keys or server session identities.
@@ -337,30 +346,85 @@ final class ProviderTurnContinuationReceipts {
     private var rows: [ProviderTurnContinuationReceipt] = []
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let stored = defaults.data(forKey: key)
-        if let stored, stored.count <= 131_072,
+        if let stored = defaults.data(forKey: key), stored.count <= 131_072,
            let decoded = try? JSONDecoder().decode([ProviderTurnContinuationReceipt].self, from: stored) {
-            rows = Array(decoded.filter {
-                $0.sessionHash.count == 16 && $0.scope.count == 64 &&
-                $0.before > $0.after && $0.after >= 0 && $0.before <= 1_000_000
-            }.suffix(128))
-        } else { rows = [] }
+            // Old versions stored multiple successes. Keep the latest result,
+            // but preserve the FIRST recorded location, including unknown.
+            for value in decoded.suffix(128) where Self.valid(value) {
+                if let index = rows.firstIndex(where: { $0.sessionHash == value.sessionHash }) {
+                    let old = rows[index]
+                    var latest = value.date >= old.date ? value : old
+                    let first = (value.firstDate ?? value.date) < (old.firstDate ?? old.date) ? value : old
+                    latest.firstDate = first.firstDate ?? first.date
+                    // Nil is provenance too: never replace an unknown FIRST
+                    // location with a later success's known location.
+                    latest.anchorMessageHash = first.anchorMessageHash
+                    latest.anchorSortOrder = first.anchorSortOrder
+                    latest.pendingAnchor = first.pendingAnchor
+                    rows[index] = latest
+                } else { rows.append(value) }
+            }
+        }
+    }
+    private static func valid(_ value: ProviderTurnContinuationReceipt) -> Bool {
+        value.sessionHash.count == 16 && value.scope.count == 64 &&
+        value.before > value.after && value.after >= 0 && value.before <= 1_000_000 &&
+        [value.anchorMessageHash, value.rangeFirstMessageHash, value.rangeLastMessageHash,
+         value.summaryMarkerHash].allSatisfy { $0 == nil || $0?.count == 16 } &&
+        (value.anchorSortOrder == nil || value.anchorSortOrder! >= 0) &&
+        (value.method == nil || value.method == "request_repack" || value.method == "summary")
     }
     @discardableResult
-    func save(session: String, scope: String, before: Int, after: Int) -> ProviderTurnContinuationReceipt? {
-        guard before > after, after >= 0, before <= 1_000_000, scope.count == 64 else { return nil }
-        let value = ProviderTurnContinuationReceipt(id: UUID(), sessionHash: CompactLifecycleTrace.fingerprint(session),
-            scope: scope, date: Date(), before: before, after: after)
-        let next = Array((rows + [value]).suffix(128))
-        guard let data = try? JSONEncoder().encode(next), data.count <= 131_072 else { return nil }
+    func save(session: String, scope: String, before: Int, after: Int,
+              pendingAnchor: Bool = false, rangeFirstMessageHash: String? = nil,
+              rangeLastMessageHash: String? = nil) -> ProviderTurnContinuationReceipt? {
+        let hash = CompactLifecycleTrace.fingerprint(session)
+        let old = rows.first { $0.sessionHash == hash }
+        let value = ProviderTurnContinuationReceipt(id: UUID(), sessionHash: hash,
+            scope: scope, date: Date(), before: before, after: after,
+            firstDate: old?.firstDate ?? old?.date ?? Date(),
+            anchorMessageHash: old?.anchorMessageHash, anchorSortOrder: old?.anchorSortOrder,
+            pendingAnchor: old == nil ? pendingAnchor : old?.pendingAnchor,
+            method: "request_repack", rangeFirstMessageHash: rangeFirstMessageHash,
+            rangeLastMessageHash: rangeLastMessageHash)
+        guard Self.valid(value) else { return nil }
+        return write(value) ? value : nil
+    }
+    /// Only the live owner may fill a pending anchor. A reload/Retry cannot
+    /// invent one, and a later success cannot replace an existing anchor.
+    @discardableResult
+    func bindAnchor(session: String, receiptId: UUID, messageHash: String,
+                    sortOrder: Int? = nil) -> ProviderTurnContinuationReceipt? {
+        guard var value = records(for: session).last, value.id == receiptId,
+              value.pendingAnchor == true, value.anchorMessageHash == nil,
+              messageHash.count == 16, sortOrder == nil || sortOrder! >= 0 else { return nil }
+        value.anchorMessageHash = messageHash
+        value.anchorSortOrder = sortOrder
+        value.pendingAnchor = false
+        return write(value) ? value : nil
+    }
+    private func write(_ value: ProviderTurnContinuationReceipt) -> Bool {
+        let next = Array((rows.filter { $0.sessionHash != value.sessionHash } + [value]).suffix(128))
+        guard let data = try? JSONEncoder().encode(next), data.count <= 131_072 else { return false }
         defaults.set(data, forKey: key)
-        guard defaults.data(forKey: key) == data else { return nil }
+        guard defaults.data(forKey: key) == data else { return false }
         rows = next
-        return value
+        return true
+    }
+    /// Clear this chat's display metadata without touching conversation rows.
+    @discardableResult
+    func remove(session: String) -> Bool {
+        let hash = CompactLifecycleTrace.fingerprint(session)
+        let next = rows.filter { $0.sessionHash != hash }
+        guard let data = try? JSONEncoder().encode(next), data.count <= 131_072 else { return false }
+        defaults.set(data, forKey: key)
+        guard defaults.data(forKey: key) == data else { return false }
+        rows = next
+        return true
     }
     func records(for session: String) -> [ProviderTurnContinuationReceipt] {
         let hash = CompactLifecycleTrace.fingerprint(session)
-        return Array(rows.filter { $0.sessionHash == hash }.suffix(12))
+        return rows.filter { $0.sessionHash == hash }
     }
 }
 // END TURN CONTINUATION RECEIPTS
@@ -404,10 +468,25 @@ final class ProviderTurnContinuationRequest: @unchecked Sendable {
 /// Shared only by an explicitly owned in-memory compaction handoff. Never
 /// reconstructed from history/receipts; a handoff cannot buy 200 more turns.
 final class ProviderTurnTaskBudget: @unchecked Sendable {
+    // A single user task (including tool rounds and automatic resume) keeps
+    // one Codex turn id; a new task gets a new id. Not a client identity.
+    let codexCompatibilityTurnId = UUID().uuidString.lowercased()
     private let lock = NSLock()
     private var completedTurns = 0
     private var recoverySpent = false
     private var handoffSpent = false
+    private var transientRetries = 0
+    private var entryRepairSpent = false
+    func takeEntryRepair() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !entryRepairSpent else { return false }; entryRepairSpent = true; return true
+    }
+    /// Task-wide; an automatic handoff cannot buy another retry ladder.
+    func takeTransientRetry() -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        guard transientRetries < 2 else { return nil }
+        transientRetries += 1; return transientRetries
+    }
     var turns: Int {
         lock.lock(); defer { lock.unlock() }; return completedTurns
     }
@@ -473,9 +552,17 @@ final class ProviderTurnRun: @unchecked Sendable {
     // Per stream, unlike the recovery budget which lives for the whole agent run.
     // Set before starting a rewrite, including verified proactive continuation.
     private var rewritingStream = false
+    private var streamEvents = false
+    func noteStreamEvent() {
+        lock.lock(); defer { lock.unlock() }; streamEvents = true
+    }
+    func hasStreamEvents() -> Bool {
+        lock.lock(); defer { lock.unlock() }; return streamEvents
+    }
     func beginStream() {
         lock.lock(); defer { lock.unlock() }
         rewritingStream = false
+        streamEvents = false
         currentTrace = nil
     }
     func markRewritingStream() {
@@ -595,20 +682,36 @@ enum ProviderTurnCompaction {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let overrides = entry.flatMap { try? encoder.encode($0.overrides) } ?? Data()
         let scopedSeed = ProviderChatAPI.fingerprint(seed + String(decoding: overrides, as: UTF8.self))
+        let scopeVeto: @MainActor () -> String? = {
+            if ProviderConfigStore.shared.authRevision != authRevision { return "auth_revision" }
+            guard let current = ProviderConfigStore.shared.instance(for: instance.id) else { return "instance_removed" }
+            if !current.isEnabled { return "instance_disabled" }
+            if ProviderChatAPI.instanceConfiguration(current) != ProviderChatAPI.instanceConfiguration(instance) { return "instance_configuration" }
+            if let entry, ProviderConfigStore.shared.entry(for: entry.id) != entry { return "entry_configuration" }
+            return nil
+        }
         let matches: @MainActor () -> Bool = {
-            guard ProviderConfigStore.shared.authRevision == authRevision,
-                  let current = ProviderConfigStore.shared.instance(for: instance.id), current.isEnabled,
-                  ProviderChatAPI.instanceConfiguration(current) == ProviderChatAPI.instanceConfiguration(instance) else { return false }
-            if let entry, ProviderConfigStore.shared.entry(for: entry.id) != entry { return false }
-            return true
+            guard let reason = scopeVeto() else { return true }
+            AppLogger(category: "CapacityRecovery").info("scope_veto=\(reason) scope_hash=\(scopedSeed)")
+            return false
         }
         let credentialKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         provider.turnCompactionContext = ProviderTurnContext(seed: scopedSeed, entryId: entry?.id, confirm: matches) {
             guard !Task.isCancelled, matches() else { return false }
             let manager = ProviderMultiKeyManager.shared
-            guard let credentials = await manager.currentCredentialSnapshotAsync(for: instance.id) else { return false }
-            return !credentialKey.isEmpty && credentials.keys.contains(credentialKey) && matches() && !Task.isCancelled
-                && manager.isCurrentCredentialSnapshot(credentials, for: instance.id)
+            guard let credentials = await manager.currentCredentialSnapshotAsync(for: instance.id) else {
+                AppLogger(category: "CapacityRecovery").info("scope_veto=credential_readback scope_hash=\(scopedSeed)")
+                return false
+            }
+            guard !credentialKey.isEmpty, credentials.keys.contains(credentialKey) else {
+                AppLogger(category: "CapacityRecovery").info("scope_veto=credential_membership scope_hash=\(scopedSeed)")
+                return false
+            }
+            guard manager.isCurrentCredentialSnapshot(credentials, for: instance.id) else {
+                AppLogger(category: "CapacityRecovery").info("scope_veto=credential_revision scope_hash=\(scopedSeed)")
+                return false
+            }
+            return matches() && !Task.isCancelled
         }
     }
 }
@@ -617,7 +720,8 @@ enum ProviderTurnCompaction {
 // still insert a compact divider. First event/error closes that recovery window.
 final class ProviderTurnOpenGate: @unchecked Sendable {
     private let lock = NSLock()
-    private var ready = false
+    private enum First { case pending, recordingTimeout, event, empty, failed(Error) }
+    private var first: First = .pending
     private var waiter: CheckedContinuation<Void,Never>?
     private var worker: Task<Void,Never>?
     private var cancelled = false
@@ -628,17 +732,59 @@ final class ProviderTurnOpenGate: @unchecked Sendable {
     func wait() async {
         await withCheckedContinuation { continuation in
             lock.lock()
-            if ready { lock.unlock(); continuation.resume() }
-            else { waiter = continuation; lock.unlock() }
+            switch first {
+            case .pending, .recordingTimeout: waiter = continuation; lock.unlock()
+            default: lock.unlock(); continuation.resume()
+            }
         }
     }
-    func open() {
-        lock.lock(); ready = true; let continuation = waiter; waiter = nil; lock.unlock()
-        continuation?.resume()
+    /// Buffer before waking prime. Holding the lock also excludes a timeout
+    /// claiming a pre-event failure between the buffer and the state change.
+    func yield(_ event: AgentStreamEvent, into output: AsyncThrowingStream<AgentStreamEvent,Error>.Continuation) -> Bool {
+        lock.lock()
+        guard !cancelled else { lock.unlock(); return false }
+        if case .recordingTimeout = first { lock.unlock(); return false }
+        if case .failed = first { lock.unlock(); return false }
+        if case .empty = first { lock.unlock(); return false }
+        output.yield(event)
+        first = .event
+        let continuation = waiter; waiter = nil
+        lock.unlock(); continuation?.resume()
+        return true
+    }
+    /// Only the first terminal result wins. A later error remains in the
+    /// returned stream; it must NEVER be promoted into a replayable refusal.
+    @discardableResult
+    func finish(_ error: Error? = nil) -> Bool {
+        lock.lock()
+        guard case .pending = first else { lock.unlock(); return false }
+        first = error.map { .failed($0) } ?? .empty
+        let continuation = waiter; waiter = nil
+        lock.unlock(); continuation?.resume()
+        return true
+    }
+    /// Reserve the timeout before recording it. Never call tracing code under
+    /// the gate lock; a late waiter must also wait until attribution completes.
+    func finishTimeout(_ error: Error, trace: CompactLifecycleTrace?, summaryExpired: Bool) -> Bool {
+        lock.lock()
+        guard !cancelled, case .pending = first else { lock.unlock(); return false }
+        first = .recordingTimeout
+        lock.unlock()
+        trace?.cancel(summaryExpired ? "summary_overall" : "first_output_timeout")
+        lock.lock()
+        first = .failed(error)
+        let continuation = waiter; waiter = nil
+        lock.unlock(); continuation?.resume()
+        return true
+    }
+    func firstError() -> Error? {
+        lock.lock(); defer { lock.unlock() }
+        if case .failed(let error) = first { return error }
+        return nil
     }
     func cancel() {
         lock.lock(); cancelled = true; let task = worker; lock.unlock()
-        task?.cancel(); open()
+        finish(CancellationError()); task?.cancel()
     }
     static func prime(_ upstream: AsyncThrowingStream<AgentStreamEvent,Error>,
                       firstOutputTimeout: TimeInterval = 120, summaryTimeout: TimeInterval = 900) async throws -> AsyncThrowingStream<AgentStreamEvent,Error> {
@@ -646,8 +792,8 @@ final class ProviderTurnOpenGate: @unchecked Sendable {
         let run = ProviderTurnRun.current
         let result = AsyncThrowingStream<AgentStreamEvent,Error> { continuation in
             let worker = Task {
-                // Summary generation has its own bounded watchdog. Do not
-                // charge its time to the ordinary first-output allowance.
+                // A first-event allowance, not a short total task deadline.
+                // In-progress summaries keep their own existing watchdog.
                 let timeout = Task {
                     let started = ProcessInfo.processInfo.systemUptime
                     let initialSummaryTime = run?.compactionTime() ?? 0
@@ -659,30 +805,38 @@ final class ProviderTurnOpenGate: @unchecked Sendable {
                         let summary = max(0, (run?.compactionTime() ?? 0) - initialSummaryTime)
                         let summaryExpired = summary >= summaryTimeout
                         guard summaryExpired || max(0, elapsed - summary) >= firstOutputTimeout else { continue }
-                        run?.lifecycle()?.cancel(summaryExpired ? "summary_overall" : "first_output_timeout")
+                        let error: Error
                         if run?.isRewritingStream() == true || (run?.usesContinuation == false && run?.hasSpentRecovery() == true) {
-                            continuation.finish(throwing: ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(summaryExpired ? .summaryTimeout : .firstOutputTimeout))
+                            error = ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(summaryExpired ? .summaryTimeout : .firstOutputTimeout)
                         } else {
-                            continuation.finish(throwing: LLMError.transientError(message: "等待模型首个回复超时，请重试。", statusCode: nil))
+                            error = LLMError.transientError(message: "等待模型首个回复超时，请重试。", statusCode: nil)
                         }
+                        guard gate.finishTimeout(error, trace: run?.lifecycle(), summaryExpired: summaryExpired) else { return }
+                        continuation.finish(throwing: error)
                         gate.cancel(); return
                     }
                 }
-                defer { timeout.cancel(); gate.open() }
+                defer { timeout.cancel() }
                 do {
                     for try await event in upstream {
                         try Task.checkCancellation()
-                        timeout.cancel(); gate.open()
-                        continuation.yield(event)
+                        guard gate.yield(event, into: continuation) else { return }
+                        run?.noteStreamEvent()
+                        timeout.cancel()
                     }
+                    gate.finish()
                     continuation.finish()
-                } catch { continuation.finish(throwing: error) }
+                } catch {
+                    gate.finish(error)
+                    continuation.finish(throwing: error)
+                }
             }
             gate.install(worker)
-            continuation.onTermination = { _ in worker.cancel() }
+            continuation.onTermination = { _ in gate.cancel() }
         }
         await withTaskCancellationHandler(operation: { await gate.wait() }, onCancel: { gate.cancel() })
         try Task.checkCancellation()
+        if let error = gate.firstError() { throw error } // Preserve the REAL typed upstream cause.
         return result
     }
 }

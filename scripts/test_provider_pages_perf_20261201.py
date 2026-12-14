@@ -93,7 +93,11 @@ def main():
  for name,markers in BASE['protected'].items():
   source=(ROOT/name).read_text()
   for marker,expected in markers.items():
-   assert hashlib.sha256(declaration(source,marker).encode()).hexdigest()==expected,(name,marker)
+   actual=declaration(source,marker)
+   if name==DN and marker=='private func codexClientMaskSection(':
+    from test_completion_projection_20261215 import project_completion428
+    actual=project_completion428(name,actual)
+   assert hashlib.sha256(actual.encode()).hexdigest()==expected,(name,marker)
  mutants=[]
  for label,q,l,d in [
   ('global-row-version',Q,L.replace('ProviderQuotaService.shared.displayRevision(for: scope.instanceId) == revision','ProviderQuotaService.shared.revision == revision'),D),

@@ -17,8 +17,7 @@ extension AIChatViewModel {
 
     /// 这条命令是不是在调用越狱 MCP 的那套工具。
     static func isMCPCommand(_ command: String) -> Bool {
-        let lower = command.lowercased()
-        return mcpMarkers.contains { lower.contains($0) }
+        !MiniSightSignal.hostCommandAnalysis(command).invocations.isEmpty
     }
 
     /// App 与桌宠共用同一个有界解析器。解析器只生成中文摘要，绝不执行输入。
@@ -33,12 +32,15 @@ extension AIChatViewModel {
 
     /// 命令执行前的闸门。返回 false = 用户拒绝，调用方必须中止。
     func mcpApprovalGateAllows(_ command: String) async -> Bool {
-        guard Self.isMCPCommand(command) else { return true }
+        guard !Task.isCancelled, !userDidCancel else { return false }
+        guard HostAccessPermission.needsApproval(for: command) else { return true }
         // 主权限关闭仍完全阻止命令；免确认只绕过逐条弹窗，不绕过执行权限。
         guard HostAccessPermission.isEnabled else { return false }
         if HostAccessPermission.shouldSkipCommandExecutionConfirmation(for: command) { return true }
         let usage = Self.describeMCPCommand(command)
-        return await MCPApprovalDialog.present(usage: usage)
+        let approved = await MCPApprovalDialog.present(usage: usage)
+        return approved && !Task.isCancelled && !userDidCancel
+            && HostAccessPermission.permitsExecutionAfterApproval(for: command, individuallyApproved: approved)
     }
 }
 
@@ -124,9 +126,13 @@ final class MCPApprovalDialog: UIViewController {
     /// Confirm a dangerous MCP command from the tool loop.
     @MainActor
     static func confirm(_ command: String) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        guard HostAccessPermission.needsApproval(for: command) else { return true }
         guard HostAccessPermission.isEnabled else { return false }
         if HostAccessPermission.shouldSkipCommandExecutionConfirmation(for: command) { return true }
-        return await present(usage: AIChatViewModel.describeMCPCommand(command))
+        let approved = await present(usage: AIChatViewModel.describeMCPCommand(command))
+        return approved && !Task.isCancelled
+            && HostAccessPermission.permitsExecutionAfterApproval(for: command, individuallyApproved: approved)
     }
 
     private let dim = UIView()

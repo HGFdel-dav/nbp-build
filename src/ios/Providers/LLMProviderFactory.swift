@@ -59,6 +59,7 @@ enum LLMProviderFactory {
         // installs a per-request hook rather than a snapshot header — see
         // `OpenCodeChannel.attach`.
         func finish(_ p: OpenAIProvider) -> OpenAIProvider {
+            p.codexCompatibilitySessionResolver = resolveSessionId
             if instance.isOpenCodeChannel {
                 OpenCodeChannel.attach(to: p, resolveSessionId: resolveSessionId)
             }
@@ -289,6 +290,10 @@ enum LLMProviderFactory {
             // load this provider's user-authored rules. Set for every OpenAI-family
             // provider, not just Mistral.
             p.providerInstanceId = instance.id
+            p.responsesCompatibilityMode = instance.responsesCompatibilityMode
+            p.responsesCompatibilityConfiguration = ProviderChatAPI.instanceConfiguration(instance)
+            p.codexCompatibilityConfiguration = ProviderChatAPI.codexCompatibilityConfiguration(instance)
+            p.codexCompatibilityEligible = instance.credentialType == .apiKey
             return p
         }
         switch instance.credentialType {
@@ -336,6 +341,10 @@ enum LLMProviderFactory {
         func configure(_ p: OpenAIProvider) -> OpenAIProvider {
             p.providerInstanceId = instance.id
             p.codexClientMask = instance.codexClientMask
+            p.responsesCompatibilityMode = instance.responsesCompatibilityMode
+            p.responsesCompatibilityConfiguration = ProviderChatAPI.instanceConfiguration(instance)
+            p.codexCompatibilityConfiguration = ProviderChatAPI.codexCompatibilityConfiguration(instance)
+            p.codexCompatibilityEligible = instance.credentialType == .apiKey
             return p
         }
         // Both credential types are valid for Responses API instances

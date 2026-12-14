@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 427,
+  "build": 428,
   "publication_allowed": false,
-  "reason": "427 combined candidate: the public build workflow remains build-and-verify-only with CMS-only delivery. Publication to the existing private beta-latest requires a separately checked, exact-source/artifact transaction. No public IPA, automatic installation, or unreviewed dependency port. This marker does not authorize build or publication."
+  "reason": "428 combined candidate: the public build workflow remains build-and-verify-only with CMS-only delivery. Publication to the existing private beta-latest requires a separately checked, exact-source/artifact transaction. No public IPA, automatic installation, or unreviewed dependency port. This marker does not authorize build or publication."
 }

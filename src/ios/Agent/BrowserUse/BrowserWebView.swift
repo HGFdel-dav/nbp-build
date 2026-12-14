@@ -1,27 +1,30 @@
 import SwiftUI
 import WebKit
 
-/// A stable host swaps actual engine surfaces when a local resource preview
-/// switches to/from a network Gecko page. It never displays a stand-in WK page.
+/// The actual engine surface stays owned by the manager. Window-aware slots
+/// move WK tabs back to the hidden anchor on cancellation/dismissal, never reload.
+@MainActor
 struct BrowserWebView: UIViewRepresentable {
     @ObservedObject var manager: BrowserUseManager
 
-    func makeUIView(context: Context) -> UIView {
-        let host = UIView(); attach(to: host); return host
+    func makeUIView(context: Context) -> BrowserWindowSlotView {
+        let slot = BrowserWindowSlotView()
+        attach(to: slot)
+        return slot
     }
-    func updateUIView(_ host: UIView, context: Context) { attach(to: host) }
-    private func attach(to host: UIView) {
+    func updateUIView(_ slot: BrowserWindowSlotView, context: Context) { attach(to: slot) }
+
+    private func attach(to slot: BrowserWindowSlotView) {
         let surface = manager.browserSurface
-        if surface.superview !== host {
-            for child in host.subviews { child.removeFromSuperview() }
-            surface.removeFromSuperview(); surface.translatesAutoresizingMaskIntoConstraints = false
-            host.addSubview(surface)
-            NSLayoutConstraint.activate([
-                surface.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-                surface.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-                surface.topAnchor.constraint(equalTo: host.topAnchor),
-                surface.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-            ])
+        if surface === manager.webView {
+            manager.ensureBrowserWindow()
+            if let owner = manager.browserWindowPlacement { slot.bind(owner) }
+            else { slot.dismantle() } // Closed tabs cannot be reattached by an old update.
+        } else {
+            slot.bindLegacySurface(surface) // Existing Gecko compile-time branch only.
         }
+    }
+    static func dismantleUIView(_ slot: BrowserWindowSlotView, coordinator: ()) {
+        slot.dismantle()
     }
 }

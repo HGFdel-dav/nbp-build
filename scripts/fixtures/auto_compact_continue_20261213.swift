@@ -3,7 +3,7 @@
 // post-tool transitions are NOT reimplemented here. No second drain() call.
 /* SUPPORT */
 
-typealias AgentContentPart = TestPart
+// AgentContentPart/AgentMessage are the actual production DTO declarations above.
 struct ToolSnapshot: Sendable {}
 struct ToolSnapshotItem: Sendable {}
 struct ToolCallStatus: Sendable {}
@@ -33,8 +33,8 @@ final class ChatMessage {
 }
 struct RawMessage: Sendable { let id: String; let message: AgentMessage }
 struct SessionModelBinding: Sendable, Equatable { let id: String }
-struct FixtureModel: Sendable { var id = "model" }
-struct FixtureEntry: Sendable { var id = "entry"; var model = FixtureModel() }
+// FixtureModel/ModelEntry are declared by the shared synthetic scope boundary.
+typealias FixtureEntry = ModelEntry
 struct HelperConfig { var maxTurns: Int }
 struct CompactMarker {
     var id: String
@@ -61,6 +61,8 @@ func AppLocalized(_ value: String) -> String { value }
     var configRevision: UInt = 1, authRevision: UInt = 1
     func binding(for session: String) -> SessionModelBinding? { SessionModelBinding(id: session) }
     func entry(for id: String) -> FixtureEntry? { FixtureEntry() }
+    func instance(for id: String) -> ProviderInstance? { ProviderInstance(id: id) }
+    func inferenceConfig(for session: String) -> FixtureInference { FixtureInference(revision: configRevision) }
 }
 @MainActor final class ChatStore {
     static let shared = ChatStore()
@@ -107,7 +109,8 @@ enum BridgeWire {
                 case .text(let text):
                     input.append(["type":"message", "role":message.role == .user ? "user":"assistant", "content":text])
                 case .toolUse(let id, let name, let args, _):
-                    input.append(["type":"function_call", "call_id":id, "name":name, "arguments":args])
+                    let data = try! JSONSerialization.data(withJSONObject: args, options: [.sortedKeys])
+                    input.append(["type":"function_call", "call_id":id, "name":name, "arguments":String(data:data,encoding:.utf8)!])
                 case .toolResult(let id, _, let value, _, _, _, _, _, _):
                     input.append(["type":"function_call_output", "call_id":id, "output":value])
                 }
@@ -136,6 +139,15 @@ typealias AIChatViewModel = BridgeVM
     var helperConfig: HelperConfig? = nil
     var remoteDeviceId: String? = nil
     var userDidCancel = false, pendingModelSwitch = false, isProcessing = true
+    var autoCompactEnabled = true, didCheckAutoCompactOnEntry = false
+    var folderRuntimeContext: FixtureFolder? = nil
+    var memoryEnabled = true
+    var effectiveSoulPrompt: String? = "fixture soul"
+    func resolveCurrentEntry() -> ModelEntry? { ModelEntry() }
+    // The real entry/compactAll implementations are tested by the separately
+    // compiled resume fixture below; this bridge must not invoke fake versions.
+    func autoCompactOnEntryIfNeeded() { preconditionFailure("entry belongs to native ticket fixture") }
+    func compactAll() { preconditionFailure("entry belongs to native ticket fixture") }
     var isCompacting = false, isQueueBlockedByCompaction = false, postCompactDrainPending = false
     var promptQueue: [QueuedPrompt] = []
     var cachedLatestMarker: CompactMarker? = nil
@@ -153,7 +165,8 @@ typealias AIChatViewModel = BridgeVM
     var measured = 100
     var compactHook: (@MainActor () -> Void)? = nil
     var agentHistory: [AgentMessage]
-    var messages = [ChatMessage(role: .user), ChatMessage(role: .assistant)]
+    var messages = [ChatMessage(role: .user), ChatMessage(role: .assistant),
+                    ChatMessage(role: .user), ChatMessage(role: .assistant)]
     var compactionQueueBlockedSessionId: String? = nil
     var committedBlockCount = 0, prevCommittedBlockCount = 0
     var commandCancelledByUser = false, streamingUIUpdatesSuspended = false
@@ -201,7 +214,7 @@ typealias AIChatViewModel = BridgeVM
 /* ACTUAL_LOOP_BUDGET */
         var compactionsThisLoop = 0, budgetCompactionsThisLoop = 0
         var budgetCompactionMadeNoProgress = false, lastInLoopCompactionMadeNoProgress = false
-        let budgetProtectedRawId: String? = nil
+        let budgetProtectedRawId = agentHistory.last(where: { Self.isUserBubbleEntry($0) })?.dbMessageId
         var sentPastExtrapolatedLimitThisLoop = false
         var msgIdx = messages.count - 1
         var runMsgId = messages[msgIdx].id
@@ -227,7 +240,7 @@ typealias AIChatViewModel = BridgeVM
 /* ACTUAL_LEDGER */
             let stopReason = streamResult.stopReason
             let sigMap: [String: String] = [:]
-            var parts = toolEntries.map { TestPart.toolUse(id: $0.id, name: $0.name, input: "{}", isError: false) }
+            var parts = toolEntries.map { AgentContentPart.toolUse(id: $0.id, name: $0.name, input: $0.args) }
             if !assistantText.isEmpty { parts.insert(.text(assistantText),at: 0) }
             let assistantMessage = AgentMessage(role: .assistant, parts: parts)
             let assistantAgentIdx = agentHistory.count
@@ -309,8 +322,8 @@ typealias AIChatViewModel = BridgeVM
 @MainActor @main struct BridgeTests {
     static var assertions = 0
     static var labels = Set<String>()
-    static func check(_ value: @autoclosure () -> Bool, _ label: String) {
-        precondition(value(), label); assertions += 1
+    static func check(_ value: Bool, _ label: String) {
+        precondition(value, label); assertions += 1
     }
     static func receipt(_ label: String) {
         precondition(labels.insert(label).inserted, "duplicate case")

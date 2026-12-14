@@ -203,6 +203,7 @@ final class OpenAIAgentProvider: AgentProvider {
                         lifecycle.cancel("parent_cancel"); terminal = "cancelled"
                         continuation.finish(throwing: CancellationError())
                     }
+                    else if error is ProviderClientAdmissionRejection || error is ProviderChatAPINoReplayFailure { continuation.finish(throwing: error) }
                     else if let rejection = error as? ProviderTurnLimitRejection {
                         lifecycle.event("verification", ["recorded":"0", "reason":rejection.traceStop, "error_code":String(rejection.causeCode ?? 0)])
                         logger.info("[TurnCompact] stopped stage=\(String(describing: rejection.stop)) serverRejection=\(rejection.confirmedServerRejection) causeCode=\(rejection.causeCode ?? 0)")
@@ -326,25 +327,27 @@ final class OpenAIAgentProvider: AgentProvider {
                                 guard !abnormalEnd, completeText || completeTools else {
                                     throw (rejection ?? ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false)).stopped(.retryIncomplete)
                                 }
-                                // A queued model switch or a toggled-off preference stops
-                                // NEW recovery work, not the complete answer already here.
+                                // A complete answer belongs to the in-flight
+                                // run. Cache/scope verification only authorizes
+                                // future requests and learning, never erases it.
                                 guard await run.ownsTurn() else { throw CancellationError() }
-                                guard await context.validate() else {
-                                    throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged)
-                                }
                                 try Task.checkCancellation()
-                                var valid = true
-                                if await run.enabled(), let observation {
-                                    valid = await context.verify(observation, count: reduced.after, run: run, continuation: true)
+                                let scopeValid = await context.validate()
+                                var verified = false
+                                if scopeValid, await run.enabled(), let observation {
+                                    verified = await context.verify(observation, count: reduced.after, run: run, continuation: true)
                                 }
-                                guard valid else {
-                                    throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged)
-                                }
+                                var recorded = false
+                                if scopeValid { recorded = await run.reportContinuation(scope, before: reduced.before, after: reduced.after) }
                                 try Task.checkCancellation()
-                                let recorded = await run.reportContinuation(scope, before: reduced.before, after: reduced.after)
+                                guard await run.ownsTurn() else { throw CancellationError() }
                                 trace.event("verification", ["outcome":"restored", "before":String(reduced.before),
-                                    "after":String(reduced.after), "recorded":observation == nil ? "0":"1"])
-                                terminal = recorded ? "restored" : "not_restored"
+                                    "after":String(reduced.after), "recorded":verified ? "1":"0"])
+                                if !scopeValid || (observation != nil && !verified) {
+                                    logger.info("[CapacityRecovery] complete_reply=retained new_request_veto=scope_or_learning")
+                                }
+                                terminal = "restored"
+                                _ = recorded
                             }
                             continuation.finish(); return
                         } catch let failure as ProviderTurnLimitRejection {
@@ -374,6 +377,8 @@ final class OpenAIAgentProvider: AgentProvider {
                     if Task.isCancelled || error is CancellationError {
                         terminal = "cancelled"; trace.cancel("parent_cancel")
                         continuation.finish(throwing: CancellationError())
+                    } else if error is ProviderClientAdmissionRejection || error is ProviderChatAPINoReplayFailure {
+                        continuation.finish(throwing: error)
                     } else if let failure = error as? ProviderTurnLimitRejection {
                         trace.event("verification", ["outcome":"not_restored", "reason":failure.traceStop,
                             "stage":attempt?.diagnostic().stage ?? "unknown", "retry":retried ? "1":"0"])
@@ -436,9 +441,10 @@ final class OpenAIAgentProvider: AgentProvider {
         guard let context=provider.chatAPIContext else{throw ProviderChatAPIError.unavailable}
         let budget=ProviderChatAPIBudget.current ?? ProviderChatAPIBudget()
         return AsyncThrowingStream { continuation in
-            let worker=ProviderChatAPIBudget.worker {
+            let worker=ProviderChatAPIBudget.worker(using: budget) {
                 var format=context.workingFormat ?? ProviderChatAPIHistory.shared.cached(context.scope) ?? context.initial
                 var corrected=false
+                var exposedEvents=false
                 func open(_ value:ProviderChatAPIFormat) async throws -> AsyncThrowingStream<AgentStreamEvent,Error> {
                     if value == .responses {
                         return try await self.streamResponsesAPI(messages:messages,systemPrompt:systemPrompt,tools:tools,maxTokens:maxTokens,thinkingLevel:thinkingLevel)
@@ -466,25 +472,29 @@ final class OpenAIAgentProvider: AgentProvider {
                         do {upstream=try await open(format)}
                         catch is CancellationError {throw CancellationError()}
                         catch let error as ProviderTurnLimitRejection { throw error }
+                        catch let error as ProviderClientAdmissionRejection { throw error }
                         catch let error as ProviderContextCapacityRejection { throw error }
-                        catch {throw ProviderChatAPIError.correctionFailed} // No key/group retry explosion.
+                        catch {throw ProviderChatAPINoReplayFailure(underlying: error)} // Keep the genuine cause; no key/group replay.
                     }
-                    var content=false,completed=false
+                    var content=false,completed=false,sawTool=false
                     var terminal:AgentStreamEvent?
                     for try await event in upstream {
                         try Task.checkCancellation()
+                        exposedEvents=true
                         switch event {
                         case .textDelta(let text):
                             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 content = true; context.acceptWorkingFormat(format)
                             }
-                        case .contentBlockStart(.toolUse):
-                            // Ephemeral acceptance only; a tool turn is not a persisted success.
-                            context.acceptWorkingFormat(format)
+                        case .contentBlockStart(.toolUse): sawTool=true
+                        case .toolCallComplete:
+                            // Fully parsed tool call validates only this task's format.
+                            sawTool=true; context.acceptWorkingFormat(format)
                         case .done(let reason):
                             terminal=event
                             switch reason {
-                            case .endTurn,.maxTokens: completed=true
+                            case .endTurn: completed = !sawTool
+                            case .maxTokens: completed=false
                             case .refusal,.toolUse: completed=false
                             }
                             continue // A normal, fully parsed finish is required before remembering.
@@ -504,8 +514,9 @@ final class OpenAIAgentProvider: AgentProvider {
                     // NO format retry from an error after output/tool events.
                     if Task.isCancelled {continuation.finish(throwing:CancellationError())}
                     else if let rejection = error as? ProviderTurnLimitRejection { continuation.finish(throwing: rejection) }
+                    else if let rejection = error as? ProviderClientAdmissionRejection { continuation.finish(throwing: rejection) }
                     else if let rejection = error as? ProviderContextCapacityRejection { continuation.finish(throwing: rejection) }
-                    else if corrected {continuation.finish(throwing:ProviderChatAPIError.correctionFailed)}
+                    else if exposedEvents || corrected {continuation.finish(throwing:ProviderChatAPINoReplayFailure(underlying: error))}
                     else {continuation.finish(throwing:error)}
                 }
             }

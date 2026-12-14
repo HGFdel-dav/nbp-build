@@ -1,0 +1,9 @@
+{
+  "engine_commit": "8a61cd5d3a6e226d6a56cfd556123b8658225f69",
+  "original_jit_sha256": "be2c737e4ecdc9e1e1548af30a93a63296d88972c930bacad50e0430c6fea4e5",
+  "patched_jit_sha256": "c0ec10ce4b2ae75154640e003e0f778e584e7e2e5287169e41b0d795421291f1",
+  "patch_sha256": "89bf3eb2699237cb0d4ed3e76ecaf070f21b59d9080d4b7ef9f0974cb3ddb3ec",
+  "archive_sha256": "6d70d5cb485acc9a10a65a86a65d4010e17ba196fc7568fd9bbf7770b7079da9",
+  "aojit_images": null,
+  "aojit_blocker": "No reproducible image archive with matching engine/layout/gadget ABI and module hashes is available. Never reuse the build16 __ish_aot section."
+}

@@ -17,6 +17,19 @@ IOS = ROOT / 'src/ios'
 FIXTURE = ROOT / 'scripts/fixtures/turn_continuation_runtime_20261212.swift'
 
 
+def wrapper_errors(*, capacity):
+    """Verbatim dependencies of the two wrapper slices, not fixture errors."""
+    from test_turn_retry_entry_20261212 import declaration
+    api = (IOS / 'Providers/ProviderChatAPI.swift').read_text()
+    pieces = [declaration(api, 'struct ProviderClientAdmissionRejection:'),
+              declaration(api, 'struct ProviderChatAPINoReplayFailure:')]
+    if capacity:
+        numbers = (IOS / 'Providers/ProviderCapacityRecovery.swift').read_text()
+        pieces += ['import CoreFoundation', declaration(numbers, 'enum ProviderCapacityNumbers {'),
+                   declaration(api, 'struct ProviderContextCapacityRejection:')]
+    return '\n' + '\n'.join(pieces) + '\n'
+
+
 def extract(engine, agent):
     # Exclude app configuration dependencies, retain every runtime type/helper.
     before, tail = engine.split('@MainActor\nenum ProviderTurnCompaction {', 1)
@@ -38,10 +51,7 @@ def extract(engine, agent):
     # The replay helpers moved beside this branch; retain them byte-for-byte.
     for signature in ('    private static func replayKey(', '    private static func pastCalls('):
         assert branch.count(signature) == 1, 'missing replay helper: ' + signature
-    if 'ProviderContextCapacityRejection' in branch:
-        capacity = declaration((IOS / 'Providers/ProviderChatAPI.swift').read_text(),
-                               'struct ProviderContextCapacityRejection:')
-        actual_engine += '\n' + capacity
+    actual_engine += wrapper_errors(capacity=True)
     return actual_engine, branch + numbering
 
 
@@ -50,7 +60,29 @@ def contracts(engine, agent, raw):
     wire = raw.split('if let state = ProviderTurnRun.continuationRequest,', 1)[1].split('// Use .sortedKeys', 1)[0]
     def ordered(text, *tokens):
         return all(t in text for t in tokens) and [text.index(t) for t in tokens] == sorted(text.index(t) for t in tokens)
+    # Only the reviewed complete-reply hunk may differ for the legacy ordering
+    # check. Keep the other source gates and the native harness on live bytes.
+    from test_batch428_projection import fixture as merged_fixture
+    hunks = merged_fixture()['files']['src/ios/Providers/OpenAI/OpenAIAgentProvider.swift']['hunks']
+    [(after, before)] = [(a, b) for a, b in hunks if 'let scopeValid = await context.validate()' in a]
+    complete = branch.split('let completeText =', 1)[1]
+    legacy = complete.replace(after, before, 1)
+    live = complete.split('continuation.finish(); return', 1)[0]
+    owns = 'guard await run.ownsTurn() else { throw CancellationError() }'
+    cancel = 'try Task.checkCancellation()'
     return {
+        'complete_reply_independent_of_learning': (
+            agent.count(after) == complete.count(after) == 1 and before not in agent
+            and live.count(owns) == live.count(cancel) == 2
+            and ordered(live, 'normalEnd && !toolEnd && text && starts.isEmpty && calls.isEmpty',
+                        'toolEnd && !normalEnd && !invalidTools && !calls.isEmpty && starts == calls',
+                        'guard !abnormalEnd, completeText || completeTools', owns, cancel,
+                        'let scopeValid = await context.validate()', 'var verified = false',
+                        'if scopeValid, await run.enabled(), let observation',
+                        'verified = await context.verify(observation, count: reduced.after, run: run, continuation: true)',
+                        'if scopeValid { recorded = await run.reportContinuation(scope, before: reduced.before, after: reduced.after) }',
+                        '"recorded":verified ? "1":"0"', 'terminal = "restored"')
+            and 'guard valid else' not in live),
         'dispatch_uses_real_continuation_branch': 'if run.usesContinuation {' in agent and 'return streamWithTurnContinuation(' in agent,
         'raw_scoped_responses_not_summary': all(t in wire for t in ['run.usesContinuation, !ProviderTurnRun.isRecoverySummary', 'isResponsesAPI', 'await run.enabled(), await context.validate()']),
         'raw_uses_continuation_not_legacy_trigger': 'known?.continuationTrigger.map { before >= $0 }' in wire and 'known?.trigger' not in wire,
@@ -64,7 +96,7 @@ def contracts(engine, agent, raw):
         'exactly_once_recovery_and_actual_responses_retry': 'if retried {' in branch and 'return try await streamResponsesAPI(' in branch and 'guard !wasRewritten, !rewriting, !retried, run.takeRecovery()' in branch,
         'continuation_never_summarizes': 'performCompaction(' not in branch and 'run.compact(' not in branch,
         'four_value_tool_complete_and_pair_gate': '.toolCallComplete(let id, _, _, _)' in branch and '!invalidTools && !calls.isEmpty && starts == calls' in branch,
-        'all_complete_and_valid_before_notice': ordered(branch.split('let completeText =', 1)[1], 'guard !abnormalEnd, completeText || completeTools', 'guard await run.ownsTurn()', 'await context.validate()', 'if await run.enabled(), let observation', 'context.verify(observation, count: reduced.after, run: run, continuation: true)', 'guard valid else', 'let recorded = await run.reportContinuation(scope, before: reduced.before, after: reduced.after)', 'terminal = recorded ? "restored" : "not_restored"'),
+        'all_complete_and_valid_before_notice': ordered(legacy, 'guard !abnormalEnd, completeText || completeTools', 'guard await run.ownsTurn()', 'await context.validate()', 'if await run.enabled(), let observation', 'context.verify(observation, count: reduced.after, run: run, continuation: true)', 'guard valid else', 'let recorded = await run.reportContinuation(scope, before: reduced.before, after: reduced.after)', 'terminal = recorded ? "restored" : "not_restored"'),
         'summary_and_continuation_proofs_separate': 'if continuation { row.continuationVerified = true } else { row.verified = true }' in engine and 'guard continuationVerified == true, let limit, limit >= 6' in engine,
         'real_rejection_revokes_and_old_observation_cannot_verify': 'verified: false, date: Date()' in engine and 'rows[observation.scope]?.observationId == observation.observationId' in engine,
         'notice_once_and_cancellation_guarded': 'guard enabled(), !Task.isCancelled, takeContinuationNotice(scope) else { return false }' in engine,

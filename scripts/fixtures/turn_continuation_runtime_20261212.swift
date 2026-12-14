@@ -206,11 +206,16 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             ownsTurn: { controls.ownsTurn },
             compact: { _ in controls.summaries += 1; return nil })
     }
-    static func drain(_ agent: OpenAIAgentProvider, _ run: ProviderTurnRun) async -> Error? {
+    static func drain(_ agent: OpenAIAgentProvider, _ run: ProviderTurnRun, expectAnswer: Bool = false) async -> Error? {
         do {
             try await ProviderTurnRun.$current.withValue(run) {
                 let stream = try await agent.streamAgentMessageClamped(messages: messages(), systemPrompt: "synthetic", tools: [], maxTokens: 100, thinkingLevel: .off)
-                for try await _ in stream {}
+                var text = "", ends = 0
+                for try await event in stream {
+                    if case .textDelta(let delta) = event { text += delta }
+                    if case .done(.endTurn) = event { ends += 1 }
+                }
+                if expectAnswer { check(text == "synthetic answer" && ends == 1, "full answer delivered exactly once") }
             }
             return nil
         } catch { return error }
@@ -410,7 +415,18 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             check(later != nil && a.records.count == 2 && a.plans.count == 1, "no new recovery open on inactive configuration")
             scenario("healthy \(plan), no later recovery")
         }
-        for (name, plan) in [("cancel", Plan.cancel), ("lost-owner", .lostOwner), ("scope-invalid", .invalidate), ("confirm-invalid", .unconfirm), ("raw-failure", .fail)] {
+        for (name, plan) in [("scope-invalid", Plan.invalidate), ("confirm-invalid", .unconfirm)] {
+            let c = Controls(), ctx = context(name, c), r = run(c)
+            let a = OpenAIAgentProvider([.reject, plan, .normal], controls: c)
+            a.provider.turnCompactionContext = ctx
+            let error = await drain(a, r, expectAnswer: true)
+            check(error == nil && a.records.count == 2, name + " complete reply retained")
+            check(row(ctx)?.continuationVerified != true && (c.notices.isEmpty && c.receiptCount == 0) && c.summaries == 0, name + " no notice/proof/summary")
+            let later = await drain(a, r)
+            check(errorStop(later, .scopeChanged) && a.records.count == 2 && a.plans.count == 1, name + " invalid scope blocks next open")
+            scenario(name + " no notice")
+        }
+        for (name, plan) in [("cancel", Plan.cancel), ("lost-owner", .lostOwner), ("raw-failure", .fail)] {
             let c = Controls(), ctx = context(name, c), r = run(c)
             let a = OpenAIAgentProvider([.reject, plan], controls: c)
             a.provider.turnCompactionContext = ctx

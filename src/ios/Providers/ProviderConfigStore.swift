@@ -3776,6 +3776,50 @@ enum ProviderKeychainHelper {
         notifyAuthChanged(instanceId: instanceId)
     }
 
+    /// Backup-specific checked upsert, adapted from the subscription writer.
+    /// No delete-before-add: a failed Keychain write must not remove a local key.
+    /// The caller still verifies readback before reporting a successful restore.
+    static func restoreAPIKeyForBackup(_ key: String, instanceId: String, replaceExisting: Bool) -> Bool {
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.openminis.app.provider.\(instanceId)",
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: true,
+        ]
+        // A nil result from the ordinary reader is ambiguous. Require a
+        // definite absence from both stores before filling an empty slot.
+        guard !Task.isCancelled else { return false }
+        let data = Data(key.utf8)
+        let status: OSStatus
+        switch SecItemCopyMatching(query as CFDictionary, nil) {
+        case errSecSuccess:
+            guard replaceExisting, loadAPIKey(instanceId: instanceId) != nil,
+                  !Task.isCancelled else { return false }
+            status = SecItemUpdate(query as CFDictionary,
+                                   [kSecValueData as String: data] as CFDictionary)
+        case errSecItemNotFound:
+            var legacy = query
+            legacy[kSecAttrSynchronizable as String] = false
+            let local = SecItemCopyMatching(legacy as CFDictionary, nil)
+            guard local == errSecItemNotFound || (local == errSecSuccess && replaceExisting
+                  && loadAPIKey(instanceId: instanceId) != nil), !Task.isCancelled else { return false }
+            var add = query
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            // If another writer won this race, never update its item.
+            status = SecItemAdd(add as CFDictionary, nil)
+        default: return false
+        }
+        guard status == errSecSuccess, loadAPIKey(instanceId: instanceId) == key else {
+            AppLogger(category: "Keychain").error("backup apiKey write/readback failed status=\(status)")
+            return false
+        }
+        stampAPIKeySavedAt(Date(), instanceId: instanceId)
+        notifyAuthChanged(instanceId: instanceId)
+        return true
+    }
+
     static func loadAPIKey(instanceId: String, caller: String = #function) -> String? {
         let service = "com.openminis.app.provider.\(instanceId)"
         // Try synchronizable first, then fallback to legacy

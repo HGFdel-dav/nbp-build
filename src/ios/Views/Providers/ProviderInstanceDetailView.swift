@@ -1717,16 +1717,24 @@ struct ProviderInstanceDetailView: View {
             Toggle(AppLocalized("伪装 Codex 端"), isOn: Binding(
                 get: { instance.codexClientMask },
                 set: { on in
-                    var updated = instance
+                    guard var updated = store.instance(for: instance.id),
+                          updated.providerType == .openAIResponses else { return }
+                    let wasEnabled = updated.codexClientMask
                     updated.codexClientMask = on
+                    if updated.credentialType == .apiKey {
+                        updated.responsesCompatibilityMode = CodexClientCompatibility.modeAfterToggle(
+                            wasEnabled: wasEnabled, mode: updated.responsesCompatibilityMode, enabled: on)
+                    }
                     store.updateInstance(updated)
-                    // Diagnostics only: never log ids or the key.
-                    AppLogger(category: "Provider").info(
-                        "codexClientMask instanceId=\(instance.id.prefix(8)) new=\(on)")
+                    // Read back what the runtime will consume; do not log secrets.
+                    let current = store.instance(for: instance.id)
+                    let matched = current?.codexClientMask == on
+                        && current?.responsesCompatibilityMode == updated.responsesCompatibilityMode
+                    AppLogger(category: "Provider").info("codexClientMask enabled=\(on) readback=\(matched)")
                 }
             ))
         } footer: {
-            Text(AppLocalized("为 Responses 请求改用 Codex 客户端标识，适配仅允许 Codex 的中转。开启后会覆盖该供应商的自定义 User-Agent；官方 ChatGPT/Codex 登录不受影响。"))
+            Text("打开后自动匹配 Codex 客户端请求；不需要填写新版 User-Agent。旧站已验证的方式保留，明确准入拒绝时最多纠正一次，不更换 Key。关闭后恢复原来的自定义标识；官方登录不受影响。")
         }
     }
 

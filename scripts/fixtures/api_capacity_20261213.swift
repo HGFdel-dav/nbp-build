@@ -1,7 +1,16 @@
 import Foundation
 /* CAPACITY_TYPE */
 /* TASK_BUDGET */
-struct TestEntry: Equatable, Sendable { let id: String; let providerInstanceId: String }
+struct AppLogger: Sendable { func info(_ text: String) {} }
+let logger = AppLogger()
+@MainActor enum ProviderRequestFailure {
+    static var lastVeto: String?
+    static func trace(_ error: Error, veto: String, events: Bool) {
+        precondition((error as? ProviderContextCapacityRejection)?.exposedOutput == events)
+        lastVeto = veto
+    }
+}
+struct TestEntry: Equatable, Sendable { let id: String; let providerInstanceId: String; var revision = 0 }
 struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
 @MainActor final class ProviderConfigStore {
     static let shared = ProviderConfigStore()
@@ -14,31 +23,52 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
 }
 @MainActor final class ProviderTurnRun {
     var owned = true
-    func ownsTurn() async -> Bool { owned }
+    var ownsTurn: @MainActor () -> Bool { { self.owned } }
+}
+@MainActor final class Origin {
+    var current = true, validations = 0
+    func validate() async -> Bool { validations += 1; await Task.yield(); return current }
 }
 @MainActor final class CapacityVM {
     var autoCompactEnabled = true, userDidCancel = false, pendingModelSwitch = false
     var sessionId: String? = "session"; var compactionContinuationEpoch = 0
     var activeTurnRecoveryRun: ProviderTurnRun?
-    var safePrefix = true, shrink = true, size = 350000, calls = 0, tickets = 0
+    var shrink = true, size = 350000, calls = 0, tickets = 0
     var outcome = CompactionOutcome.success
     var hook: (() -> Void)?; var anchors: [String] = []
-    let tools = ["completed-tool": "stored-result"]
-    enum CompactionOutcome { case success, failed, cancelled, skipped }
-    func resolveCurrentEntry() -> TestEntry? { ProviderConfigStore.shared.e }
-    func budgetCompactionTarget(before id: String?) -> (uiId: UUID, rawId: String)? {
-        safePrefix && id == "first-user" ? (UUID(), "completed-prefix") : nil
+    struct Row {
+        enum Role { case user, assistant, compactDivider, systemInfo }
+        let role: Role, id = UUID(), isQueued = false, isCompactedHistory = false
     }
-    func measureOutboundContextTokens() -> Int { size }
-    private func armCompactionResume() { tickets += 1 }
+    let messages = [Row(role:.user), Row(role:.assistant), Row(role:.user)]
+    var agentHistory: [AgentMessage] = [
+        AgentMessage(role:.user,parts:[.text("prior task")],dbMessageId:"older"),
+        AgentMessage(role:.assistant,parts:[.toolUse(id:"old|item",name:"echo",input:[:])],dbMessageId:"old-call"),
+        AgentMessage(role:.user,parts:[.toolResult(id:"old",name:"echo",content:"ok",isError:false)],dbMessageId:"old-result"),
+        AgentMessage(role:.assistant,parts:[.text("done")],dbMessageId:"completed-prefix"),
+        AgentMessage(role:.user,parts:[.text("continue")],dbMessageId:"first-user"),
+        AgentMessage(role:.assistant,parts:[.toolUse(id:"completed-tool",name:"echo",input:[:])],dbMessageId:"call"),
+        AgentMessage(role:.user,parts:[.toolResult(id:"completed-tool",name:"echo",content:"stored-result",isError:false)],dbMessageId:"result")
+    ]
+    func resolveCurrentEntry() -> TestEntry? { ProviderConfigStore.shared.e }
+/* CAPACITY_TARGET */
+    func measureOutboundContextTokens(ratio: Double? = nil) -> Int { size }
+    private func armCompactionResume(requiresRepair: Bool = true) { precondition(requiresRepair); tickets += 1 }
 /* CAPACITY_TICKET_BRIDGE */
-    func compactBefore(_ id: UUID, allowDuringProcessing: Bool,
-                       explicitRawAnchor: String?, validity: (() -> Bool)?) async -> CompactionOutcome {
-        precondition(allowDuringProcessing && explicitRawAnchor == "completed-prefix")
+    func compactBefore(_ chatMessageId: UUID, includesBoundary: Bool = false,
+                       allowDuringProcessing: Bool = false, explicitRawAnchor: String? = nil,
+                       validity: (() -> Bool)? = nil, recoveryRun: ProviderTurnRun? = nil) async -> CompactionOutcome {
+        precondition(!includesBoundary && recoveryRun == nil && allowDuringProcessing && explicitRawAnchor == "completed-prefix")
+        precondition(chatMessageId == messages[1].id && validity?() == true)
         calls += 1; anchors.append(explicitRawAnchor!)
-        await Task.yield(); hook?()
+        await Task.yield(); hook?(); hook = nil
         guard validity?() == true else { return .cancelled }
-        if outcome == .success && shrink { size = 90000 }
+        if outcome == .success && shrink {
+            let end = agentHistory.firstIndex { $0.dbMessageId == explicitRawAnchor }!
+            // Persisted summary replaces only the prefix, never the live tool pair.
+            agentHistory.replaceSubrange(...end, with: [AgentMessage(role:.assistant,parts:[.text("summary")],dbMessageId:"completed-prefix")])
+            size = 90000
+        }
         return outcome
     }
 /* RECOVER_HELPER */
@@ -64,12 +94,17 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
             check(ProviderContextCapacityRejection.matches(status:400,body:body(message)),"recognized explicit capacity")
             let vm=CapacityVM(), run=ProviderTurnRun(), budget=ProviderTurnTaskBudget(); vm.activeTurnRecoveryRun=run
             budget.recordTurns(197)
-            let error=ProviderContextCapacityRejection(message:message)
+            let origin = Origin()
+            guard var error=ProviderContextCapacityRejection.parse(status:400,body:body(message),safeMessage:"safe") else { preconditionFailure("missing rejection") }
+            error.originIsCurrent = { await origin.validate() }
+            check(error.message=="safe" && error.limitTokens == [270000,320000][index],"ignore tutorial limits; preserve sanitized cause")
             let first=await reject(vm,run,budget,error)
-            check(first == nil && vm.calls==1 && vm.size==90000,"one persisted shortening")
-            check(vm.tools["completed-tool"]=="stored-result" && vm.anchors==["completed-prefix"],"current task/tool results kept")
+            check(first == nil && vm.calls==1 && vm.size==90000 && origin.validations==2 && vm.tickets==0,"one persisted shortening")
+            guard let result=vm.agentHistory.last?.parts.first,
+                  case .toolResult("completed-tool","echo","stored-result",false,_,_,_,_,_) = result else { preconditionFailure("missing live tool result") }
+            check(vm.agentHistory.compactMap(\.dbMessageId)==["completed-prefix","first-user","call","result"] && vm.anchors==["completed-prefix"],"current task/tool results kept")
             let second=await reject(vm,run,budget,error)
-            check(second is ProviderContextCapacityRejection && vm.calls==1,"no second attempt")
+            check(second is ProviderContextCapacityRejection && vm.calls==1 && ProviderRequestFailure.lastVeto=="recovery_budget","no second attempt")
             check(budget.turns==197 && budget.takeHandoff() && !budget.takeHandoff(),"no extra turns or handoffs")
             precondition(labels.insert("station-"+String(index)).inserted)
         }
@@ -79,29 +114,45 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
         check(!ProviderContextCapacityRejection.matches(status:400,body:body("/compact",code:"rate_limit_exceeded")),"no phrase-only trigger")
         check(!ProviderContextCapacityRejection.matches(status:400,body:specimens[0]),"no unstructured trigger")
         check(!ProviderContextCapacityRejection.matches(status:400,body:body(String(repeating:"x",count:20000))),"oversized error rejected")
+        let typed = #"{"error":{"type":"context_window_exceeded","limit":128000,"unit":"tokens"}}"#
+        check(ProviderContextCapacityRejection.parse(status:413,body:typed,safeMessage:"safe")?.limitTokens==128000,"typed 413")
+        check(ProviderCapacityNumbers.limit(in:"input count 350000 tokens; model_auto_compact_token_limit = 250000")==nil,"not a ceiling")
+        check(ProviderCapacityNumbers.limit(in:"context window 270k tokens; context limit 320k tokens")==nil,"conflicting limits")
         labels.insert("classification")
         let original=ProviderContextCapacityRejection(message:specimens[0])
-        for name in ["disabled","no-prefix","already-output","wrong-owner"] {
+        for (name,veto) in [("disabled","disabled"),("no-prefix","scope_or_safe_prefix"),("already-output","events_exposed"),
+                            ("wrong-owner","run_owner"),("foreign-run","run_owner"),("unpaired","scope_or_safe_prefix"),
+                            ("stale-origin","request_scope"),("pre-stop","user_stop"),("pre-model","model_switch")] {
             let vm=CapacityVM(),run=ProviderTurnRun(),b=ProviderTurnTaskBudget();vm.activeTurnRecoveryRun=run
             var e=original
-            if name=="disabled" { vm.autoCompactEnabled=false }
-            if name=="no-prefix" { vm.safePrefix=false }
-            if name=="already-output" { e.exposedOutput=true }
-            if name=="wrong-owner" { run.owned=false }
+            switch name {
+            case "disabled": vm.autoCompactEnabled=false
+            case "no-prefix": vm.agentHistory.removeFirst(4)
+            case "unpaired": vm.agentHistory.remove(at:2)
+            case "already-output": e.exposedOutput=true
+            case "wrong-owner": run.owned=false
+            case "foreign-run": vm.activeTurnRecoveryRun=ProviderTurnRun()
+            case "stale-origin": e.originIsCurrent = { false }
+            case "pre-stop": vm.userDidCancel=true
+            case "pre-model": vm.pendingModelSwitch=true
+            default: preconditionFailure(name)
+            }
+            ProviderRequestFailure.lastVeto=nil
             let failure=await reject(vm,run,b,e)
-            check(failure is ProviderContextCapacityRejection && vm.calls==0,"unsafe recovery blocked")
+            check((failure as? ProviderContextCapacityRejection)?.message==original.message && vm.calls==0 && vm.tickets==0,"unsafe recovery blocked: "+name)
+            check(ProviderRequestFailure.lastVeto==veto && b.takeRecovery(),"specific veto before budget: "+name)
             labels.insert(name)
         }
-        for name in ["failed","unchanged"] {
+        for name in ["failed","unchanged","skipped"] {
             let vm=CapacityVM(),run=ProviderTurnRun(),b=ProviderTurnTaskBudget();vm.activeTurnRecoveryRun=run
-            if name=="failed" {vm.outcome = .failed} else {vm.shrink=false}
+            if name=="failed" {vm.outcome = .failed} else if name=="skipped" {vm.outcome = .skipped} else {vm.shrink=false}
             let failure=await reject(vm,run,b,original)
-            check(failure is ProviderContextCapacityRejection && vm.calls==1,"failure never resends")
+            check(failure is ProviderContextCapacityRejection && vm.calls==1 && !b.takeRecovery(),"failure never resends")
             check((failure as? ProviderContextCapacityRejection)?.message.contains("未再次发送")==true,"truthful failure")
             check(vm.tickets==(name=="failed" ? 1:0),"manual recovery only on failed summary")
             labels.insert(name)
         }
-        for name in ["stop","model","session","binding","credential","configuration","epoch"] {
+        for name in ["stop","model","session","binding","credential","configuration","epoch","entry","run","toggle"] {
             let vm=CapacityVM(),run=ProviderTurnRun(),b=ProviderTurnTaskBudget();vm.activeTurnRecoveryRun=run
             vm.hook={
                 switch name {
@@ -111,14 +162,35 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
                 case "binding": ProviderConfigStore.shared.bind += 1
                 case "credential": ProviderConfigStore.shared.authRevision += 1
                 case "configuration": ProviderConfigStore.shared.i.revision += 1
+                case "entry": ProviderConfigStore.shared.e.revision += 1
+                case "run": vm.activeTurnRecoveryRun=ProviderTurnRun()
+                case "toggle": vm.autoCompactEnabled=false
                 default: vm.compactionContinuationEpoch += 1
                 }
             }
             let failure=await reject(vm,run,b,original)
-            check(failure is CancellationError && vm.calls==1 && vm.size==350000,"post-await scope change veto")
+            check(failure is CancellationError && vm.calls==1 && vm.size==350000 && vm.tickets==0 && !b.takeRecovery(),"post-await scope change veto: "+name)
             labels.insert(name)
         }
-        precondition(labels.count==16 && assertions==35)
-        print("CAPACITY_HELPER_NATIVE_PASS cases=16 assertions="+String(assertions))
+        do {
+            let vm=CapacityVM(),run=ProviderTurnRun(),b=ProviderTurnTaskBudget();vm.activeTurnRecoveryRun=run
+            let origin=Origin();var e=original
+            e.originIsCurrent = { await origin.validate() }
+            vm.hook={ origin.current=false }
+            let failure=await reject(vm,run,b,e)
+            check((failure as? ProviderContextCapacityRejection)?.message==original.message && origin.validations==2 && vm.calls==1 && vm.tickets==0 && !b.takeRecovery() && ProviderRequestFailure.lastVeto=="credential_scope_changed","stale origin forbids resend even after shortening")
+            labels.insert("late-origin")
+        }
+        for name in ["cancelled","task-cancel"] {
+            let vm=CapacityVM(),run=ProviderTurnRun(),b=ProviderTurnTaskBudget();vm.activeTurnRecoveryRun=run
+            if name=="cancelled" { vm.outcome = .cancelled }
+            else { vm.hook={ withUnsafeCurrentTask { $0?.cancel() } } }
+            let task=Task { @MainActor in await reject(vm,run,b,original) }
+            let failure=await task.value
+            check(failure is CancellationError && vm.calls==1 && vm.size==350000 && vm.tickets==0 && !b.takeRecovery(),"cancelled summary cannot retry")
+            labels.insert(name)
+        }
+        precondition(labels.count==28 && assertions==63)
+        print("CAPACITY_HELPER_NATIVE_PASS cases=28 assertions="+String(assertions))
     }
 }

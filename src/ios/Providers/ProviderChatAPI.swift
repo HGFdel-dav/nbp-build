@@ -15,7 +15,15 @@ enum ProviderChatAPIMode: String, Codable, CaseIterable, Sendable {
 struct ProviderContextCapacityRejection: LocalizedError, Sendable {
     let message: String
     var exposedOutput = false
+    var limitTokens: Int? = nil
+    var originIsCurrent: (@MainActor @Sendable () async -> Bool)? = nil
     var errorDescription: String? { message }
+    static func parse(status: Int, body: String, safeMessage: String) -> Self? {
+        guard matches(status: status, body: body), let data = body.data(using: .utf8),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let error = root["error"] as? [String: Any] else { return nil }
+        return Self(message: safeMessage, limitTokens: ProviderCapacityNumbers.limit(error: error))
+    }
     static func matches(status: Int, body: String) -> Bool {
         guard [400, 413].contains(status), body.utf8.count <= 16_384,
               let data = body.data(using: .utf8),
@@ -40,23 +48,71 @@ enum ProviderChatAPIError: LocalizedError {
         }
     }
 }
+// Keeps the original non-format cause after any exposed event or the single
+// correction, while explicitly forbidding downstream key/group replay.
+struct ProviderChatAPINoReplayFailure: LocalizedError {
+    let underlying: Error
+    var errorDescription: String? {
+        (underlying as? LocalizedError)?.errorDescription ?? underlying.localizedDescription
+    }
+}
+
 struct ProviderChatEndpointRejection: Error, Sendable {
     let target: ProviderChatAPIFormat
-    // Match the complete structured server message, never a displayed/truncated
-    // 403. An unrelated permissions/quota failure must not become a retry.
+    // Only explicit interface evidence permits one pre-event correction.
+    // Authentication, admission, billing, capacity and transport are NOT evidence.
     static func target(status: Int, body: String, fromChat: Bool) -> ProviderChatAPIFormat? {
-        guard [400,403,404,405].contains(status), body.utf8.count <= 16_384,
-              let data=body.data(using:.utf8),
-              let root=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
-              let error=root["error"] as? [String:Any],
-              let message=error["message"] as? String else { return nil }
-        let text=message.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator:" ")
-        // Both explicit clauses are required. Merely mentioning Responses in
-        // an authentication/error message grants no permission to send again.
-        let current=fromChat ? "/v1/chat/completions" : "/v1/responses"
-        let other=fromChat ? "/v1/responses" : "/v1/chat/completions"
-        guard text.contains("only supports " + other),
-              text.contains(current + " is disabled") else { return nil }
+        guard ([400,403,404,405].contains(status) || status == 422), body.utf8.count <= 16_384,
+              let data = body.data(using: .utf8),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let error = root["error"] as? [String: Any] else { return nil }
+        let codes = [error["code"], error["type"]].compactMap { ($0 as? String)?.lowercased() }
+        let denied = ["client_not_allowed", "permission_denied", "permission_error", "authorization_error",
+                      "access_denied", "authentication_error", "invalid_api_key", "insufficient_quota",
+                      "insufficient_balance", "billing_error", "quota_exceeded", "rate_limit_exceeded",
+                      "context_length_exceeded", "context_window_exceeded"]
+        guard !codes.contains(where: { denied.contains($0) }) else { return nil }
+        let text = ((error["message"] as? String) ?? "").lowercased()
+            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let nonFormatReasons = ["client_not_allowed", "permission denied", "access denied", "invalid api key",
+            "unauthorized", "insufficient quota", "insufficient balance", "rate limit", "context length",
+            "context window", "权限不足", "余额不足", "额度不足", "上下文超限"]
+        guard !nonFormatReasons.contains(where: { text.contains($0) }) else { return nil }
+        let current = fromChat ? "/v1/chat/completions" : "/v1/responses"
+        let other = fromChat ? "/v1/responses" : "/v1/chat/completions"
+        let currentName = fromChat ? "chat completions" : "responses api"
+        let otherName = fromChat ? "responses api" : "chat completions"
+        let otherPaths = [other, String(other.dropFirst()), String(other.dropFirst(3)), otherName]
+        let onlyOther = otherPaths.contains { endpoint in
+            ["only supports ", "only supports the ", "only supported in the ", "only supported on "].contains {
+                text.contains($0 + endpoint)
+            }
+        } || text.contains("only the " + otherName + " is supported")
+        let currentPaths = [current, String(current.dropFirst()), String(current.dropFirst(3)), currentName]
+        let currentDisabled = currentPaths.contains { endpoint in
+            [" is disabled", " is not supported", " is unsupported", " is not available",
+             " endpoint is disabled", " endpoint is not supported", " endpoint is unsupported"].contains {
+                text.contains(endpoint + $0)
+            } || text.contains("not in the " + endpoint)
+        }
+        let directsOther = otherPaths.contains { endpoint in
+            ["use ", "use the ", "please switch to "].contains { text.contains($0 + endpoint) }
+        }
+        let specificCodes = fromChat
+            ? ["chat_completions_not_supported", "chat_completions_unsupported", "chat_completions_disabled", "responses_api_required"]
+            : ["responses_not_supported", "responses_unsupported", "responses_disabled", "chat_completions_required"]
+        let genericCode = codes.contains { ["unsupported_endpoint", "endpoint_not_supported", "endpoint_disabled", "unsupported_api"].contains($0) }
+        let supported = [error["supported_endpoint"], error["supported_api"], root["supported_endpoint"]]
+            .compactMap { ($0 as? String)?.lowercased() }
+        let structuredOther = supported.contains { $0 == other || $0 == String(other.dropFirst(3))
+            || $0 == (fromChat ? "responses" : "chat_completions") }
+        // A bare/ordinary 403 is never a permission to change API. Explicit
+        // disabled-interface 403s remain supported for legacy gateway wording.
+        let legacyPair = text.contains("only supports " + other) && text.contains(current + " is disabled")
+        let explicitPair = legacyPair || (onlyOther && currentDisabled)
+        let structuredChoice = codes.contains(where: { specificCodes.contains($0) }) || (genericCode && structuredOther)
+        guard explicitPair || structuredChoice || (status != 403 && ((currentDisabled && (onlyOther || directsOther))
+            || (onlyOther && (text.contains(current) || text.contains(currentName))))) else { return nil }
         return fromChat ? .responses : .chatCompletions
     }
 }
@@ -67,12 +123,20 @@ final class ProviderChatAPIBudget: @unchecked Sendable {
     @TaskLocal static var current: ProviderChatAPIBudget?
     private let lock=NSLock()
     private var spent=false
+    private var working: [String: ProviderChatAPIFormat] = [:]
+    func workingFormat(_ scope: String) -> ProviderChatAPIFormat? {
+        lock.lock(); defer { lock.unlock() }; return working[scope]
+    }
+    func acceptWorkingFormat(_ format: ProviderChatAPIFormat, scope: String) {
+        lock.lock(); defer { lock.unlock() }; working[scope] = format
+    }
     func take() -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !spent else { return false }; spent=true; return true
     }
-    static func worker(_ operation: @escaping @Sendable () async -> Void) -> Task<Void,Never> {
-        let budget=current ?? ProviderChatAPIBudget()
+    static func worker(using supplied: ProviderChatAPIBudget? = nil,
+                       _ operation: @escaping @Sendable () async -> Void) -> Task<Void,Never> {
+        let budget=supplied ?? current ?? ProviderChatAPIBudget()
         return Task { await $current.withValue(budget) { await operation() } }
     }
 }
@@ -173,10 +237,12 @@ final class ProviderChatAPIContext: @unchecked Sendable {
     var workingFormat: ProviderChatAPIFormat? {
         if let raw = ProviderTurnRun.current?.workingChatFormat(scope),
            let format = ProviderChatAPIFormat(rawValue: raw) { return format }
+        if let format = ProviderChatAPIBudget.current?.workingFormat(scope) { return format }
         workingLock.lock(); defer { workingLock.unlock() }; return working
     }
     func acceptWorkingFormat(_ format: ProviderChatAPIFormat) {
         ProviderTurnRun.current?.acceptWorkingChatFormat(format.rawValue, scope: scope)
+        ProviderChatAPIBudget.current?.acceptWorkingFormat(format, scope: scope)
         workingLock.lock(); defer { workingLock.unlock() }; working = format
     }
     let validate:@MainActor () async -> Bool
@@ -210,7 +276,17 @@ enum ProviderChatAPI {
                     instance.customBaseURL ?? "",String(instance.appendV1Suffix),
                     instance.chatAPIFormatMode?.rawValue ?? "legacy",instance.effectiveCustomUserAgent ?? "",
                     String(instance.azureMode),String(instance.codexClientMask)]
-        return fingerprint(fields.map{"\($0.utf8.count):\($0)"}.joined())
+        let legacyMaterial = fields.map{"\($0.utf8.count):\($0)"}.joined()
+        let profile = instance.responsesCompatibilityMode.map { "\($0.utf8.count):\($0)" } ?? ""
+        return fingerprint(legacyMaterial + profile)
+    }
+    static func codexCompatibilityConfiguration(_ instance: ProviderInstance) -> String {
+        // Opening/closing the switch changes permission, not the verified wire
+        // profile's station/model/credential identity. Other settings still fence it.
+        var scoped = instance
+        scoped.codexClientMask = false
+        scoped.responsesCompatibilityMode = nil
+        return instanceConfiguration(scoped)
     }
     static func configuration(instance:ProviderInstance,provider:OpenAIProvider) -> String? {
         guard let identity=provider.credentialResourceIdentity else{return nil}
@@ -234,12 +310,14 @@ enum ProviderChatAPI {
         }
         let modality=provider.model.modalityOverride ?? .textOnly
         guard modality.contains(.textInput),modality.contains(.textOutput),
-              !instance.azureMode,!instance.isOpenCodeChannel,!provider.codexClientMask,
+              !instance.azureMode,!instance.isOpenCodeChannel,
+              !provider.codexClientMask,
               provider.perRequestHeaders == nil,let raw=instance.effectiveCustomBaseURL,
               var url=URLComponents(string:raw),let host=url.host,!host.isEmpty,
               url.user==nil,url.password==nil,
               url.scheme?.lowercased()=="https" || (url.scheme?.lowercased()=="http" && ["localhost","127.0.0.1","::1"].contains(host)),
-              case .apiKey(let key)=provider.authMode else{return provider}
+              case .apiKey(let key)=provider.authMode,
+              !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else{return provider}
         var hint:ProviderChatAPIFormat?
         let path=url.path.trimmingCharacters(in:CharacterSet(charactersIn:"/"))
         let trimmedPath=url.path.hasSuffix("/") ? String(url.path.dropLast()) : url.path
@@ -321,7 +399,9 @@ enum ProviderChatAPIConfiguration {
         }
         if let mode=instance.chatAPIFormatMode {object["chatAPIFormatMode"]=mode.rawValue}
         else {object.removeValue(forKey:"chatAPIFormatMode")}
-        guard !object.isEmpty else{return old}
+        if let mode=instance.responsesCompatibilityMode {object["responsesCompatibilityMode"]=mode}
+        else {object.removeValue(forKey:"responsesCompatibilityMode")}
+        guard !object.isEmpty else{return nil}
         return String(data:try JSONSerialization.data(withJSONObject:object,options:.sortedKeys),encoding:.utf8)
     }
     static func applying(_ extras:String?,to original:ProviderInstance) throws -> ProviderInstance {
@@ -329,6 +409,69 @@ enum ProviderChatAPIConfiguration {
         guard let extras else{return instance}
         guard let data=extras.data(using:.utf8),let object=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw ProviderChatAPIError.scopeChanged}
         if let raw=object["chatAPIFormatMode"] as? String {instance.chatAPIFormatMode=ProviderChatAPIMode(rawValue:raw)}
+        if let raw=object["responsesCompatibilityMode"] as? String {instance.responsesCompatibilityMode=raw}
         return instance
+    }
+}
+
+// Independent opt-in; absence/unknown means the exact legacy path, not a migration.
+// Never impersonate Codex/OpenCode or make sandbox/security assertions.
+enum ProviderResponsesCompatibility: String, CaseIterable, Sendable {
+    case legacy, standard
+    static func hash(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    static func scope(_ fields: [String]) -> String {
+        hash(fields.map { "\($0.utf8.count):\($0)" }.joined())
+    }
+    static func apply(to original: [String: Any], scope: String, session: String?) -> [String: Any] {
+        var body = original
+        body["store"] = false
+        // Use the real Minis session when available. Offload callers without
+        // a session may supply an affinity key; otherwise omit, never invent one.
+        let seed = session ?? (original["prompt_cache_key"] as? String)
+        if let seed, !seed.isEmpty {
+            body["prompt_cache_key"] = "minis-" + String(Self.scope([scope, seed]).prefix(58))
+        }
+        return body
+    }
+    static func diagnostic(mode: String?, applied: Bool, ua: String, scope: String?,
+                           status: Int?, body: String?) -> String {
+        var code = "none", type = "none"
+        if let body, body.utf8.count <= 16_384, let data = body.data(using: .utf8),
+           let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let error = root["error"] as? [String: Any] {
+            code = safeTag(error["code"] as? String) ?? "none"
+            type = safeTag(error["type"] as? String) ?? "none"
+        }
+        let selection = mode == standard.rawValue ? "standard" : (mode == nil || mode == legacy.rawValue ? "legacy" : "unknown")
+        return "mode=\(selection) applied=\(applied ? 1 : 0) ua_source=\(ua) scope=\(scope.map { String($0.prefix(16)) } ?? "none") http=\(status ?? -1) code=\(code) type=\(type)"
+    }
+    static func safeTag(_ value: String?) -> String? {
+        guard let value, !value.isEmpty, value.utf8.count <= 64,
+              value.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+                  || (97...122).contains($0) || [45,46,95].contains($0) }) else { return nil }
+        let allowed: Set<String> = ["client_not_allowed", "invalid_request_error", "permission_denied", "permission_error",
+            "authorization_error", "access_denied", "authentication_error", "invalid_api_key", "insufficient_quota",
+            "insufficient_balance", "billing_error", "quota_exceeded", "rate_limit_exceeded", "server_error",
+            "context_length_exceeded", "context_window_exceeded", "unsupported_endpoint", "endpoint_not_supported",
+            "endpoint_disabled", "unsupported_api", "chat_completions_not_supported", "chat_completions_unsupported",
+            "chat_completions_disabled", "responses_api_required", "responses_not_supported", "responses_unsupported",
+            "responses_disabled", "chat_completions_required"]
+        return allowed.contains(value.lowercased()) ? value.lowercased() : "other"
+    }
+}
+
+// A real station admission denial is terminal, independent of API/capacity/key.
+// Only the exact structured 403 code/type establishes this error. The caller
+// supplies the existing credential-scrubbed full reason; diagnostics omit it.
+struct ProviderClientAdmissionRejection: LocalizedError, Sendable {
+    let message: String
+    var errorDescription: String? { "站点不允许此客户端（HTTP 403 / client_not_allowed）。\n" + message }
+    static func matches(status: Int, body: String) -> Bool {
+        guard status == 403, body.utf8.count <= 16_384, let data = body.data(using: .utf8),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let error = root["error"] as? [String: Any] else { return false }
+        return [error["code"], error["type"]].contains { ($0 as? String)?.lowercased() == "client_not_allowed" }
     }
 }

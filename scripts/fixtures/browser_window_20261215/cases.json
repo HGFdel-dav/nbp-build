@@ -1,0 +1,11 @@
+[
+  {"name":"positive-visible-cancel","events":[{"op":"claim","id":1,"window":false,"target":"anchor"},{"op":"claim","id":1,"window":true,"target":"slot:1"},{"op":"claim","id":1,"window":false,"target":"anchor"},{"op":"release","id":1,"target":"anchor"}]},
+  {"name":"old-update-cannot-steal","events":[{"op":"claim","id":1,"window":true,"target":"slot:1"},{"op":"claim","id":2,"window":true,"target":"slot:2"},{"op":"claim","id":1,"window":true,"target":"slot:2"},{"op":"release","id":2,"target":"slot:1"}]},
+  {"name":"new-offwindow-not-steal","events":[{"op":"claim","id":1,"window":true,"target":"slot:1"},{"op":"claim","id":2,"window":false,"target":"slot:1"},{"op":"release","id":1,"target":"anchor"},{"op":"claim","id":2,"window":true,"target":"slot:2"}]},
+  {"name":"cancel-older-while-new-visible","events":[{"op":"claim","id":1,"window":true,"target":"slot:1"},{"op":"claim","id":2,"window":true,"target":"slot:2"},{"op":"release","id":1,"target":"slot:2"}]},
+  {"name":"close-visible-stale-claim","events":[{"op":"claim","id":1,"window":true,"target":"slot:1"},{"op":"close","target":"none"},{"op":"claim","id":1,"window":true,"target":"none"},{"op":"release","id":1,"target":"none"}]},
+  {"name":"close-anchor-is-terminal","events":[{"op":"close","target":"none"},{"op":"claim","id":9,"window":false,"target":"none"},{"op":"close","target":"none"}]},
+  {"name":"release-unknown-no-damage","events":[{"op":"claim","id":2,"window":true,"target":"slot:2"},{"op":"release","id":99,"target":"slot:2"}]},
+  {"name":"preview-never-anchor","agent":false,"events":[{"op":"claim","id":1,"window":false,"target":"slot:1"},{"op":"release","id":1,"target":"none"}]},
+  {"name":"preview-newest-visible-and-cancel","agent":false,"events":[{"op":"claim","id":1,"window":true,"target":"slot:1"},{"op":"claim","id":2,"window":true,"target":"slot:2"},{"op":"claim","id":1,"window":true,"target":"slot:2"},{"op":"release","id":2,"target":"slot:1"},{"op":"release","id":1,"target":"none"}]}
+]

@@ -291,12 +291,24 @@ extension AIChatViewModel {
     /// practical limit", so it must not raise the ceiling. `isUserCap` is
     /// therefore true only when the cap actually binds.
     func resolvedContextWindow(for model: LLMModel) -> (window: Int, isUserCap: Bool) {
-        let native = model.contextWindowTokens
+        let nativeWindow = model.contextWindowTokens
+        let learned = currentScopedCapacityLimit(for: model)
+        let native = learned.map { nativeWindow > 0 ? min(nativeWindow, $0) : $0 } ?? nativeWindow
         guard let override = activeGroupContextLimit(), override > 0, override < Int.max else {
             return (native, false)
         }
         guard native > 0 else { return (override, true) }
         return override < native ? (override, true) : (native, false)
+    }
+
+    func currentScopedCapacityLimit(for model: LLMModel) -> Int? {
+        guard let entry = resolveCurrentEntry(),
+              let evidence = Self.liveCapacityLimits[entry.id] ?? scopedCapacityLimit,
+              entry == evidence.entry, entry.model == model,
+              ProviderConfigStore.shared.instance(for: entry.providerInstanceId) == evidence.instance,
+              ProviderConfigStore.shared.authRevision == evidence.authRevision,
+              ProviderMultiKeyManager.shared.isCurrentCredentialSnapshot(evidence.credentialSnapshot, for: evidence.instance.id) else { return nil }
+        return evidence.limit
     }
 
     /// The bound group's context-limit override for the current session, or nil

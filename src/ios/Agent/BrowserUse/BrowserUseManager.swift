@@ -38,6 +38,48 @@ final class BrowserUseManager: NSObject, ObservableObject {
     // MARK: - Internal
 
     private(set) var webView: WKWebView
+    private(set) var browserWindowPlacement: BrowserWindowPlacement?
+    private var browserWindowReleased = false
+
+    /// Pool hook: keep a live WK tab in an existing foreground window.
+    func ensureBrowserWindow() {
+        guard !browserWindowReleased else { return }
+        #if MINIS_GECKO_BROWSER
+        if geckoPage != nil { return }
+        #endif
+        let controller = webView.configuration.userContentController
+        if !controller.userScripts.contains(where: { $0.source == BrowserWindowMediaScript.source }) {
+            controller.addUserScript(BrowserWindowMediaScript.userScript())
+        }
+        if browserWindowPlacement == nil {
+            let placement = BrowserWindowPlacement(webView: webView,
+                viewport: CGSize(width: CGFloat(currentViewport.width), height: CGFloat(currentViewport.height)))
+            placement.restoreViewport = { [weak self] in self?.restoreViewportFrame() }
+            browserWindowPlacement = placement
+        }
+        browserWindowPlacement?.ensureWindow()
+    }
+
+    /// Pool hook: terminal until an explicit manager-owned rebuild replaces the WK instance.
+    func releaseBrowserWindow() {
+        browserWindowReleased = true
+        browserWindowPlacement?.release()
+        browserWindowPlacement = nil
+    }
+
+    private func replaceBrowserWebView(with newView: WKWebView) {
+        let oldView = webView
+        releaseBrowserWindow()
+        oldView.stopLoading()
+        oldView.navigationDelegate = nil
+        oldView.uiDelegate = nil
+        oldView.configuration.userContentController.removeScriptMessageHandler(forName: Self.printMessageHandlerName)
+        objectWillChange.send()
+        webView = newView
+        browserWindowReleased = false
+        registerPrintHandler(on: newView)
+        ensureBrowserWindow() // Prepared before the existing rebuild navigation.
+    }
     #if MINIS_GECKO_BROWSER
     private var geckoPage: GeckoBrowserSession?
     private var geckoLocalPreviewActive = false
@@ -87,6 +129,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
         for task in geckoOperationTasks.values { task.cancel() }; geckoOperationTasks.removeAll()
         geckoDownloads.close(); geckoPage?.close(); geckoPage = nil
         #endif
+        releaseBrowserWindow()
         webView.stopLoading()
     }
     private var navigationContinuation: CheckedContinuation<Void, Error>?
@@ -202,6 +245,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         registerPrintHandler(on: webView)
+        ensureBrowserWindow()
     }
 
     /// Init with a pre-built configuration (used for window.open popups that share the opener's session).
@@ -210,7 +254,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
         self.currentProfile = profile
         let vp = Self.resolveViewport(profile: profile, width: viewportWidth, height: viewportHeight)
         self.currentViewport = vp
-        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: vp.width, height: vp.height), configuration: configuration)
+        let wv = BrowserAgentWebView(frame: CGRect(x: 0, y: 0, width: vp.width, height: vp.height), configuration: configuration)
         wv.customUserAgent = Self.resolveUA(profile: profile, customString: customString)
         wv.allowsBackForwardNavigationGestures = true
         self.webView = wv
@@ -218,6 +262,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         registerPrintHandler(on: webView)
+        ensureBrowserWindow()
     }
 
     private static func resolveViewport(profile: UserAgentProfile,
@@ -277,7 +322,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
         // overrides per-request as well.
         config.defaultWebpagePreferences.preferredContentMode = wantsDesktop ? .desktop : .mobile
 
-        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: vp.width, height: vp.height), configuration: config)
+        let webView = BrowserAgentWebView(frame: CGRect(x: 0, y: 0, width: vp.width, height: vp.height), configuration: config)
         webView.customUserAgent = resolveUA(profile: profile, customString: customString)
         webView.allowsBackForwardNavigationGestures = true
         return webView
@@ -337,6 +382,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
 
     /// Present the iOS system print dialog for the current page contents.
     private func presentPrintDialog() {
+        guard browserWindowPlacement?.isHeadless == false else { return }
         let printController = UIPrintInteractionController.shared
         let printInfo = UIPrintInfo.printInfo()
         printInfo.outputType = .general
@@ -1999,6 +2045,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
 
     @discardableResult
     func setUserAgent(profile: UserAgentProfile?, customString: String? = nil) -> BrowserActionResult {
+        guard !browserWindowReleased else { return .error("Browser tab is closed.") }
         let newProfile = profile ?? .mobileSafari
         #if MINIS_GECKO_BROWSER
         if geckoPage != nil {
@@ -2019,7 +2066,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
         // If there's a current URL, reload in the new webview
         let oldURL = webView.url
 
-        webView = newView
+        replaceBrowserWebView(with: newView)
 
         if let url = oldURL {
             webView.load(URLRequest(url: url))
@@ -2034,6 +2081,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
     /// global or session custom viewport changes.
     func setViewport(width: Int, height: Int,
                      profile: UserAgentProfile, customUA: String?) {
+        guard !browserWindowReleased, width > 0, height > 0 else { return }
         #if MINIS_GECKO_BROWSER
         if geckoPage != nil {
             currentProfile = profile; currentViewport = (width, height); applyGeckoProfile(custom: customUA); return
@@ -2048,7 +2096,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
         newView.uiDelegate = self
 
         let oldURL = webView.url
-        webView = newView
+        replaceBrowserWebView(with: newView)
         if let url = oldURL {
             webView.load(URLRequest(url: url))
         }
@@ -2547,11 +2595,14 @@ extension BrowserUseManager: WKNavigationDelegate {
     @MainActor
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard self.webView === webView else { return }
+        browserWindowPlacement?.documentChanged()
         self.showsLinuxDOConnect = Self.isConnectLocation(webView.url)
     }
 
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
+            guard self.webView === webView else { return }
+            self.browserWindowPlacement?.documentChanged()
             #if MINIS_GECKO_BROWSER
             guard self.geckoPage == nil, self.webView === webView else { return }
             #endif

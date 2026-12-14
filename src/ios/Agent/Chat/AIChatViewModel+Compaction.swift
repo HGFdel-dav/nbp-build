@@ -66,11 +66,16 @@ extension AIChatViewModel {
               start > 0, let rawId = agentHistory[start - 1].dbMessageId else { return nil }
         let prefix = agentHistory[..<start]
         var pending = Set<String>()
+        var seen = Set<String>()
         for message in prefix {
             for part in message.parts {
                 switch part {
-                case .toolUse(let id, _, _, _): pending.insert(Self.pairingKey(id))
-                case .toolResult(let id, _, _, _, _, _, _, _, _): pending.remove(Self.pairingKey(id))
+                case .toolUse(let id, _, _, _):
+                    let key = Self.pairingKey(id)
+                    guard !key.isEmpty, seen.insert(key).inserted else { return nil }
+                    pending.insert(key)
+                case .toolResult(let id, _, _, _, _, _, _, _, _):
+                    guard pending.remove(Self.pairingKey(id)) != nil else { return nil }
                 default: break
                 }
             }
@@ -208,17 +213,59 @@ extension AIChatViewModel {
         return true
     }
 
+    /// Numeric evidence applies ONLY to this live entry/config/credential set.
+    /// No LLMModel window or provider setting is edited by learning a refusal.
+    func learnContextCapacityLimit(_ rejection: ProviderContextCapacityRejection, entryId: String?) async {
+        if let originIsCurrent = rejection.originIsCurrent, !(await originIsCurrent()) { return }
+        guard !rejection.exposedOutput, let limit = rejection.limitTokens,
+              let entry = entryId.flatMap({ ProviderConfigStore.shared.entry(for: $0) }) ?? resolveCurrentEntry(),
+              let instance = ProviderConfigStore.shared.instance(for: entry.providerInstanceId) else { return }
+        let revision = ProviderConfigStore.shared.authRevision
+        let manager = ProviderMultiKeyManager.shared
+        guard let credentials = await manager.currentCredentialSnapshotAsync(for: instance.id),
+              !credentials.keys.isEmpty, manager.isCurrentCredentialSnapshot(credentials, for: instance.id),
+              ProviderConfigStore.shared.authRevision == revision,
+              ProviderConfigStore.shared.entry(for: entry.id) == entry,
+              ProviderConfigStore.shared.instance(for: instance.id) == instance else { return }
+        if let originIsCurrent = rejection.originIsCurrent, !(await originIsCurrent()) { return }
+        guard manager.isCurrentCredentialSnapshot(credentials, for: instance.id),
+              ProviderConfigStore.shared.authRevision == revision,
+              ProviderConfigStore.shared.entry(for: entry.id) == entry,
+              ProviderConfigStore.shared.instance(for: instance.id) == instance else { return }
+        scopedCapacityLimit = ScopedCapacityLimit(limit: limit, entry: entry, instance: instance,
+            authRevision: revision, credentialSnapshot: credentials)
+        Self.liveCapacityLimits[entry.id] = scopedCapacityLimit
+        if Self.liveCapacityLimits.count > 128 {
+            for key in Self.liveCapacityLimits.keys.sorted().filter({ $0 != entry.id }).prefix(Self.liveCapacityLimits.count - 128) {
+                Self.liveCapacityLimits[key] = nil
+            }
+        }
+        activeCompactionCredentialSnapshot = credentials
+        publishMeasuredContextUsage()
+        logger.info("[CapacityRecovery] observed_limit=\(limit) scope_hash=\(ProviderChatAPI.instanceConfiguration(instance))")
+    }
+
     /// A structured pre-stream capacity refusal may compact completed history
     /// once, without re-entering send/resume or executing any old tool again.
     func recoverContextCapacity(_ rejection: ProviderContextCapacityRejection,
                                 before protectedRawId: String?, taskBudget: ProviderTurnTaskBudget,
                                 run: ProviderTurnRun) async throws {
         try Task.checkCancellation()
+        func veto(_ reason: String) -> ProviderContextCapacityRejection {
+            ProviderRequestFailure.trace(rejection, veto: reason, events: rejection.exposedOutput)
+            return rejection
+        }
+        guard autoCompactEnabled else { throw veto("disabled") }
+        guard !rejection.exposedOutput else { throw veto("events_exposed") }
+        guard !userDidCancel else { throw veto("user_stop") }
+        guard !pendingModelSwitch else { throw veto("model_switch") }
+        if let originIsCurrent = rejection.originIsCurrent, !(await originIsCurrent()) { throw veto("request_scope") }
+        guard activeTurnRecoveryRun === run, await run.ownsTurn() else { throw veto("run_owner") }
         guard autoCompactEnabled, !rejection.exposedOutput, !userDidCancel, !pendingModelSwitch,
               activeTurnRecoveryRun === run, await run.ownsTurn(),
               let sid = sessionId, let entry = resolveCurrentEntry(),
               let instance = ProviderConfigStore.shared.instance(for: entry.providerInstanceId),
-              let target = budgetCompactionTarget(before: protectedRawId) else { throw rejection }
+              let target = budgetCompactionTarget(before: protectedRawId) else { throw veto("scope_or_safe_prefix") }
         let binding = ProviderConfigStore.shared.binding(for: sid)
         let revision = ProviderConfigStore.shared.authRevision
         let epoch = compactionContinuationEpoch
@@ -231,12 +278,16 @@ extension AIChatViewModel {
                 && ProviderConfigStore.shared.entry(for: entry.id) == entry
                 && ProviderConfigStore.shared.instance(for: instance.id) == instance
         }
-        guard valid(), taskBudget.takeRecovery() else { throw rejection }
+        guard valid() else { throw veto("scope_changed") }
+        guard taskBudget.takeRecovery() else { throw veto("recovery_budget") }
         let sizeBefore = measureOutboundContextTokens()
         let outcome = await compactBefore(target.uiId, allowDuringProcessing: true,
             explicitRawAnchor: target.rawId, validity: valid)
         try Task.checkCancellation()
+        if let originIsCurrent = rejection.originIsCurrent, !(await originIsCurrent()) { throw veto("credential_scope_changed") }
         guard valid(), await run.ownsTurn(), outcome != .cancelled else { throw CancellationError() }
+        let sizeAfter = measureOutboundContextTokens()
+        logger.info("[CapacityRecovery] summary_outcome=\(outcome.rawValue) before=\(sizeBefore) after=\(sizeAfter)")
         guard outcome == .success, measureOutboundContextTokens() < sizeBefore else {
             if outcome == .failed { armContextCapacityResume() }
             throw ProviderContextCapacityRejection(message: rejection.message
@@ -676,9 +727,10 @@ extension AIChatViewModel {
         guard autoCompactEnabled else { return }
         // Never pile onto an in-flight send/loop or compaction.
         guard !isProcessing, !isCompacting else { return }
-        // A failed/cancelled compaction keeps the queue gate up; only explicit
-        // Resume / /compact may retry. Entry must respect that — no auto-retry.
-        guard !isQueueBlockedByCompaction else { return }
+        // Ordinary failed/manual compactions remain explicit-only. A genuinely
+        // live unfinished task gets one bounded entry repair, not one per reload.
+        let entryRepairTicket = isQueueBlockedByCompaction ? currentCompactionResumeTicket() : nil
+        guard !isQueueBlockedByCompaction || entryRepairTicket != nil else { return }
         // At most one evaluation (and at most one started compaction) per
         // session visit, whatever re-fires load complete in between.
         guard !didCheckAutoCompactOnEntry else { return }
@@ -692,6 +744,7 @@ extension AIChatViewModel {
             $0.role != .compactDivider && $0.role != .systemInfo && !$0.isCompactedHistory && !$0.isQueued
         }
         guard activeMessages.count > 1 else { return }
+        if let ticket = entryRepairTicket, !ticket.taskBudget.takeEntryRepair() { return }
         didCheckAutoCompactOnEntry = true
         logger.info("[Context] Near capacity on session entry — auto-compacting (autoCompactEnabled, no prompt)")
         CompactLifecycle.$trigger.withValue("capacity") { compactAll() }

@@ -1,0 +1,59 @@
+--- a/asbestos/guest-arm64/jit.c
++++ b/asbestos/guest-arm64/jit.c
+@@ -3603,8 +3603,25 @@
+ }
+
+ static pthread_once_t init_once = PTHREAD_ONCE_INIT;
+-
+-static void jit_init(void) {
++static atomic_int runtime_phase = ATOMIC_VAR_INIT(0);
++
++// Capability comes from this compiled object, not an App UI build flag.
++int jit_runtime_built(void) {
++#ifdef ISH_JIT_NO_EMIT
++    return 0;
++#else
++    return 1;
++#endif
++}
++int jit_runtime_phase(void) {
++    return atomic_load_explicit(&runtime_phase, memory_order_acquire);
++}
++int jit_aot_images_built(void) {
++    // Image constructors register before main; capability is not an on/off flag.
++    return aot_nregistered > 0;
++}
++
++static void jit_init_impl(void) {
+     if (env_off("ISH_JIT"))
+         return;
+     // Without a code region (-Djit_emit=false, or no executable memory at
+@@ -3612,7 +3629,15 @@
+     bool have_region = false;
+     bool dual = !TARGET_OS_OSX || getenv("ISH_JIT_DUALMAP") != NULL;
+ #ifndef ISH_JIT_NO_EMIT
++    // iOS permission is checked by the host at startup. Missing permission
++    // must not even request executable memory; keep all AOT ABI checks.
++#if TARGET_OS_OSX
+     have_region = dual ? map_dual() : map_jit();
++#else
++    const char *allowed = getenv("MINIS_ISH_RUNTIME_ALLOWED");
++    if (allowed && !strcmp(allowed, "1"))
++        have_region = dual ? map_dual() : map_jit();
++#endif
+ #endif
+     bool have_images = aot_nregistered > 0;
+     if (!have_region && !have_images) {
+@@ -3650,6 +3675,12 @@
+     jit_on = true;
+ }
+
++static void jit_init(void) {
++    atomic_store_explicit(&runtime_phase, 1, memory_order_relaxed);
++    jit_init_impl();
++    atomic_store_explicit(&runtime_phase, 2, memory_order_release);
++}
++
+ // Per-thread scratch: the units of the block being compiled and the emitter.
+ struct jit_scratch {
+     struct jit_units units;

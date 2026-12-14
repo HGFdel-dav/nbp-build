@@ -132,7 +132,15 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('k.unavailableUntil = nil',MODEL)
     def test_wrapper_uses_async_lease_and_preserves_failover(self):
         self.assertIn('await manager.leaseAsync(for: instanceId, excluding: attempted)',WRAP)
-        self.assertIn('if exposed {',WRAP);self.assertIn('attemptedSecrets.insert(lease.key).inserted',WRAP)
+        self.assertIn('attemptedSecrets.insert(lease.key).inserted',WRAP)
+        pooled=WRAP.split('final class MultiKeyAgentProvider:',1)[1].split('var pending: [AgentStreamEvent] = []',1)[1]
+        stop='if exposed || !pending.isEmpty {'
+        self.assertEqual(pooled.count(stop),1)
+        self.assertLess(pooled.index('ProviderTurnRun.current?.noteStreamEvent()'),pooled.index('pending.append(event)'))
+        self.assertLess(pooled.index('pending.removeAll(); exposed = true'),pooled.index(stop))
+        self.assertIn('continuation.finish(throwing: error); return',pooled.split(stop,1)[1].split('}',1)[0])
+        self.assertLess(pooled.index(stop),pooled.index('if kind == .transient'))
+        self.assertLess(pooled.index(stop),pooled.index('if kind == .gatewayTimeout'))
         self.assertIn('(keyCount + 1) * (1 + priorityRetries + gatewayRetrySlots)',WRAP)
     def test_keychain_failure_is_not_cached_as_empty(self):
         self.assertIn('guard blob.readable else { return [] }',MODEL)

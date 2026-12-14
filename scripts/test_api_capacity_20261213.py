@@ -35,27 +35,57 @@ def build():
       'fallback_preserves_capacity': fallback.count('if error is ProviderContextCapacityRejection { throw error }')==2 and 'failure.exposedOutput = failure.exposedOutput || emitted' in agent,
     }
     assert all(checks.values()), checks
-    decls='\n'.join(declaration(api,s) for s in ['enum ProviderChatAPIFormat:','enum ProviderChatAPIError:','struct ProviderChatEndpointRejection:','final class ProviderChatAPIBudget:'])
+    decls='\n'.join(declaration(api,s) for s in ['enum ProviderChatAPIFormat:','enum ProviderChatAPIError:','struct ProviderChatEndpointRejection:','struct ProviderClientAdmissionRejection:','struct ProviderChatAPINoReplayFailure:','final class ProviderChatAPIBudget:'])
     context=declaration(api,'final class ProviderChatAPIContext:')
     budget=declaration(engine,'final class ProviderTurnTaskBudget:')
     run_state='\n'.join(extract.function(engine,s) for s in ['    func workingChatFormat(', '    func acceptWorkingChatFormat('])
     checks['key_rebuild_shares_provisional_only']=all(t in context for t in ['ProviderTurnRun.current?.workingChatFormat(scope)','ProviderTurnRun.current?.acceptWorkingChatFormat(format.rawValue, scope: scope)'])
-    checks['key_capacity_never_parked']= 'if var capacity = error as? ProviderContextCapacityRejection' in (IOS/'Providers/AgentProvider.swift').read_text()
+    checks['key_capacity_never_parked']= 'if var capacity = error as? ProviderContextCapacityRejection' in events
     ticket_bridge=extract.function(vm,'    func armContextCapacityResume(')
     stream_events='\n'.join(declaration(events,s) for s in ['enum AgentStreamEvent:', 'enum AgentBlockStart:'])
-    checks['real_private_ticket_bridge']='armContextCapacityResume()' in helper and 'private func armCompactionResume()' in vm and 'armCompactionResume()' in ticket_bridge
+    checks['real_private_ticket_bridge']='armContextCapacityResume()' in helper and 'private func armCompactionResume(' in vm and 'armCompactionResume()' in ticket_bridge
+    numbers=declaration((IOS/'Providers/ProviderCapacityRecovery.swift').read_text(),'enum ProviderCapacityNumbers {')
+    messages='\n'.join(declaration(events,s) for s in ['enum AgentContentPart:', 'struct ReasoningEcho:', 'struct AgentMessage:'])
+    stream_events+='\n'+'\n'.join(declaration(events,s) for s in ['enum AgentStopReason:', 'struct ToolCallMetadata:'])
+    decls+='\n'+declaration(engine,'struct ProviderTurnLimitRejection:')
+    shared='import CoreFoundation\n'+'\n'.join([numbers,capacity,messages])
+    checks['scope_before_budget_and_after_compaction']=(
+        helper.count('await originIsCurrent()')==2 and
+        helper.index('await originIsCurrent()') < helper.index('taskBudget.takeRecovery()') <
+        helper.index('await compactBefore(') < helper.rindex('await originIsCurrent()') < helper.index('guard outcome == .success')
+        and 'rejection.originIsCurrent = { await context.validate() }' in raw)
+    checks['only_clean_finish_persists']=all(s in negotiated for s in (
+        'case .endTurn: completed = !sawTool','case .maxTokens: completed=false',
+        'case .toolCallComplete:', 'try? await context.record(format)'))
+    checks['no_replay_after_exposure_or_correction']=(
+        'else if exposedEvents || corrected {continuation.finish(throwing:ProviderChatAPINoReplayFailure(underlying: error))}' in negotiated
+        and 'error is ProviderChatAPINoReplayFailure' in events and fallback.count('error is ProviderChatAPINoReplayFailure')==2)
+    checks['one_pre_event_user_correction']=all(s in negotiated for s in (
+        'last.role == .user', 'case .toolUse, .toolResult: return true', 'rejection.target != format,budget.take()',
+        'throw ProviderChatAPIError.requestScopeChanged'))
     checks['real_tool_event_enum']='case .contentBlockStart(.toolUse):' in negotiated and 'case toolUse(id: String, name: String)' in stream_events and 'toolUseStart' not in negotiated
+    persistence=(IOS/'Agent/Chat/AIChatViewModel+Persistence.swift').read_text()
+    target=extract.function(comp,'    func budgetCompactionTarget(')
+    pairing=extract.function(persistence,'    static func pairingKey(')
+    outcome=declaration(comp,'    enum CompactionOutcome:')
+    checks['real_prefix_and_tool_pairing']=all(s in target for s in (
+        'agentHistory[..<start]', 'guard pending.isEmpty', 'Self.pairingKey(id)', 'start - 1'))
     assert all(checks.values()),checks
     sources={}
     for name,values in {
-       'api_capacity_20261213.swift':{'CAPACITY_TYPE':capacity,'TASK_BUDGET':budget,'CAPACITY_TICKET_BRIDGE':ticket_bridge,'RECOVER_HELPER':helper},
-       'api_format_task_20261213.swift':{'API_DECLARATIONS':decls+'\n'+capacity,'API_CONTEXT':context,'API_RUN_STATE':run_state,'API_STREAM_EVENTS':stream_events,'NEGOTIATED_METHOD':negotiated},
+       'api_capacity_20261213.swift':{'CAPACITY_TYPE':shared,'TASK_BUDGET':budget,'CAPACITY_TARGET':'\n'.join([outcome,pairing,target]),'CAPACITY_TICKET_BRIDGE':ticket_bridge,'RECOVER_HELPER':helper},
+       'api_format_task_20261213.swift':{'API_DECLARATIONS':shared+'\n'+decls,'API_CONTEXT':context,'API_RUN_STATE':run_state,'API_STREAM_EVENTS':stream_events,'NEGOTIATED_METHOD':negotiated},
     }.items():
         text=(ROOT/'scripts/fixtures'/name).read_text()
         for label,actual in values.items():
             token='/* '+label+' */';assert text.count(token)==1; text=text.replace(token,actual)
         assert not re.search(r'/\* (?:API_|RECOVER_|TASK_|CAPACITY_|NEGOTIATED_)',text)
+        assert all(text.count(actual)==1 for actual in values.values()), 'production excerpt missing/duplicated: '+name
         sources[name]=text
+    checks['strict_native_fixtures']=(
+        'precondition(labels.count==28 && assertions==63)' in sources['api_capacity_20261213.swift'] and
+        'precondition(labels.count==28 && assertions==49)' in sources['api_format_task_20261213.swift'])
+    assert all(checks.values()), checks
     return checks,sources,helper,negotiated
 
 
@@ -94,7 +124,7 @@ def main():
                             (logs/(label+'-'+stage+'.log')).write_text(r.stdout+r.stderr)
                             assert r.returncode==0,'inspect '+label+'-'+stage
                             if stage=='run':
-                                marker='CAPACITY_HELPER_NATIVE_PASS cases=16 assertions=35' if 'capacity' in name else 'FORMAT_TASK_NATIVE_PASS cases=10 assertions=22'
+                                marker='CAPACITY_HELPER_NATIVE_PASS cases=28 assertions=63' if 'capacity' in name else 'FORMAT_TASK_NATIVE_PASS cases=28 assertions=49'
                                 assert r.stdout.splitlines().count(marker)==1
                 result['native']='PASS_SWIFT5_SWIFT6';rc=0
     if a.result:a.result.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')

@@ -6,6 +6,87 @@ private let logger = AppLogger(category: "AIChatVM")
 
 extension AIChatViewModel {
 
+    /// Resolve a receipt from stable raw provenance, not a reconstructed UI UUID.
+    /// A missing/ambiguous anchor is intentionally NOT replaced with the tail.
+    static func restoredTurnContinuationAnchor(_ receipt: ProviderTurnContinuationReceipt,
+        from rows: [RawMessage], in ui: [ChatMessage]) -> (index: Int?, blockCount: Int?, reason: String) {
+        let candidates: [RawMessage]
+        if let hash = receipt.anchorMessageHash {
+            candidates = rows.filter { CompactLifecycleTrace.fingerprint($0.id) == hash }
+        } else if let order = receipt.anchorSortOrder {
+            candidates = rows.filter { $0.sortOrder == order }
+        } else { return (nil, nil, "anchor_not_recorded") }
+        guard candidates.count == 1, let raw = candidates.first else { return (nil, nil, "anchor_missing_or_ambiguous") }
+        guard CompactLifecycleTrace.fingerprint(raw.sessionId) == receipt.sessionHash else {
+            return (nil, nil, "session_mismatch")
+        }
+        guard !raw.isInternalBridge,
+              !rows.contains(where: { $0.sortOrder == raw.sortOrder && $0.id != raw.id }) else {
+            return (nil, nil, "hidden_or_ambiguous")
+        }
+        var owner = raw
+        if raw.isToolResultOnly {
+            // Tool results have no own bubble. Map to the preceding assistant
+            // in this raw turn, never across a real user-turn boundary.
+            let preceding = rows.filter { $0.sortOrder < raw.sortOrder }.sorted { $0.sortOrder > $1.sortOrder }
+            guard let visible = preceding.first(where: { !$0.isInternalBridge && !$0.isToolResultOnly }),
+                  visible.role == .assistant else { return (nil, nil, "tool_owner_missing") }
+            owner = visible
+        }
+        let mapped = Self.restoredCompactAnchor(owner, from: rows, in: ui, allowMerged: owner.role == .assistant)
+        guard let index = mapped.index else { return (nil, nil, mapped.reason) }
+        let count = ui[index].blocks.lastIndex(where: { ($0.sourceSortOrder ?? Int.max) <= raw.sortOrder })
+            .map { $0 + 1 } ?? 0
+        return (index, count, mapped.reason)
+    }
+
+    static func turnContinuationRangeDescription(_ receipt: ProviderTurnContinuationReceipt,
+                                                 from rows: [RawMessage]) -> String {
+        guard let start = receipt.rangeFirstMessageHash, let end = receipt.rangeLastMessageHash else {
+            return "未保存精确逐条范围；不能从条目数量推算哪条聊天被整理。"
+        }
+        let first = rows.filter { CompactLifecycleTrace.fingerprint($0.id) == start &&
+            CompactLifecycleTrace.fingerprint($0.sessionId) == receipt.sessionHash }
+        let last = rows.filter { CompactLifecycleTrace.fingerprint($0.id) == end &&
+            CompactLifecycleTrace.fingerprint($0.sessionId) == receipt.sessionHash }
+        guard first.count == 1, last.count == 1, first[0].sortOrder <= last[0].sortOrder else {
+            return "当次请求的历史范围锚点已缺失；未把最新回复当作原范围。"
+        }
+        return "当次请求中可对应本地记录的历史位置 #\(first[0].sortOrder)–#\(last[0].sortOrder)（含保留部分；未保存逐条重打包范围，并非逐条AI摘要范围）。"
+    }
+
+    /// Called only for the assistant row actually built after the live success.
+    /// Raw IDs are hashed; no new conversation text or identities are stored.
+    func bindTurnContinuationAnchor(_ raw: RawMessage,
+        snapshot: (session: String, run: UUID, receiptId: UUID, row: ChatMessage)?) {
+        guard let snapshot, let pending = pendingTurnContinuationAnchor,
+              pending.session == snapshot.session, pending.run == snapshot.run,
+              pending.receiptId == snapshot.receiptId, pending.row === snapshot.row,
+              sessionId == snapshot.session, learnedTurnRunToken == snapshot.run,
+              raw.sessionId == snapshot.session, raw.role == .assistant,
+              snapshot.row === messages.last(where: { $0.role == .assistant }),
+              messages.contains(where: { $0 === snapshot.row }),
+              snapshot.row.turnContinuationBlock?.turnContinuation?.receipt.id == snapshot.receiptId else { return }
+        guard let receipt = ProviderTurnContinuationReceipts.shared.bindAnchor(session: snapshot.session,
+            receiptId: snapshot.receiptId, messageHash: CompactLifecycleTrace.fingerprint(raw.id)) else {
+            if var notice = snapshot.row.turnContinuationBlock?.turnContinuation {
+                notice.persistenceFailed = true
+                snapshot.row.turnContinuationBlock?.turnContinuation = notice
+                snapshot.row.turnContinuationBlock?.content = notice.label
+                NotificationCenter.default.post(name: .messageListNeedsResnapshot, object: nil)
+            }
+            return
+        }
+        if var notice = snapshot.row.turnContinuationBlock?.turnContinuation {
+            notice.receipt = receipt
+            notice.persistenceFailed = false
+            snapshot.row.turnContinuationBlock?.turnContinuation = notice
+            snapshot.row.turnContinuationBlock?.content = notice.label
+        }
+        // No await between ownership check and clearing the SAME handle.
+        pendingTurnContinuationAnchor = nil
+    }
+
     /// Resolve a *present* marker row. Hidden rows have no divider of
     /// their own, even if their sort order falls inside a merged bubble.
     /// Only v2 assistant continuations use the inclusive source range.
@@ -123,9 +204,10 @@ extension AIChatViewModel {
             logger.info("[ReloadTrace] DEFER reason=\(reason) sid=\(sessionId.prefix(8)) — canResume with unpersisted candidate (blocks=\(candidate.blocks.count) > committed=\(self.committedBlockCount)); not overwriting in-memory interrupted content")
             return
         }
-        // IDs/order do not prove unchanged tool contents. Fail closed even
-        // on SKIP-LOAD; only an untouched in-memory task may auto-handoff.
-        invalidateCompactionResume()
+        // A reload suspends permission; exact ChatStore content/scope readback
+        // below restores only a process-live unfinished task, never a receipt.
+        let hadLiveCompactionTask = currentCompactionResumeTicket() != nil
+        suspendCompactionResumeForReload()
         let dbMessages = await ChatStore.shared.loadMessages(sessionId: sessionId)
         // [T-stream-empty-banner-trace race fix] Re-check after the
         // `await loadMessages` suspension: a `send()` invocation
@@ -163,7 +245,7 @@ extension AIChatViewModel {
         // (id, sortOrder) pairs and compare against the last seen.
         let hash = Self.computeOrderHash(of: dbMessages)
         let hasReorderedMessages = hash != lastKnownDbOrderHash && lastKnownDbOrderHash != 0
-        if hasNewMessages || wasEmptyNowHasMessages || hasRemovedMessages || hasReorderedMessages {
+        if hasNewMessages || wasEmptyNowHasMessages || hasRemovedMessages || hasReorderedMessages || hadLiveCompactionTask {
             let branch: String
             if hasRemovedMessages { branch = "hasRemovedMessages" }
             else if hasReorderedMessages { branch = "hasReorderedMessages" }
@@ -190,7 +272,8 @@ extension AIChatViewModel {
             // [T-auto-compact-entry] Cached-VM re-enter with no DB diff is a
             // load-completion too: run the same entry auto-compact check
             // (frontmost-only, opt-in gated, one attempt per visit).
-            restoreTurnContinuationReceipts()
+            restoreTurnContinuationReceipts(rawMessages: dbMessages)
+            restoreCompactionResumeAfterReload()
             autoCompactOnEntryIfNeeded()
         }
     }
@@ -199,7 +282,7 @@ extension AIChatViewModel {
     /// matching how they appeared during the live session.
     func loadSession() async {
         guard let sessionId else { return }
-        invalidateCompactionResume() // Full reload never reconstructs task permission.
+        suspendCompactionResumeForReload() // Restore only a live, content-verified task after the DB rebuild.
         // [T-ios-entry-black-gap] A cached VM can have messages empty while
         // hasCompletedInitialLoad is still true from its previous visit. The
         // composer then paints a blank black message area with no loading
@@ -399,6 +482,7 @@ extension AIChatViewModel {
                     // per raw assistant row on EVERY session load.
                     logger.debug("[BlocksLost] RAW-MERGE so=\(raw.sortOrder) id=\(raw.id.prefix(8)) partsCount=\(raw.parts.count) textParts=\(textParts.count) rawTextLens=[\(textParts.map { "\($0.count)" }.joined(separator: ","))] blocks=\(continuation.blocks.count) textBlocks=[\(textBlockSummary)]")
                     for block in continuation.blocks {
+                        block.sourceSortOrder = raw.sortOrder
                         assistant.blocks.append(block)
                     }
                     if let usage = continuation.usage {
@@ -447,6 +531,7 @@ extension AIChatViewModel {
                     let msg = raw.toChatMessage(mediaResolver: resolver, showThinking: showThinking)
                     msg.sourceSortOrder = raw.sortOrder
                     msg.lastSourceSortOrder = raw.sortOrder
+                    for block in msg.blocks { block.sourceSortOrder = raw.sortOrder }
                     currentAssistant = msg
                     loadedUIMessages.append(msg)
                 }
@@ -956,7 +1041,7 @@ extension AIChatViewModel {
         // Case B: last history entry is assistant with toolUse parts → model called tools, but they never executed
         // Case C: last history entry is user with synthetic "Continue" message → text streaming was cancelled
         recheckCanResumeFromHistory()
-        restoreTurnContinuationReceipts()
+        restoreTurnContinuationReceipts(rawMessages: rawMessages)
         // [T-ios-context-usage-hint] The glow reflects the loaded history's
         // last reported usage as soon as the session is on screen.
         publishContextUsage()
@@ -991,6 +1076,7 @@ extension AIChatViewModel {
         // nothing to send first. No-op when the switch is off, the session is
         // not frontmost, work is in flight, the failure gate is up, or the
         // check already ran for this visit.
+        restoreCompactionResumeAfterReload()
         autoCompactOnEntryIfNeeded()
     }
 
@@ -1567,6 +1653,9 @@ extension AIChatViewModel {
     /// re-derive this itself: by the time we get here the literal is gone from
     /// the text and the buffer entry is consumed.
     func buildRawMessage(_ msg: AgentMessage, tokenUsage: TokenUsage? = nil, snapshots: [String: (toolName: String, snapshot: ToolSnapshot)] = [:], thoughtSignatures: [String: String] = [:], reasoningContent: String? = nil, streamInterruptCount: Int = 0, toolStatuses: [String: String] = [:], modelEntryId: String? = nil, pastedParts: [String: [ContentPart]] = [:]) async -> RawMessage? {
+        let continuationAnchor = pendingTurnContinuationAnchor.flatMap {
+            $0.row === messages.last(where: { $0.role == .assistant }) ? $0 : nil
+        }
         await ensureSession()
         guard let sessionId else { return nil }
 
@@ -1650,6 +1739,7 @@ extension AIChatViewModel {
                 .instance(for: entry.providerInstanceId)?.providerType.rawValue
             raw.providerInstanceId = entry.providerInstanceId
         }
+        bindTurnContinuationAnchor(raw, snapshot: continuationAnchor)
         return raw
     }
 

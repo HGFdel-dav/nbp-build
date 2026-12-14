@@ -16,12 +16,22 @@ def checks(x):
  e,n,c,a,v=(x[k] for k in ['engine','network','compact','agent','vm'])
  trace=e.split('final class CompactLifecycleTrace:',1)[1].split('struct ProviderTurnObservation:',1)[0]
  retry=function(c,'static func isSegmentRetryableError(')
+ # Inspect the real timeout path, not the unrelated upstream catch below it.
+ timeout=function(e,'let timeout = Task {')
+ deadline='error = ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(summaryExpired ? .summaryTimeout : .firstOutputTimeout)'
+ origin='trace?.cancel(summaryExpired ? "summary_overall" : "first_output_timeout")'
+ finish='continuation.finish(throwing: error)'
+ steps=[deadline,'guard gate.finishTimeout(error, trace: run?.lifecycle(), summaryExpired: summaryExpired) else { return }',finish,'gate.cancel(); return']
+ reserved=function(e,'func finishTimeout(')
+ ordered=['guard !cancelled, case .pending = first', 'first = .recordingTimeout', 'lock.unlock()\n        trace?', origin, 'first = .failed(error)', 'continuation?.resume()']
  return {
   'typed_empty_does_not_split':'if error is CompactSummaryFailure { return false }' in retry and 'throw CompactSummaryFailure.empty' in c,
   'cancel_not_blame_user':'[Compact] Cancelled by user' not in c and 'Cancelled origin=' in c,
   'explicit_stop_and_switch_distinct':'activeCompactionTrace?.cancel("user_stop")' in v and 'activeCompactionTrace?.cancel("model_switch")' in v,
   'parent_and_watchdog_sources':all(t in c for t in ['lifecycle?.cancel("parent_cancel")','lifecycle?.cancel("summary_stall")','lifecycle?.cancel("summary_overall")']),
-  'gate_records_origin_before_finishing':e.index('run?.lifecycle()?.cancel(summaryExpired') < e.index('continuation.finish(throwing: ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false)'),
+  'origin_before_waking_prime': all(reserved.count(t)==1 for t in ordered) and sorted(ordered,key=reserved.index)==ordered and 'case .pending, .recordingTimeout: waiter = continuation' in e and 'if case .recordingTimeout = first { lock.unlock(); return false }' in e,
+  'gate_records_origin_before_finishing':all(timeout.count(t)==1 for t in steps) and sorted(steps,key=timeout.index)==steps and timeout.count('continuation.finish(')==1,
+  'timeout_is_not_server_evidence':'run?.isRewritingStream() == true || (run?.usesContinuation == false && run?.hasSpentRecovery() == true)' in timeout and 'error = LLMError.transientError(' in timeout and 'if let error = gate.firstError() { throw error }' in e,
   'stop_covers_retry_after_summary':all(t in v for t in ['activeTurnRecoveryRun?.lifecycle()?.cancel("user_stop")','activeTurnRecoveryRun?.lifecycle()?.cancel("model_switch")','if activeTurnRecoveryRun === learnedRun { activeTurnRecoveryRun = nil }']),
   'tasklocal_reaches_network':'CompactLifecycle.$current.withValue(trace)' in c and 'let trace = CompactLifecycle.current' in n,
   'trace_single_terminal':'(!ended || lateNetwork)' in trace and 'if stage == "end" { ended = true }' in trace,
@@ -47,6 +57,7 @@ def main():
  parser=argparse.ArgumentParser();parser.add_argument('--require-native',action='store_true');parser.add_argument('--emit-harness',type=Path);args=parser.parse_args()
  x=sources();base=checks(x);print(json.dumps({'source_contracts':base},indent=2));assert all(base.values()),'source contract failure'
  variants=[('empty_splits','compact','if error is CompactSummaryFailure { return false }',''),('wrong_origin','vm','activeCompactionTrace?.cancel("model_switch")','activeCompactionTrace?.cancel("user_stop")'),('late_dropped','engine','(!ended || lateNetwork)','!ended'),('double_end','engine','if stage == "end" { ended = true }',''),('false_success','agent','terminal = verifiedRecovery ? "restored" : "not_restored"','terminal = "restored"')]
+ variants += [('late_waiter_wakes_early','engine','case .pending, .recordingTimeout: waiter = continuation','case .pending: waiter = continuation'), ('no_timeout_origin','engine','trace?.cancel(summaryExpired ? "summary_overall" : "first_output_timeout")','')]
  for label,key,old,new in variants:
   assert x[key].count(old)==1,(label,'mutation seam not unique');y=x.copy();y[key]=x[key].replace(old,new)
   assert not all(checks(y).values()),label+' escaped';print('SOURCE MUTANT REJECTED',label)

@@ -502,6 +502,7 @@ extension AIChatViewModel {
             }
             guard let event = maybeEvent else { break }
             try Task.checkCancellation()
+            turnRun.noteStreamEvent() // ANY real event closes the automatic replay window.
             // [StreamDiag] Per-event timeline. Throttled: the first 5 events of
             // a stream (covers "did the first byte ever arrive"), then only when
             // a gap exceeds 5s — enough to reconstruct the arrival timeline

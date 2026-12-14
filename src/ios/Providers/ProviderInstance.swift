@@ -77,6 +77,12 @@ struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {
     /// byte-identical prior behavior, and it never applies to the official
     /// ChatGPT/Codex OAuth backend (that one already speaks the real protocol).
     var codexClientMask: Bool
+    /// Raw optional mode preserves unknown future values in backups/sync.
+    /// Missing stays legacy; selecting standard never changes the old switch.
+    var responsesCompatibilityMode: String?
+    var effectiveResponsesCompatibility: ProviderResponsesCompatibility {
+        ProviderResponsesCompatibility(rawValue: responsesCompatibilityMode ?? "legacy") ?? .legacy
+    }
     /// Opt-in Anthropic API-key request identity; dormant for other protocols
     /// and OAuth. Missing in old configurations means off.
     var claudeCodeClientMask: Bool
@@ -101,7 +107,8 @@ struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {
         subscriptionAutoCheckin: Bool = true,
         codexClientMask: Bool = false,
         chatAPIFormatMode: ProviderChatAPIMode? = nil,
-        claudeCodeClientMask: Bool = false
+        claudeCodeClientMask: Bool = false,
+        responsesCompatibilityMode: String? = nil
     ) {
         self.id = id
         self.label = label
@@ -122,6 +129,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {
         self.subscriptionAutoFailover = subscriptionAutoFailover
         self.subscriptionAutoCheckin = subscriptionAutoCheckin
         self.codexClientMask = codexClientMask
+        self.responsesCompatibilityMode = responsesCompatibilityMode
         self.claudeCodeClientMask = claudeCodeClientMask
     }
 
@@ -132,7 +140,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {
         case imageEndpointMode, imageEndpointResolved, customUserAgent, azureMode, chatAPIFormatMode
         case subscriptionAccountIds, subscriptionActiveAccountId, subscriptionAutoFailover
         case subscriptionAutoCheckin
-        case codexClientMask, claudeCodeClientMask
+        case codexClientMask, claudeCodeClientMask, responsesCompatibilityMode
     }
 
     init(from decoder: Decoder) throws {
@@ -177,6 +185,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {
         // [T-codex-client-mask] Additive + optional: old data has no key → off,
         // so every existing instance keeps its exact prior request shape.
         codexClientMask = (try? c.decodeIfPresent(Bool.self, forKey: .codexClientMask)) ?? false
+        responsesCompatibilityMode = try c.decodeIfPresent(String.self, forKey: .responsesCompatibilityMode)
         claudeCodeClientMask = (try? c.decodeIfPresent(Bool.self, forKey: .claudeCodeClientMask)) ?? false
     }
 
@@ -202,6 +211,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable, Sendable {
         // [T-codex-client-mask] Same discipline: only write the key when on, so
         // off-instances and their backups stay byte-identical to pre-change blobs.
         if codexClientMask { try c.encode(codexClientMask, forKey: .codexClientMask) }
+        try c.encodeIfPresent(responsesCompatibilityMode, forKey: .responsesCompatibilityMode)
         if claudeCodeClientMask { try c.encode(true, forKey: .claudeCodeClientMask) }
         // [T-subscription-multi-account] Only serialize for subscriptions that
         // actually use the list, so existing single-account blobs keep their

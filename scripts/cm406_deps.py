@@ -47,7 +47,7 @@ ENV_KEYS = '''CM406_NATIVE_TOOLS_ID DEVELOPER_DIR TOOLCHAINS SDKROOT ARCHS
 IOS_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET MACOSX_DEPLOYMENT_TARGET
 CODE_SIGN_IDENTITY EXPANDED_CODE_SIGN_IDENTITY CODE_SIGNING_ALLOWED CODE_SIGNING_REQUIRED
 DEVELOPMENT_TEAM CC CXX CFLAGS CPPFLAGS LDFLAGS CGO_CFLAGS CGO_CPPFLAGS CGO_LDFLAGS
-GOFLAGS GOEXPERIMENT GOARM64 GOTOOLCHAIN'''.split()
+GOFLAGS GOEXPERIMENT GOARM64 GOTOOLCHAIN MINIS_ISH_ACCELERATION'''.split()
 CHUNK = 1024 * 1024
 
 
@@ -109,7 +109,8 @@ def git_inputs(repo):
         raise RuntimeError('cwd must be the repository root')
     deps = tree(repo, 'HEAD:deps')  # one level only, no walk of unrelated trees
     inputs = {n: v for n, v in deps.items() if n in ROOTS or n in SCRIPTS or
-              n in ('ffmpeg-patch', 'lame-3.100', 'rclone-mobile', 'ffmpeg-6.1.2', 'talloc') or
+              n in ('ffmpeg-patch', 'lame-3.100', 'rclone-mobile', 'ffmpeg-6.1.2', 'talloc',
+                    'acceleration-lock.json', 'patches') or
               (n.startswith('build') and n.endswith('.sh')) or v.startswith('160000 ')}
     mods = tree(repo, 'HEAD', '.gitmodules')
     for n, typ in [*((n, 'blob') for n in SCRIPTS), ('ffmpeg-patch', 'tree'),

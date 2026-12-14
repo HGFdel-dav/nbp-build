@@ -27,6 +27,13 @@ CHAT = (P / 'ProviderChatAPI.swift').read_text()
 TURN = (P / 'ProviderTurnCompaction.swift').read_text()
 MULTI = (P / 'ProviderMultiKeys.swift').read_text()
 AGENT = (P / 'OpenAI/OpenAIAgentProvider.swift').read_text()
+OPENAI = (P / 'OpenAI/OpenAIProvider.swift').read_text()
+INSTANCE = (P / 'ProviderInstance.swift').read_text()
+CAPACITY = (P / 'ProviderCapacityRecovery.swift').read_text()
+TURN_REVISION_GUARD = r'''            guard manager.isCurrentCredentialSnapshot(credentials, for: instance.id) else {
+                AppLogger(category: "CapacityRecovery").info("scope_veto=credential_revision scope_hash=\(scopedSeed)")
+                return false
+            }'''
 MANAGER_MARKERS = (
     'private struct MainState:', 'private func fingerprint(',
     'private func mainState(', 'private func unlockedKeys(',
@@ -90,10 +97,52 @@ def task_format_boundary():
             + declaration(TURN, 'func acceptWorkingChatFormat(') + '\n}\n')
 
 
-def harness():
+def fixture_support():
     support = (FIX / 'multikey_scope_support_20261207.swift').read_text()
+    # Keep the synthetic transport/config carriers, but use production identity:
+    # an empty raw key has no scope; whitespace still needs membership rejection.
+    marker = 'var credentialResourceIdentity: String? {'
+    assert support.count(marker) == OPENAI.count(marker) == 1
+    support = support.replace(declaration(support, marker), declaration(OPENAI, marker), 1)
+    for source, field, anchor in (
+            (OPENAI, '    var codexAccountId: String?', '    let authMode: Auth'),
+            (OPENAI, '    var responsesCompatibilityMode: String?', '    var forceResponsesAPI = false'),
+            (INSTANCE, '    var responsesCompatibilityMode: String?', '    var azureMode = false')):
+        assert source.splitlines().count(field) == support.splitlines().count(anchor) == 1, field
+        support = support.replace(anchor + '\n', anchor + '\n' + field + '\n', 1)
     assert support.count('// PRODUCTION MEMBERS') == 1
-    support = support.replace('// PRODUCTION MEMBERS', '\n\n'.join(production_fragments()))
+    return support.replace('// PRODUCTION MEMBERS', '\n\n'.join(production_fragments()))
+
+
+def fixture_cases():
+    cases = (FIX / 'multikey_scope_cases_20261207.swift').read_text()
+    # 428 rejects blank keys BEFORE installing a chat context. Keep the old
+    # unknown-key pair intact and check both blank cases at the earlier gate.
+    pair = '            await pair(configured(raw, trimmed, te), expected: false, label: "empty or unknown", id: trimmed.id)'
+    assert cases.count(pair) == 1
+    return cases.replace(pair, '''            if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let state = manager.state(trimmed.id)
+                let blank = OpenAIProvider(key: raw, instance: trimmed)
+                let returned = ProviderChatAPI.configure(blank, instance: trimmed, entry: te)
+                check(returned === blank, "blank preserves provider")
+                check(blank.chatAPIContext == nil, "blank rejected before chat configure")
+                if raw.isEmpty {
+                    check(blank.turnCompactionContext == nil, "empty identity has no turn scope")
+                } else {
+                    check(blank.turnCompactionContext != nil, "whitespace still validates turn membership")
+                    check(await blank.turnCompactionContext!.validate() == false, "whitespace rejected by turn")
+                }
+                check(manager.state(trimmed.id) == state, "blank validation does not select/count/advance")
+                continue
+            }
+''' + pair, 1)
+
+
+def harness():
+    # Only the logging sink is fake; parsing and veto decisions are real.
+    support = (fixture_support() + '\nimport CoreFoundation\n'
+               + top(CAPACITY, 'enum ProviderCapacityNumbers {')
+               + '\nstruct AppLogger { init(category: String) {} ; func info(_ message: String) {} }\n')
     # Full production chat file, including both configure and status, no empty
     # configure fixture. Compaction keeps its real configure/closure intact;
     # only its context carrier is synthetic (history/recovery are out of scope).
@@ -109,7 +158,7 @@ def harness():
                 for kind, carrier, guards in [('Request', 'ProviderChatAPIContext', stage_guards()[0]),
                                               ('Turn', 'ProviderTurnContext', stage_guards()[1])]
                 for i, guard in enumerate(guards))
-            + '\n' + (FIX / 'multikey_scope_cases_20261207.swift').read_text()
+            + '\n' + fixture_cases()
             + '\n' + (FIX / 'multikey_membership_cases_20261207.swift').read_text())
 
 
@@ -136,8 +185,8 @@ def behavioral_mutants():
          'credentials.keys.contains(credentialKey)\n', 'scope regression: entry-during-await chat'),
         ('late auth edit ignored', '&& ProviderConfigStore.shared.authRevision == revision\n',
          '// regression: ignore revision\n', 'scope regression: revision-during-await chat'),
-        ('late turn entry edit ignored', 'credentials.keys.contains(credentialKey) && matches() && !Task.isCancelled',
-         'credentials.keys.contains(credentialKey) && !Task.isCancelled', 'scope regression: entry-during-await turn'),
+        ('late turn entry edit ignored', '            return matches() && !Task.isCancelled',
+         '            return !Task.isCancelled', 'scope regression: entry-during-await turn'),
         ('trim fingerprint lost', 'credentialFingerprint:fingerprint(credentialKey)',
          'credentialFingerprint:fingerprint(key)', 'scope regression: trim fingerprint'),
     ]
@@ -155,8 +204,8 @@ def behavioral_mutants():
         ('chat postawait revision ignored', '                && manager.isCurrentCredentialSnapshot(credentials, for:instance.id)',
          '                // regression: omit chat final revision check',
          'scope regression: membership-return-save-empty-chat'),
-        ('turn postawait revision ignored', '                && manager.isCurrentCredentialSnapshot(credentials, for: instance.id)',
-         '                // regression: omit turn final revision check',
+        ('turn postawait revision ignored', TURN_REVISION_GUARD,
+         '            // regression: omit turn final revision check',
          'scope regression: membership-return-save-empty-turn'),
         ('status postawait revision ignored', '        guard manager.isCurrentCredentialSnapshot(snapshot, for:instance.id) else{return "自动"}',
          '        // regression: omit status final revision check',
@@ -169,6 +218,12 @@ class SourceContracts(unittest.TestCase):
     def test_exact_production_not_empty_configure(self):
         text = harness()
         self.assertIn(CHAT, text)
+        self.assertEqual(text.count(top(CAPACITY, 'enum ProviderCapacityNumbers {')), 1)
+        self.assertIn('import CoreFoundation', text)
+        self.assertEqual(text.count(declaration(OPENAI, 'var credentialResourceIdentity: String? {')), 1)
+        self.assertEqual(text.count('    var responsesCompatibilityMode: String?\n'), 2)
+        self.assertIn('blank.chatAPIContext == nil', text)
+        self.assertIn('await blank.turnCompactionContext!.validate() == false', text)
         self.assertIn('@MainActor\n' + top(TURN, 'enum ProviderTurnCompaction {'), text)
         for marker, fragment in zip(MANAGER_MARKERS, production_fragments()):
             extracted_marker = public(marker)
@@ -241,8 +296,17 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('ProviderConfigStore.shared.entry(for:entry.id) != entry', chat)
         self.assertIn('confirm: matches', turn)
         self.assertGreaterEqual(turn.count('matches()'), 2)
-        self.assertIn('ProviderConfigStore.shared.authRevision == authRevision', turn)
-        self.assertIn('!Task.isCancelled', turn)
+        self.assertIn('let authRevision = ProviderConfigStore.shared.authRevision', turn)
+        self.assertIn('if ProviderConfigStore.shared.authRevision != authRevision { return "auth_revision" }', turn)
+        self.assertIn('if let entry, ProviderConfigStore.shared.entry(for: entry.id) != entry { return "entry_configuration" }', turn)
+        self.assertIn('guard let reason = scopeVeto() else { return true }', turn)
+        self.assertIn('scope_hash=\\(scopedSeed)")\n            return false\n        }', turn)
+        sequence = ['guard !Task.isCancelled, matches() else { return false }',
+                    'await manager.currentCredentialSnapshotAsync(for: instance.id)',
+                    'guard !credentialKey.isEmpty, credentials.keys.contains(credentialKey) else {',
+                    TURN_REVISION_GUARD, 'return matches() && !Task.isCancelled']
+        positions = [turn.index(part) for part in sequence]
+        self.assertEqual(positions, sorted(positions))
         self.assertIn('ProviderConfigStore.shared.instance(for:instance.id)==instance', status)
         self.assertIn('ProviderConfigStore.shared.authRevision == revision', status)
         self.assertGreaterEqual(status.count('!Task.isCancelled'), 2)

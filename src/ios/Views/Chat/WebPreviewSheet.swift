@@ -164,10 +164,8 @@ final class WebViewHolder: NSObject, ObservableObject {
             return
         }
         windowWaitRetries += 1
-        if windowWaitRetries > 40 { // ~2s
-            didStart = true
-            performLoad(url: url)
-            return
+        if windowWaitRetries > 40 { // ~2s; the slot's native-window callback will retry.
+            return // Never start a detached WK load just because a timer expired.
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             self?.startIfNeeded()
@@ -527,11 +525,25 @@ extension WebViewHolder: WKUIDelegate {
     }
 }
 
-/// Thin representable that places an existing WKWebView into SwiftUI without re-creating it.
+/// Existing WK instances share an owner across sheet/fullscreen; previews are never anchored.
+@MainActor
 struct ReusableWebView: UIViewRepresentable {
     let webView: WKWebView
-    func makeUIView(context: Context) -> WKWebView { webView }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    var holder: WebViewHolder? = nil
+    func makeUIView(context: Context) -> BrowserWindowSlotView {
+        let slot = BrowserWindowSlotView()
+        attach(slot)
+        return slot
+    }
+    func updateUIView(_ slot: BrowserWindowSlotView, context: Context) { attach(slot) }
+    private func attach(_ slot: BrowserWindowSlotView) {
+        slot.onWindowAttached = { [weak holder] in holder?.startIfNeeded() }
+        slot.bind(BrowserWindowPlacement.preview(for: webView))
+    }
+    static func dismantleUIView(_ slot: BrowserWindowSlotView, coordinator: ()) {
+        slot.onWindowAttached = nil
+        slot.dismantle()
+    }
 }
 
 // MARK: - Sheet dismiss arbitration (gesture layer, synchronous)
@@ -721,7 +733,7 @@ struct MinisSafariView: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            ReusableWebView(webView: holder.webView)
+            ReusableWebView(webView: holder.webView, holder: holder)
                 .onAppear {
                     holder.startIfNeeded()
                     // Immersive mode: take over the full screen, no
@@ -863,7 +875,7 @@ struct MinisLinkPreviewView: View {
 
     var body: some View {
         NavigationStack {
-            ReusableWebView(webView: holder.webView)
+            ReusableWebView(webView: holder.webView, holder: holder)
                 // [T-webview-preview-swipe-dismiss] Arbitrate the sheet's
                 // interactive-dismiss pan against page content at the gesture
                 // layer (synchronous, no SwiftUI round-trip) so a fast flick

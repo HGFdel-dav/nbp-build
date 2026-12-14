@@ -580,6 +580,58 @@ final class OpenAIProvider: LLMProvider {
     /// Ignored on the official ChatGPT/Codex OAuth backend, which already speaks
     /// the real protocol and must not be given a fabricated identity.
     var codexClientMask: Bool = false
+    var responsesCompatibilityMode: String?
+    var responsesCompatibilityConfiguration: String?
+    var codexCompatibilityConfiguration: String?
+    /// The ordinary text factory resolves a live conversation per request,
+    /// including draft promotion. Quick tests without a chat keep no identity.
+    var codexCompatibilitySessionResolver: (@Sendable () -> String?)?
+    /// Only the API-key factory opts into new matching. Legacy manual-token
+    /// callers retain their existing behavior instead of failing a key-ring check.
+    var codexCompatibilityEligible = false
+
+    private func shouldApplyStandardResponses(isResponsesAPI: Bool, isCodexOAuth: Bool) -> Bool {
+        responsesCompatibilityMode == ProviderResponsesCompatibility.standard.rawValue
+            && !codexClientMask && isResponsesAPI && !isCodexOAuth && !isOAuth && !isAzure
+            && customBaseURL != nil && perRequestHeaders == nil
+    }
+    private func standardResponsesScope() -> String? {
+        guard let identity = credentialResourceIdentity else { return nil }
+        let headers = (try? JSONSerialization.data(withJSONObject: extraHeaders, options: .sortedKeys)) ?? Data()
+        let overrides = (try? JSONSerialization.data(withJSONObject: overrideExtraBody, options: .sortedKeys)) ?? Data()
+        let extras = (try? JSONSerialization.data(withJSONObject: chatExtraBody, options: .sortedKeys)) ?? Data()
+        return ProviderResponsesCompatibility.scope([providerInstanceId ?? "unscoped", customBaseURL ?? "",
+            String(appendV1Suffix), model.id, identity, responsesCompatibilityMode ?? "legacy",
+            responsesCompatibilityConfiguration ?? "",
+            ProviderResponsesCompatibility.hash(String(decoding: headers, as: UTF8.self)),
+            ProviderResponsesCompatibility.hash(String(decoding: overrides, as: UTF8.self)),
+            ProviderResponsesCompatibility.hash(String(decoding: extras, as: UTF8.self))])
+    }
+    private func codexCompatibilityScope() -> String? {
+        guard let identity = credentialResourceIdentity else { return nil }
+        let headers = (try? JSONSerialization.data(withJSONObject: extraHeaders, options: .sortedKeys)) ?? Data()
+        let overrides = (try? JSONSerialization.data(withJSONObject: overrideExtraBody, options: .sortedKeys)) ?? Data()
+        let extras = (try? JSONSerialization.data(withJSONObject: chatExtraBody, options: .sortedKeys)) ?? Data()
+        return ProviderResponsesCompatibility.scope(["codex-original-switch-v1", providerInstanceId ?? "unscoped",
+            customBaseURL ?? "", String(appendV1Suffix), model.id, identity,
+            codexCompatibilityConfiguration ?? "",
+            ProviderResponsesCompatibility.hash(String(decoding: headers, as: UTF8.self)),
+            ProviderResponsesCompatibility.hash(String(decoding: overrides, as: UTF8.self)),
+            ProviderResponsesCompatibility.hash(String(decoding: extras, as: UTF8.self))])
+    }
+    private func applyStandardResponses(to body: inout [String: Any], request: inout URLRequest,
+                                        streaming: Bool) {
+        if let scope = standardResponsesScope() {
+            body = ProviderResponsesCompatibility.apply(to: body, scope: scope,
+                session: ProviderTurnRun.current?.sessionForTrace)
+        }
+        // User-specified UA wins; no official-client/originator/security claims.
+        if request.value(forHTTPHeaderField: "User-Agent") == nil {
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+            request.setValue("Minis/\(version) (iOS)", forHTTPHeaderField: "User-Agent")
+        }
+        request.setValue(streaming ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
+    }
 
     /// Whether a request about to be built should carry the Codex mask.
     /// Both Responses builders share this so they cannot drift apart.
@@ -587,10 +639,64 @@ final class OpenAIProvider: LLMProvider {
         codexClientMask && isResponsesAPI && !isCodexOAuth
     }
 
-    /// Mutates `body` and returns the headers to set. One entry point so the
-    /// agent stream path and the offload path produce identical identities.
-    private func applyCodexClientMask(to body: inout [String: Any], streaming: Bool) -> [String: String] {
+    private func makeCodexCompatibilityRequest(isResponsesAPI: Bool, isCodexOAuth: Bool) -> CodexClientCompatibility.Request? {
+        guard codexCompatibilityEligible,
+              shouldApplyCodexClientMask(isResponsesAPI: isResponsesAPI, isCodexOAuth: isCodexOAuth),
+              !isAzure, !isOAuth, customBaseURL != nil, perRequestHeaders == nil,
+              let scope = codexCompatibilityScope() else { return nil }
+        return CodexClientCompatibility.Request(scope: scope, mode: responsesCompatibilityMode,
+            preserveExistingLegacy: responsesCompatibilityMode == nil || responsesCompatibilityMode == "legacy")
+    }
+
+    /// Recheck after every suspension. The profile cannot grant a new request
+    /// after Stop, output, key/model edits or a disabled original switch.
+    private func codexCompatibilityIsCurrent(_ state: CodexClientCompatibility.Request, beforeOutput: Bool) async -> Bool {
+        guard !Task.isCancelled, codexClientMask, !isAzure, !isOAuth,
+              customBaseURL != nil, perRequestHeaders == nil,
+              state.scope != nil, state.scope == codexCompatibilityScope() else { return false }
+        if let run = ProviderTurnRun.current {
+            guard await run.ownsTurn(), !beforeOutput || !run.hasStreamEvents() else { return false }
+        }
+        if let context = chatAPIContext, !(await context.validate()) { return false }
+        if let context = turnCompactionContext, !(await context.validate()) { return false }
+        if let id = providerInstanceId, let expected = responsesCompatibilityConfiguration {
+            guard case .apiKey(let key) = authMode else { return false }
+            let revision = await MainActor.run { ProviderConfigStore.shared.authRevision }
+            let manager = ProviderMultiKeyManager.shared
+            guard let credentials = await manager.currentCredentialSnapshotAsync(for: id),
+                  credentials.keys.contains(key.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  manager.isCurrentCredentialSnapshot(credentials, for: id) else { return false }
+            let valid = await MainActor.run {
+                guard ProviderConfigStore.shared.authRevision == revision,
+                      let current = ProviderConfigStore.shared.instance(for: id),
+                      current.isEnabled, current.codexClientMask else { return false }
+                return ProviderChatAPI.instanceConfiguration(current) == expected
+            }
+            guard valid, manager.isCurrentCredentialSnapshot(credentials, for: id) else { return false }
+        }
+        if let run = ProviderTurnRun.current {
+            guard await run.ownsTurn(), !beforeOutput || !run.hasStreamEvents() else { return false }
+        }
+        return !Task.isCancelled && state.scope == codexCompatibilityScope()
+    }
+
+    /// Both request builders use the same original switch and immutable IDs.
+    /// The legacy declaration below remains byte-identical for existing sites.
+    private func applyCodexClientMask(to body: inout [String: Any], streaming: Bool,
+                                      request state: CodexClientCompatibility.Request? = nil) -> [String: String] {
         let id = providerInstanceId ?? "unscoped"
+        if let state {
+            let (profile, context) = state.prepare(providerId: id, body: body,
+                session: ProviderTurnRun.current?.sessionForTrace ?? codexCompatibilitySessionResolver?(),
+                turnId: ProviderTurnRun.current?.taskBudget.codexCompatibilityTurnId)
+            if profile != .legacy {
+                body = context.apply(to: body)
+                return context.headers(streaming: streaming, osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                    version: state.version, profile: profile)
+            }
+            body = context.capture.apply(to: body)
+            return context.capture.headers(streaming: streaming)
+        }
         let ctx = CodexClientMask.context(providerId: id, body: body)
         body = ctx.apply(to: body)
         return ctx.headers(streaming: streaming)
@@ -962,12 +1068,14 @@ final class OpenAIProvider: LLMProvider {
         // exact prose stream the same as a streamMessage caller would
         // see.
         let isCodexOAuthBackend = !useChat && !forceResponsesAPI && isOAuth && customBaseURL == nil
-        if isCodexOAuthBackend {
+        let codexRequest = makeCodexCompatibilityRequest(isResponsesAPI: !useChat, isCodexOAuth: isCodexOAuthBackend)
+        if isCodexOAuthBackend || codexRequest.map({ $0.profile != .legacy }) == true {
             return try await sendMessageViaStream(
                 messages: messages,
                 systemPrompt: systemPrompt,
                 maxTokens: maxTokens,
-                temperature: temperature
+                temperature: temperature,
+                codexRequest: codexRequest
             )
         }
 
@@ -977,19 +1085,37 @@ final class OpenAIProvider: LLMProvider {
             messages: serialized,
             tools: nil,
             maxTokens: maxTokens,
-            stream: false
+            stream: false,
+            codexRequest: codexRequest
         )
 
+        if let codexRequest, !(await codexCompatibilityIsCurrent(codexRequest, beforeOutput: true)) {
+            try Task.checkCancellation()
+            throw ProviderChatAPIError.requestScopeChanged
+        }
         let (data, response) = try await URLSession.shared.data(for: request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         guard (200..<300).contains(statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
+            if ProviderClientAdmissionRejection.matches(status: statusCode, body: body) {
+                if let codexRequest, await codexCompatibilityIsCurrent(codexRequest, beforeOutput: true),
+                   codexRequest.correct(status: statusCode, body: body, allowed: true) {
+                    try Task.checkCancellation()
+                    return try await sendMessageViaStream(messages: messages, systemPrompt: systemPrompt,
+                        maxTokens: maxTokens, temperature: temperature, codexRequest: codexRequest)
+                }
+                throw ProviderClientAdmissionRejection(message: mapHTTPError(statusCode: statusCode, body: body).errorDescription ?? "[403] client_not_allowed")
+            }
             throw mapHTTPError(statusCode: statusCode, body: body)
         }
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
         if let error = ProviderServiceError.streamError(in: json) { throw error }
+        if let codexRequest, CodexClientCompatibility.completedResponse(json) {
+            let allowed = await codexCompatibilityIsCurrent(codexRequest, beforeOutput: false)
+            _ = codexRequest.remember(complete: true, allowed: allowed && !Task.isCancelled)
+        }
 
         if usesChatCompletionsAPI {
             return parseChatCompletionsResult(json)
@@ -1007,16 +1133,18 @@ final class OpenAIProvider: LLMProvider {
         messages: [LLMMessage],
         systemPrompt: String?,
         maxTokens: Int,
-        temperature: Double?
+        temperature: Double?,
+        codexRequest: CodexClientCompatibility.Request? = nil
     ) async throws -> LLMResponse {
         var text = ""
         var stopReason: String?
         var usage: LLMUsage?
-        let stream = try await streamMessage(
+        let stream = try await streamMessageWithCodexCompatibility(
             messages: messages,
             systemPrompt: systemPrompt,
             maxTokens: maxTokens,
-            temperature: temperature
+            temperature: temperature,
+            codexRequest: codexRequest
         )
         for try await chunk in stream {
             switch chunk {
@@ -1035,6 +1163,23 @@ final class OpenAIProvider: LLMProvider {
         maxTokens: Int,
         temperature: Double?
     ) async throws -> AsyncThrowingStream<LLMStreamChunk, Error> {
+        let isCodexOAuth = !forceResponsesAPI && isOAuth && customBaseURL == nil
+        return try await streamMessageWithCodexCompatibility(messages: messages, systemPrompt: systemPrompt,
+            maxTokens: maxTokens, temperature: temperature,
+            codexRequest: makeCodexCompatibilityRequest(isResponsesAPI: !usesChatCompletionsAPI, isCodexOAuth: isCodexOAuth))
+    }
+
+    private func streamMessageWithCodexCompatibility(
+        messages: [LLMMessage],
+        systemPrompt: String?,
+        maxTokens: Int,
+        temperature: Double?,
+        codexRequest: CodexClientCompatibility.Request?
+    ) async throws -> AsyncThrowingStream<LLMStreamChunk, Error> {
+        if let codexRequest, !(await codexCompatibilityIsCurrent(codexRequest, beforeOutput: true)) {
+            try Task.checkCancellation()
+            throw ProviderChatAPIError.requestScopeChanged
+        }
         let useChat = usesChatCompletionsAPI
         // Snapshot the task-local before any suspension; normal streams allocate
         // no trace state. Only hashes and fixed vocabulary leave this scope.
@@ -1053,7 +1198,8 @@ final class OpenAIProvider: LLMProvider {
                 messages: serialized,
                 tools: nil,
                 maxTokens: maxTokens,
-                stream: true
+                stream: true,
+                codexRequest: codexRequest
             )
         } catch {
             network?.end(error: error, cancelled: Task.isCancelled)
@@ -1067,6 +1213,10 @@ final class OpenAIProvider: LLMProvider {
         let byteStream: URLSession.AsyncBytes
         let response: URLResponse
         do {
+            if let codexRequest, !(await codexCompatibilityIsCurrent(codexRequest, beforeOutput: true)) {
+                try Task.checkCancellation()
+                throw ProviderChatAPIError.requestScopeChanged
+            }
             (byteStream, response) = try await session.bytes(for: request)
         } catch {
             network?.end(error: error, cancelled: Task.isCancelled)
@@ -1082,10 +1232,21 @@ final class OpenAIProvider: LLMProvider {
                 var body = ""
                 for try await line in byteStream.lines {
                     network?.line(line)
-                    if ProviderTurnRun.isRecoverySummary && body.utf8.count + line.utf8.count > 16_384 {
+                    if (ProviderTurnRun.isRecoverySummary || codexRequest != nil) && body.utf8.count + line.utf8.count > 16_384 {
                         throw ProviderTurnLimitRejection(limit: nil)
                     }
                     body += line
+                }
+                if ProviderClientAdmissionRejection.matches(status: statusCode, body: body) {
+                    if let codexRequest, await codexCompatibilityIsCurrent(codexRequest, beforeOutput: true),
+                       codexRequest.correct(status: statusCode, body: body, allowed: true) {
+                        try Task.checkCancellation()
+                        session.finishTasksAndInvalidate()
+                        logger.info("[CodexCompatibility] correction=1 profile=\(codexRequest.profile.rawValue) http=403")
+                        return try await streamMessageWithCodexCompatibility(messages: messages, systemPrompt: systemPrompt,
+                            maxTokens: maxTokens, temperature: temperature, codexRequest: codexRequest)
+                    }
+                    throw ProviderClientAdmissionRejection(message: mapHTTPError(statusCode: statusCode, body: body).errorDescription ?? "[403] client_not_allowed")
                 }
                 if ProviderTurnRun.isRecoverySummary,
                    let rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) { throw rejection }
@@ -1099,9 +1260,11 @@ final class OpenAIProvider: LLMProvider {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 var summaryOutput: CompactSummaryStreamAssembler? = trace == nil ? nil : CompactSummaryStreamAssembler()
+                var compatibilityProof = codexRequest == nil ? nil : CodexClientCompatibility.StreamProof()
                 do {
                     continuation.yield(.started)
                     for try await line in byteStream.lines {
+                        compatibilityProof?.observe(line)
                         network?.line(line)
                         // Tolerate `data:` with or without the optional space
                         // — see OpenAIAgentProvider.ssePayload for context
@@ -1153,6 +1316,11 @@ final class OpenAIProvider: LLMProvider {
                     try Task.checkCancellation()
                     _ = try summaryOutput?.finish()
                     if summaryOutput != nil { continuation.yield(.finished(stopReason: "stop")) }
+                    if let codexRequest, compatibilityProof?.isComplete == true {
+                        let allowed = await self.codexCompatibilityIsCurrent(codexRequest, beforeOutput: false)
+                        let stored = codexRequest.remember(complete: true, allowed: allowed && !Task.isCancelled)
+                        logger.info("[CodexCompatibility] complete=1 remembered=\(stored ? 1 : 0) profile=\(codexRequest.profile.rawValue)")
+                    }
                     network?.end(cancelled: Task.isCancelled)
                     continuation.finish()
                 } catch {
@@ -1327,7 +1495,8 @@ final class OpenAIProvider: LLMProvider {
     func streamRaw(
         body: [String: Any],
         isResponsesAPI: Bool,
-        identityRetry: Int = 0
+        identityRetry: Int = 0,
+        compatibilityRequest: CodexClientCompatibility.Request? = nil
     ) async throws -> (AsyncThrowingStream<String, Error>, Int) {
         // [T-codex-client-mask] Shadowed so the mask can rewrite the body
         // (adds `client_metadata`) the same way the offload builder does.
@@ -1337,6 +1506,11 @@ final class OpenAIProvider: LLMProvider {
         var request: URLRequest
 
         let isCodexOAuth = isResponsesAPI && !forceResponsesAPI && isOAuth && customBaseURL == nil
+        let codexRequest = compatibilityRequest ?? makeCodexCompatibilityRequest(isResponsesAPI: isResponsesAPI, isCodexOAuth: isCodexOAuth)
+        if let codexRequest, !(await codexCompatibilityIsCurrent(codexRequest, beforeOutput: true)) {
+            try Task.checkCancellation()
+            throw ProviderChatAPIError.requestScopeChanged
+        }
 
         if isResponsesAPI && isCodexOAuth {
             url = URL(string: "https://chatgpt.com/backend-api/codex/responses")!
@@ -1410,10 +1584,15 @@ final class OpenAIProvider: LLMProvider {
         // the Codex identity wins — that is the whole point of the toggle, and a
         // relay that gates on the client must not see a user UA instead.
         if shouldApplyCodexClientMask(isResponsesAPI: isResponsesAPI, isCodexOAuth: isCodexOAuth) {
-            for (key, value) in applyCodexClientMask(to: &body, streaming: true) {
+            for (key, value) in applyCodexClientMask(to: &body, streaming: true, request: codexRequest) {
                 request.setValue(value, forHTTPHeaderField: key)
             }
         }
+        let compatibilityApplied = shouldApplyStandardResponses(isResponsesAPI: isResponsesAPI, isCodexOAuth: isCodexOAuth)
+        let hadCustomUA = extraHeaders.keys.contains { $0.caseInsensitiveCompare("User-Agent") == .orderedSame }
+        if compatibilityApplied { applyStandardResponses(to: &body, request: &request, streaming: true) }
+        let compatibilityUASource = compatibilityApplied ? (hadCustomUA ? "custom" : "minis")
+            : (codexRequest?.profile.rawValue ?? (shouldApplyCodexClientMask(isResponsesAPI: isResponsesAPI, isCodexOAuth: isCodexOAuth) ? "legacy_full" : (hadCustomUA ? "custom" : (isCodexOAuth ? "official_oauth" : "default"))))
         // [T-ios-openai-body-oom] Must run BEFORE serializing: an out-of-memory
         // inside JSONSerialization aborts the process and cannot be caught. This
         // is the agent loop's request path, where the body grows with every turn.
@@ -1430,6 +1609,10 @@ final class OpenAIProvider: LLMProvider {
                 response: response, responseBody: responseBody, error: error,
                 identityRetry: identityRetry) {
                 logger.warning("[RequestFailureDiag] \(line)")
+                // Same failure-only cancellation/rate gate as the existing diagnostic.
+                logger.warning("[ResponsesCompatibilityDiag] \(ProviderResponsesCompatibility.diagnostic(mode: responsesCompatibilityMode,
+                    applied: compatibilityApplied || codexRequest != nil, ua: compatibilityUASource, scope: codexRequest?.scope ?? standardResponsesScope(),
+                    status: response?.statusCode, body: responseBody))")
             }
         }
         do {
@@ -1571,6 +1754,9 @@ final class OpenAIProvider: LLMProvider {
         // END TURN RETRY SEND
         do {
             try Task.checkCancellation()
+            if let codexRequest, !(await codexCompatibilityIsCurrent(codexRequest, beforeOutput: true)) {
+                throw ProviderChatAPIError.requestScopeChanged
+            }
             (byteStream, response) = try await session.bytes(for: request)
         } catch {
             session.finishTasksAndInvalidate()
@@ -1591,7 +1777,7 @@ final class OpenAIProvider: LLMProvider {
             var body = ""
             do {
                 for try await line in byteStream.lines {
-                    guard (chatAPIContext == nil && (turnCompactionContext == nil || ProviderTurnRun.current == nil))
+                    guard (codexRequest == nil && chatAPIContext == nil && (turnCompactionContext == nil || ProviderTurnRun.current == nil))
                             || body.utf8.count + line.utf8.count <= 16_384 else {
                         session.finishTasksAndInvalidate()
                         throw ProviderChatAPIError.unverified
@@ -1605,11 +1791,31 @@ final class OpenAIProvider: LLMProvider {
             session.finishTasksAndInvalidate()
             retryRequest?.step("http", http: statusCode)
             diagnoseFailure(.http, response: response as? HTTPURLResponse, responseBody: body)
+            if ProviderClientAdmissionRejection.matches(status: statusCode, body: body) {
+                // This is an HTTP-entry rejection: no parser/event/tool stream
+                // exists yet. Change only the wire profile once, never the key
+                // or stable installation/session identity.
+                if identityRetry == 0, let codexRequest,
+                   await codexCompatibilityIsCurrent(codexRequest, beforeOutput: true),
+                   codexRequest.correct(status: statusCode, body: body, allowed: true) {
+                    try Task.checkCancellation()
+                    logger.info("[CodexCompatibility] correction=1 profile=\(codexRequest.profile.rawValue) http=403")
+                    return try await streamRaw(body: originalBody, isResponsesAPI: isResponsesAPI,
+                        identityRetry: identityRetry, compatibilityRequest: codexRequest)
+                }
+                let safe = mapHTTPError(statusCode: statusCode, body: body).errorDescription ?? "[403] client_not_allowed"
+                throw ProviderClientAdmissionRejection(message: safe)
+            }
             if ProviderTurnRun.current != nil,
                ProviderContextCapacityRejection.matches(status: statusCode, body: body) {
                 // mapHTTPError already scrubs keys and echoed authentication details.
                 let safe = mapHTTPError(statusCode: statusCode, body: body).errorDescription ?? "context_length_exceeded"
-                throw ProviderContextCapacityRejection(message: safe)
+                if var rejection = ProviderContextCapacityRejection.parse(status: statusCode, body: body, safeMessage: safe) {
+                    if let context = turnCompactionContext {
+                        rejection.originIsCurrent = { await context.validate() }
+                    }
+                    throw rejection
+                }
             }
             if turnCompactionContext != nil, let turnRun = ProviderTurnRun.current, await turnRun.enabled(),
                var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {
@@ -1627,6 +1833,8 @@ final class OpenAIProvider: LLMProvider {
             // client_metadata are regenerated from the same context and stay
             // consistent with each other.
             if identityRetry < CodexClientMask.identityRetryLimit,
+               (codexRequest?.attempts ?? 0) == 0,
+               (codexRequest == nil || codexRequest?.profile == .legacy),
                shouldApplyCodexClientMask(isResponsesAPI: isResponsesAPI, isCodexOAuth: isCodexOAuth),
                CodexClientMask.isIdentityRejection(statusCode: statusCode, body: body) {
                 let id = providerInstanceId ?? "unscoped"
@@ -1641,9 +1849,18 @@ final class OpenAIProvider: LLMProvider {
 
         let lineStream = AsyncThrowingStream<String, Error> { continuation in
             let task = Task {
+                var proof = codexRequest == nil ? nil : CodexClientCompatibility.StreamProof()
                 do {
                     for try await line in byteStream.lines {
+                        try Task.checkCancellation()
+                        proof?.observe(line)
                         continuation.yield(line)
+                    }
+                    try Task.checkCancellation()
+                    if let codexRequest, proof?.isComplete == true {
+                        let allowed = await self.codexCompatibilityIsCurrent(codexRequest, beforeOutput: false)
+                        let stored = codexRequest.remember(complete: true, allowed: allowed && !Task.isCancelled)
+                        logger.info("[CodexCompatibility] complete=1 remembered=\(stored ? 1 : 0) profile=\(codexRequest.profile.rawValue)")
                     }
                     continuation.finish()
                 } catch {
@@ -1681,7 +1898,8 @@ final class OpenAIProvider: LLMProvider {
         messages: [[String: Any]],
         tools: [[String: Any]]?,
         maxTokens: Int,
-        stream: Bool
+        stream: Bool,
+        codexRequest: CodexClientCompatibility.Request? = nil
     ) async throws -> URLRequest {
         if usesChatCompletionsAPI {
             return try await buildChatCompletionsRequest(
@@ -1697,7 +1915,8 @@ final class OpenAIProvider: LLMProvider {
                 messages: messages,
                 tools: tools,
                 maxTokens: maxTokens,
-                stream: stream
+                stream: stream,
+                codexRequest: codexRequest
             )
         }
     }
@@ -1811,7 +2030,8 @@ final class OpenAIProvider: LLMProvider {
         messages: [[String: Any]],
         tools: [[String: Any]]?,
         maxTokens: Int,
-        stream: Bool
+        stream: Bool,
+        codexRequest: CodexClientCompatibility.Request? = nil
     ) async throws -> URLRequest {
         let url: URL
         let isCodexOAuth = !forceResponsesAPI && isOAuth && customBaseURL == nil
@@ -1915,9 +2135,13 @@ final class OpenAIProvider: LLMProvider {
         // last so a user-supplied extra-body cannot leave a half-filled
         // `client_metadata` behind, and before serialization so it is on the wire.
         if shouldApplyCodexClientMask(isResponsesAPI: true, isCodexOAuth: isCodexOAuth) {
-            for (key, value) in applyCodexClientMask(to: &body, streaming: stream) {
+            for (key, value) in applyCodexClientMask(to: &body, streaming: stream, request: codexRequest) {
                 request.setValue(value, forHTTPHeaderField: key)
             }
+        }
+
+        if shouldApplyStandardResponses(isResponsesAPI: true, isCodexOAuth: isCodexOAuth) {
+            applyStandardResponses(to: &body, request: &request, streaming: stream)
         }
 
         // [T-ios-openai-body-oom] See streamRaw — carries the conversation too.

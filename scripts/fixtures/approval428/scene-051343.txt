@@ -1,0 +1,1 @@
+Q=/tmp/sample; ls -d "$Q"/example/fixture; command -v minis-mcp-cli; command -v minis-sessions-cli; minis-mcp-cli tools sample | python3 -c 'import json,sys;d=json.load(sys.stdin); print(json.dumps([x for x in d.get("tools",[]) if x["name"] in ["get_app_info","read_file","run_command"]],ensure_ascii=False))'; date -u

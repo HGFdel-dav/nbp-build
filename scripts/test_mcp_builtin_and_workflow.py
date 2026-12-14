@@ -113,7 +113,7 @@ def native_source():
     """Extract the actual policy functions; no shell/MCP commands are executed."""
     import base64
     import re
-    signal = SIGNAL[SIGNAL.index('    static func requiresHostApproval('):SIGNAL.index('    @discardableResult\n    func begin(')]
+    signal = SIGNAL[SIGNAL.index('    struct HostCommandAnalysis {'):SIGNAL.index('    @discardableResult\n    func begin(')]
     permission = DEV[DEV.index('enum HostAccessPermission {'):DEV.index('\nenum PluginProjectStatus:')]
     # Only the UserDefaults storage dependency is injected. Bodies remain exact.
     assert 'UserDefaults.standard' in permission
@@ -225,7 +225,11 @@ def native_source():
              'HostAccessPermission.setCommandExecutionAlwaysAllowed(true)']
     test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', direct, False, 'master-off-even-with-stale-opt-in')
     test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', screenshot, False, 'master-off-chain')
-    code += ['HostAccessPermission.setEnabled(true)']
+    # The same 219 legacy assertions remain. Their opt-in-positive setup now
+    # performs the first warning acknowledgement required by the shared gate.
+    # New fixtures separately verify stale/unacknowledged preferences deny.
+    code += ['HostAccessPermission.setEnabled(true)',
+             'HostAccessPermission.confirmCommandExecutionAlwaysAllowed()']
     test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', direct, True, 'opt-in-matches')
     for i, text in enumerate(chain_allowed):
         test('HostAccessPermission.shouldSkipCommandExecutionConfirmation(for:', text, True, 'opt-in-chain-good-' + str(i))

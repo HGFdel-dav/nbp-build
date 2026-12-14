@@ -27,6 +27,18 @@ def unique(pairs):
 
 
 def entries(path):
+    if path.resolve() == (W / CAT).resolve():
+        # The new display/restore labels have their own fixed exact layer and
+        # English/Chinese coverage tests. Recover the unmodified historical
+        # catalog so this old RTL baseline still checks every original byte.
+        import tempfile
+        from test_completion_projection_20261215 import project_completion428
+        recovered = project_completion428('src/ios/Localizable.xcstrings', path.read_text())
+        with tempfile.TemporaryDirectory(prefix='completion-catalog-') as tmp:
+            prior = Path(tmp) / CAT
+            prior.write_text(recovered)
+            yield from entries(prior)
+        return
     # Keep only a 64 KiB window, one key object and a set of key names.
     seen = set()
     with path.open('rb') as f:

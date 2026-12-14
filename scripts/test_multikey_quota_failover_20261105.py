@@ -86,8 +86,31 @@ need("case .priority:" in KEYS and "return pool[0].lease" in KEYS,
 need("entry.isSelectable(recoveryInterval: Self.recoveryInterval, now: now)" in KEYS,
      "parked/disabled keys are skipped when leasing")
 
-# 8. Returning an already-emitted answer on a second key stays forbidden.
-need("if exposed {" in WRAP, "cannot splice a second answer after output")
+# 8. Any real event, even a buffered prelude, forbids a second answer.
+pooled = WRAP.split('final class MultiKeyAgentProvider:', 1)[1].split('var pending: [AgentStreamEvent] = []', 1)[1]
+stop = '''if exposed || !pending.isEmpty {
+                            // Even a buffered real usage/model/tool prelude
+                            // closes the replay window; no automatic key hop.
+                            continuation.finish(throwing: error); return
+                        }'''
+need(pooled.count(stop) == 1 and pooled.index('guard kind.mayTryAnotherKey') < pooled.index(stop)
+     < pooled.index('if kind == .transient') < pooled.index('if kind == .gatewayTimeout'),
+     'cannot splice a second answer after output or prelude, even on the same key')
+need('capacity.exposedOutput = capacity.exposedOutput || exposed || !pending.isEmpty' in pooled,
+     'capacity recovery cannot replay a buffered prelude')
+
+# 9. Admission is terminal before failure bookkeeping. Ordinary forbidden,
+#    quota and transport errors keep their distinct paths.
+terminal = ('if error is ProviderClientAdmissionRejection || error is ProviderChatAPINoReplayFailure '
+            '|| error is ProviderChatAPIError { continuation.finish(throwing: error); return }')
+need(pooled.count(terminal) == 1 and pooled.index(terminal) < pooled.index('MultiKeyFailureKind.classify(error)')
+     < pooled.index('manager.recordFailure('), 'typed admission/scope/no-replay errors stop before rotation')
+need('if error is ProviderClientAdmissionRejection { return .clientAdmissionDenied }' in KEYS
+     and 'case .clientAdmissionDenied: return false' in KEYS,
+     'client admission denial cannot switch keys')
+structured = 'if status == 403, ProviderClientAdmissionRejection.matches(status: 403, body: body) { return .clientAdmissionDenied }'
+need(KEYS.count(structured) == 1 and KEYS.index(structured) < KEYS.index('return .forbidden'),
+     'structured 403 admission denial precedes ordinary forbidden failover')
 
 if fails:
     print("❌ multikey quota failover contracts failed:")

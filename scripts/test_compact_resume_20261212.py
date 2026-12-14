@@ -94,7 +94,7 @@ def fragments(v, c, p):
 def contracts(v, c, p):
     f = fragments(v, c, p); r = f['RESUME_REGION']
     a = function(v, '    private func resume(afterCompaction: Bool,')
-    arm = function(r, '    private func armCompactionResume()')
+    arm = function(r, '    private func armCompactionResume(requiresRepair: Bool = true)')
     current = function(r, '    func currentCompactionResumeTicket()')
     gate = function(r, '    func resumeAfterSuccessfulCompaction()')
     schedule = function(r, '    func schedulePostCompactResume()')
@@ -109,10 +109,10 @@ def contracts(v, c, p):
                      and c.count('if outcome == .failed { armContextCapacityResume() }') == 1))
     original_arm_source = v.replace(capacity_bridge, '', 1) if capacity_bridge else v
     return {
-        'arm_only_on_failure': bridge_valid and original_arm_source.count('armCompactionResume()') == 3 and '.summaryFailed, .commitFailed' in v and 'if compactOutcome == .failed {\n                        armCompactionResume()' in v,
+        'arm_only_on_failure': bridge_valid and original_arm_source.count('armCompactionResume()') == 2 and original_arm_source.count('armCompactionResume(requiresRepair: error is ProviderContextCapacityRejection)') == 1 and '.summaryFailed, .commitFailed' in v and 'if compactOutcome == .failed {\n                        armCompactionResume()' in v,
         'arm_rejects_cancel_helper_remote': all(x in arm for x in ['!Task.isCancelled', '!userDidCancel', '!pendingModelSwitch', 'helperConfig == nil', 'remoteDeviceId == nil']),
-        'ticket_scope_checked': all(x in current for x in ['sessionId == ticket.session', 'learnedTurnRunToken == ticket.run', '== ticket.binding', '== ticket.configRevision', '== ticket.authRevision']),
-        'history_carrier_only': all(x in current for x in ['agentHistory.dropFirst(ticket.historyCount).allSatisfy', '$0.role == .assistant && $0.parts.isEmpty', '($0.reasoningContent ?? "").isEmpty', '$0.reasoningEcho == nil', '== ticket.tailRawId', '== ticket.userRawId']),
+        'ticket_scope_checked': all(x in current for x in ['sessionId == ticket.session', 'learnedTurnRunToken == ticket.run', '== ticket.binding', 'compactionExecutionScope() == ticket.executionScope', 'isCurrentCredentialSnapshot']),
+        'history_carrier_only': all(x in current for x in ['ProviderTaskHistoryFingerprint.make(agentHistory.prefix(ticket.historyCount)) == ticket.historyFingerprint', 'agentHistory.dropFirst(ticket.historyCount).allSatisfy', '$0.role == .assistant && $0.parts.isEmpty', '($0.reasoningContent ?? "").isEmpty', '$0.reasoningEcho == nil', '== ticket.tailRawId', '== ticket.userRawId']),
         'new_marker_before_task': all(x in gate for x in ['marker.version >= 2', 'marker.id != ticket.markerIdBefore', 'anchorIndex < taskIndex']),
         'queue_and_idle_gate': all(x in gate for x in ['!Task.isCancelled', '!isProcessing', '!isCompacting', '!isQueueBlockedByCompaction', 'promptQueue.isEmpty', '!postCompactDrainPending']),
         'consume_before_resume': gate.index('invalidateCompactionResume()') < gate.index('resume(afterCompaction: true,'),
@@ -124,7 +124,7 @@ def contracts(v, c, p):
         'stop_invalidates': 'invalidateCompactionResume()' in function(v, '    func cancel()'),
         'model_invalidates': 'invalidateCompactionResume()' in function(v, '    func cancelWorkBoundToPreviousModel('),
         'accepted_send_invalidates': 'invalidateCompactionResume()' in function(v, '    func send(overrideText:'),
-        'session_invalidates': 'if oldValue != sessionId { invalidateCompactionResume() }' in v,
+        'session_invalidates': 'if oldValue != sessionId {' in v and 'suspendCompactionResumeForReload()' in section(v, '    var sessionId: String? {', '    ///') and 'compactionResumeTicket = nil' in function(r, '    func suspendCompactionResumeForReload()'),
         'new_run_invalidates': 'invalidateCompactionResume()' in function(v, '    private func runAgentLoop(resumingAt'),
         'failed_compact_resume_keeps_ticket': a.index('if isQueueBlockedByCompaction') < a.index('invalidateCompactionResume()'),
     }
@@ -198,12 +198,14 @@ def harness(v, c, p):
         assert generated.count(token) == 1, token
         generated = generated.replace(token, actual)
     assert '/* ACTUAL_' not in generated
-    return generated
+    from capacity_native_extract_20261214 import augment_resume
+    return augment_resume(generated)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--require-native', action='store_true')
+    parser.add_argument('--source-only', action='store_true')
     parser.add_argument('--emit-harness', type=Path)
     args = parser.parse_args()
     v, c, p = VM.read_text(), COMPACT.read_text(), PERSIST.read_text()
@@ -228,6 +230,9 @@ def main():
     harness_text = harness(v, c, p)
     if args.emit_harness:
         args.emit_harness.write_text(harness_text)
+    if args.source_only and not args.require_native:
+        print('SOURCE PASS; NATIVE NOTRUN: explicit source-only mode')
+        return 0
     compiler = shutil.which('swiftc')
     if not compiler:
         print('NATIVE NOTRUN: missing swiftc; source contracts only, no runtime proof')

@@ -34,6 +34,9 @@ checks={
  'same private channel and bounded CDN': all(t in s for t in ['static let owner = "Niubiprass"','repositoryID: Int64 = 1_392_495_730','releases/tags/beta-latest','/github-production-release-asset/\\(repositoryID)/','signedFields.contains($0.name)']),
  'auth errors do not log signed URLs':'error?.localizedDescription' not in s and 'error=%@' not in s,
  'expired/forbidden credential invalidates': all(t in s for t in ['[401, 403, 404].contains(result.1.statusCode)','PrivateUpdateAuthorization.rejectServerCredential()']),
+ 'response overrides bounded and resource bound': all(t in s for t in ['"response-content-disposition", "response-content-type"','value.utf8.count <= 256','value.utf8.count <= 64','UpdateManifest.isSafeAssetName(name)','name != assetName','Set(filenames).count <= 1','Set(types).count <= 1','assetName: list.name','assetName: asset.name']),
+ 'signed expiry and safe background completion': all(t in s for t in ['ISO8601DateFormatter()','expires > now','sig.utf8.count <= 1024','assetName: record.manifest.ipa, requireUnexpired: false']),
+ 'persistent typed redacted update diagnostics': all(t in s for t in ['AppLogger(category: "AppUpdate")','PrivateUpdateDiagnostics.received(stage: stage, http: result.1.statusCode)','PrivateUpdateDiagnostics.failure(stage: .check, error: error)','PrivateUpdateDiagnostics.rejected(stage: stage, http: response.statusCode, rejection: rejection)','return signedFields.contains(name) ? name : "unknown"']) and 'NSLog("[AppUpdate]' not in s,
 }
 env=(ROOT/'src/ios/Shared/EnvVarStore.swift').read_text()
 for anchor in ['nonisolated private static func saveValue(', 'nonisolated private static func deleteValue(', 'func setEnabled(id:']:
@@ -41,7 +44,7 @@ for anchor in ['nonisolated private static func saveValue(', 'nonisolated privat
  assert 'notePrivateUpdateCredentialMutation(key)' in env[start:end],anchor
 assert 'guard key == "GITHUB_TOKEN" else { return }' in env
 assert all(checks.values()),[k for k,v in checks.items() if not v]
-for f in ['PolicyFixtures.swift','EnvVarStoreFixture.swift','TransportFixture.swift','CredentialFixtures.swift']:assert (HERE/f).is_file(),f
+for f in ['PolicyFixtures.swift','EnvVarStoreFixture.swift','TransportFixture.swift','CredentialFixtures.swift','ResponseFieldsFixtures.swift','AppLoggerFixture.swift']:assert (HERE/f).is_file(),f
 result={'source_checks':checks,'swift_native':'NOTRUN','whole_updater_typecheck':'NOTRUN','live_github':False,'keychain_runtime':False,'phone_install':False,'commands':rows}
 if platform.system()!='Darwin' or not shutil.which('xcrun'):
  result['status']='BLOCKED_NO_APPLE_TOOLCHAIN' if a.require_native else 'SOURCE_ONLY_NATIVE_NOTRUN';rc=2 if a.require_native else 0
@@ -53,17 +56,17 @@ else:
    manifest='struct UpdateManifest:'+s.split('struct UpdateManifest:',1)[1].split('@MainActor\nfinal class UpdateChecker',1)[0]
    errors='struct UpdateError:'+s.split('struct UpdateError:',1)[1].split('// Checks and download retries share',1)[0]
    policy=(HERE/'PolicyFixtures.swift').read_text().replace('@main\n','').replace('static func main() throws','static func policy() throws')
-   host=d/'Host.swift';host.write_text('import Foundation\nimport Security\nimport CryptoKit\n'+manifest+errors+auth+network+'\n'+policy+'\n'+(HERE/'CredentialFixtures.swift').read_text()+'\n'+(HERE/'TransportFixture.swift').read_text())
-   stub=HERE/'EnvVarStoreFixture.swift'
+   host=d/'Host.swift';host.write_text('import Foundation\nimport Security\nimport CryptoKit\n'+manifest+errors+auth+network+'\n'+policy+'\n'+(HERE/'ResponseFieldsFixtures.swift').read_text()+'\n'+(HERE/'CredentialFixtures.swift').read_text()+'\n'+(HERE/'TransportFixture.swift').read_text())
+   stub=HERE/'EnvVarStoreFixture.swift';logger=HERE/'AppLoggerFixture.swift'
    for v in ['5','6']:
     exe=d/('host'+v)
-    run(['xcrun','swiftc','-swift-version',v,'-strict-concurrency=complete','-warnings-as-errors','-D','PRIVATE_UPDATE_TEST','-parse-as-library',host,stub,'-o',exe])
+    run(['xcrun','swiftc','-swift-version',v,'-strict-concurrency=complete','-warnings-as-errors','-D','PRIVATE_UPDATE_TEST','-parse-as-library',host,stub,logger,'-o',exe])
     text=run([exe]);assert 'PRIVATE_UPDATE_NATIVE_PASS' in text
    result['swift_native']='PASS_ACTUAL_HELPER_HTTP_FIXTURES_SWIFT5_SWIFT6'
    sdk=subprocess.check_output(['xcrun','--sdk','iphonesimulator','--show-sdk-path'],text=True).strip()
    arch='arm64' if platform.machine()=='arm64' else 'x86_64'
    ui=d/'ViewFixture.swift';ui.write_text('import SwiftUI\nstruct EnvironmentVariablesView: View { var body: some View { EmptyView() } }\n')
-   for v in ['5','6']:run(['xcrun','swiftc','-typecheck','-swift-version',v,'-sdk',sdk,'-target',arch+'-apple-ios15.5-simulator',S,stub,ui])
+   for v in ['5','6']:run(['xcrun','swiftc','-typecheck','-swift-version',v,'-sdk',sdk,'-target',arch+'-apple-ios15.5-simulator',S,stub,logger,ui])
    result['whole_updater_typecheck']='PASS_UIKIT_COMPLETE_SOURCE_COMPILE_ONLY'
   result['status']='PASS_NATIVE_FIXTURES_AND_UI_COMPILE_NOT_PHONE';rc=0
  except Exception as e:result['status']='FAIL';result['error']=str(e);rc=1

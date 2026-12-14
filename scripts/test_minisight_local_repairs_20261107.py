@@ -103,7 +103,13 @@ tools = read(ROOT / 'Agent/Chat/AIChatViewModel+ConcurrentTools.swift')
 need('await AttachmentImageCodec.resizedJPEG' in tools, 'tool screenshot resize is off-main')
 need('await AttachmentImageCodec.analyzeForRead' in tools, 'read_image decode is off-main')
 need('toolImageData = Self.resizedImageData' not in tools, 'no sync tool image resize remains')
-need('isReadOnlyShell' in tools and 'isReadOnlyShell' in read(ROOT / 'Views/Settings/PluginDevView.swift'), 'read-only commands bypass approval')
+policy = read(ROOT / 'Views/Settings/PluginDevView.swift')
+need('let needsHostApproval = HostAccessPermission.needsApproval(for: command)' in tools
+     and 'static func needsApproval(for command: String) -> Bool {\n        isDangerous(command) && !isReadOnlyShell(command)\n    }' in policy
+     and 'static func isReadOnlyShell(' in policy
+     and 'guard needsApproval(for: command) else { return true }' in policy
+     and 'guard HostAccessPermission.permitsExecutionAfterApproval(' in tools,
+     'read-only commands bypass approval through the shared policy and revocation gate')
 need('"git"' in read(ROOT / 'Views/Settings/PluginDevView.swift'), 'read-only classifier handles git')
 
 # Attachment first-chip hit target is inside the chip.

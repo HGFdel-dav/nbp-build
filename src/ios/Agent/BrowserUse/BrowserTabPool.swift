@@ -928,6 +928,12 @@ final class BrowserTabPool: ObservableObject {
             break
         }
 
+        // Invalid/missing profiles must fail before picking or creating a tab.
+        // Do not silently turn an unknown desktop name into mobile Safari.
+        if input.action == .setUserAgent, input.userAgent == nil {
+            return .error("set_user_agent requires desktop_safari, mobile_safari or a configured custom profile. Nothing was changed.")
+        }
+
         // Determine which tab to target.
         // Always go through ensureDefaultTab() when no tabs exist, even if
         // the model explicitly sends tab_id: 0 (which makes input.tabId non-nil).
@@ -1062,6 +1068,9 @@ final class BrowserTabPool: ObservableObject {
             return .error("No tab with id \(targetId). Use list_tabs to see open tabs.")
         }
 
+        // A closed tab's number can be reused while its action is waiting.
+        let targetLife = tabs[idx].windowLife
+        if Task.isCancelled { return .error("Browser action cancelled; nothing was changed.") }
         let tabResolvedMs = Int((CFAbsoluteTimeGetCurrent() - poolStart) * 1000)
         logger.info("[PoolTiming] tab_resolved elapsed=\(tabResolvedMs)ms targetId=\(targetId) action=\(input.action.rawValue)")
 
@@ -1080,20 +1089,14 @@ final class BrowserTabPool: ObservableObject {
             if tabOwner[targetId] == nil { tabOwner[targetId] = owner }
         }
         defer {
-            if let i = tabs.firstIndex(where: { $0.id == targetId }) {
+            if let i = tabs.firstIndex(where: { $0.id == targetId && $0.windowLife == targetLife }) {
                 tabs[i].lastActivityDate = Date()
                 armPostActionGrace(tabId: targetId)
             }
         }
 
-        // Sync user-agent changes through the pool so all tabs + future tabs update.
-        // Agent-driven switches are temporary — don't persist to UserDefaults.
-        if input.action == .setUserAgent {
-            let profile = input.userAgent ?? .mobileSafari
-            setUserAgentProfile(profile, persist: false)
-            let vp = profile.viewportSize
-            return BrowserActionResult(text: "Switched to \(profile.rawValue) (\(vp.width)x\(vp.height))")
-        }
+        // set_user_agent is handled inside this tab's serial slot below. It
+        // changes one live manager only, not other tabs or the global default.
 
         // Session-scoped viewport override. --reset clears, otherwise set.
         if input.action == .setViewport {
@@ -1134,7 +1137,7 @@ final class BrowserTabPool: ObservableObject {
         // Re-resolve the tab by id — `idx` was computed before the serial-slot
         // await, during which the tabs array may have changed (idle reclaim,
         // close, registry preempt). Indexing the stale `idx` could trap.
-        guard let liveIdx = tabs.firstIndex(where: { $0.id == targetId }) else {
+        guard let liveIdx = tabs.firstIndex(where: { $0.id == targetId && $0.windowLife == targetLife }) else {
             return .error("No tab with id \(targetId). Use list_tabs to see open tabs.")
         }
 
@@ -1142,6 +1145,11 @@ final class BrowserTabPool: ObservableObject {
         // Capture the manager reference before await — the tabs array may mutate
         // (e.g. closeTab / idle reclaim / registry preempt) while we're suspended.
         let manager = tabs[liveIdx].manager
+        if Task.isCancelled { return .error("Browser action cancelled; nothing was changed.") }
+        manager.ensureBrowserWindow()
+        if input.action == .setUserAgent, let profile = input.userAgent {
+            return setUserAgent(profile, onTab: targetId, manager: manager)
+        }
         let managerStart = CFAbsoluteTimeGetCurrent()
         logger.info("[PoolTiming] manager_execute_start elapsed=\(Int((managerStart - poolStart) * 1000))ms tab=\(targetId) action=\(input.action.rawValue)")
         let result: BrowserActionResult
@@ -1459,11 +1467,12 @@ final class BrowserTabPool: ObservableObject {
     private func armPostActionGrace(tabId: Int) {
         guard let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
         tabs[idx].graceExpiryTask?.cancel()
+        let graceLife = tabs[idx].windowLife
         let graceNs = UInt64(Self.postActionGraceSeconds * 1_000_000_000)
         tabs[idx].graceExpiryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: graceNs)
             guard !Task.isCancelled, let self else { return }
-            if let i = self.tabs.firstIndex(where: { $0.id == tabId }) {
+            if let i = self.tabs.firstIndex(where: { $0.id == tabId && $0.windowLife == graceLife }) {
                 self.tabs[i].inUse = false
                 self.tabs[i].graceExpiryTask = nil
             }
@@ -1594,11 +1603,13 @@ final class BrowserTabPool: ObservableObject {
 
     /// Create a BrowserUseManager wired to this pool.
     private func makeManager() -> BrowserUseManager {
+        syncGlobalDefaultsFromStore()
         let ua = resolvedUserAgentString()
         let vp = resolvedViewportSize()
         let manager = BrowserUseManager(profile: userAgentProfile, customString: ua,
                                         viewportWidth: vp.width, viewportHeight: vp.height)
         wireManager(manager)
+        manager.ensureBrowserWindow()
         return manager
     }
 
@@ -1648,15 +1659,15 @@ final class BrowserTabPool: ObservableObject {
     }
 
     /// Resolved viewport for new WKWebViews and `desktopViewportScript` width.
-    /// Priority: session override > global custom > UA profile default.
-    func resolvedViewportSize() -> (width: Int, height: Int) {
+    /// Priority: session override > global custom > this tab's profile default.
+    func resolvedViewportSize(for profile: UserAgentProfile? = nil) -> (width: Int, height: Int) {
         if sessionViewportWidth > 0 && sessionViewportHeight > 0 {
             return (sessionViewportWidth, sessionViewportHeight)
         }
         if customViewportWidth > 0 && customViewportHeight > 0 {
             return (customViewportWidth, customViewportHeight)
         }
-        return userAgentProfile.viewportSize
+        return (profile ?? userAgentProfile).viewportSize
     }
 
     /// Whether a custom viewport (global or session) is currently active.
@@ -1665,15 +1676,13 @@ final class BrowserTabPool: ObservableObject {
             || (customViewportWidth > 0 && customViewportHeight > 0)
     }
 
-    /// Set the global custom viewport. Persists to UserDefaults and rebuilds
-    /// all existing tab WebViews so UI-visible tabs pick up the new size
-    /// immediately. Pass width=height=0 to clear.
+    /// Browser settings are defaults for newly opened tabs. Already-open tabs
+    /// keep their own UA, size and loaded page. Pass width=height=0 to clear.
     func setGlobalViewport(width: Int, height: Int) {
         customViewportWidth = max(0, width)
         customViewportHeight = max(0, height)
         UserDefaults.standard.set(customViewportWidth, forKey: Self.viewportWidthKey)
         UserDefaults.standard.set(customViewportHeight, forKey: Self.viewportHeightKey)
-        applyViewportToAllTabs()
     }
 
     /// Set a session-scoped viewport override. Persisted alongside the
@@ -1695,40 +1704,55 @@ final class BrowserTabPool: ObservableObject {
         persistURLs()
     }
 
-    /// Re-apply the current resolved viewport to every live tab's manager.
+    /// Apply only a session size change; every live tab retains its own UA.
     private func applyViewportToAllTabs() {
-        let vp = resolvedViewportSize()
-        let ua = resolvedUserAgentString()
+        syncGlobalDefaultsFromStore()
         for tab in tabs {
+            let profile = tab.manager.currentProfile
+            let vp = resolvedViewportSize(for: profile)
             tab.manager.setViewport(width: vp.width, height: vp.height,
-                                    profile: userAgentProfile, customUA: ua)
+                                    profile: profile, customUA: tab.manager.webView.customUserAgent)
+            tab.manager.ensureBrowserWindow()
         }
     }
 
-    /// Switch user-agent profile for all existing tabs and future ones.
-    /// - Parameter persist: When `true` (default), saves to UserDefaults as the new default.
-    ///   Pass `false` for temporary agent-driven switches that should not outlive the session.
+    /// Browser Settings defaults for new tabs only; existing pages stay intact.
     func setUserAgentProfile(_ profile: UserAgentProfile, persist: Bool = true) {
         userAgentProfile = profile
         if persist {
             UserDefaults.standard.set(profile.rawValue, forKey: Self.uaProfileKey)
-            // Always persist the latest custom string so edits made while already
-            // on the custom profile survive across launches.
             UserDefaults.standard.set(customUserAgentString, forKey: Self.uaCustomStringKey)
         }
-        let ua = resolvedUserAgentString()
-        // Resolve the new viewport via the same precedence the rest of the
-        // pool uses (session > global > profile default). Without this, a
-        // mobile→desktop UA flip kept the old 390×844 frame, so
-        // `screenshot()`'s `WKSnapshotConfiguration.rect = (0, 0, 390, 844)`
-        // captured only the left half of pages that laid out at desktop
-        // width — the user-visible "screenshot is cropped" bug.
-        let vp = resolvedViewportSize()
-        for tab in tabs {
-            tab.manager.setUserAgent(profile: profile, customString: ua)
-            tab.manager.setViewport(width: vp.width, height: vp.height,
-                                    profile: profile, customUA: ua)
-        }
+    }
+
+    /// Read shared defaults when a tab is created or a session size is changed.
+    /// Do not modify any live manager while merely reading the defaults.
+    private func syncGlobalDefaultsFromStore() {
+        if let raw = UserDefaults.standard.string(forKey: Self.uaProfileKey),
+           let profile = UserAgentProfile(rawValue: raw) { userAgentProfile = profile }
+        if let custom = UserDefaults.standard.string(forKey: Self.uaCustomStringKey) { customUserAgentString = custom }
+        customViewportWidth = UserDefaults.standard.integer(forKey: Self.viewportWidthKey)
+        customViewportHeight = UserDefaults.standard.integer(forKey: Self.viewportHeightKey)
+    }
+
+    /// Mature per-tab profile behavior adapted from fixed official build16.
+    /// Called inside the same tab's serial slot, one size/UA rebuild only.
+    private func setUserAgent(_ profile: UserAgentProfile, onTab tabId: Int,
+                              manager: BrowserUseManager) -> BrowserActionResult {
+        guard !Task.isCancelled else { return .error("Browser action cancelled; nothing was changed.") }
+        syncGlobalDefaultsFromStore()
+        let ua: String?
+        if profile == .custom {
+            guard !customUserAgentString.isEmpty else {
+                return .error("set_user_agent: no custom user agent is configured. Nothing was changed.")
+            }
+            ua = customUserAgentString
+        } else { ua = profile.userAgentString }
+        let vp = resolvedViewportSize(for: profile)
+        manager.setViewport(width: vp.width, height: vp.height, profile: profile, customUA: ua)
+        manager.ensureBrowserWindow()
+        objectWillChange.send()
+        return BrowserActionResult(text: "Tab \(tabId) switched to \(profile.rawValue) (\(vp.width)x\(vp.height)). This tab only; other tabs and the Browser Settings default were not changed.", tabId: tabId)
     }
 
     /// Restore a previously saved URL into a newly created tab.

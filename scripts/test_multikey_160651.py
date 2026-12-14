@@ -258,9 +258,21 @@ class FailoverWiring(unittest.TestCase):
 
     def test_partial_response_is_not_replayed_on_another_key(self):
         WRAP = (ROOT / 'src/ios/Providers/AgentProvider.swift').read_text()
-        self.assertIn('if exposed {', WRAP)
-        self.assertIn('excludeOnResume(lease.id)', WRAP)
-        self.assertIn('continuation.finish(throwing: error)', WRAP)
+        pooled = WRAP.split('final class MultiKeyAgentProvider:', 1)[1].split('var pending: [AgentStreamEvent] = []', 1)[1]
+        self.assertIn('for try await event in stream {\n                            try Task.checkCancellation()\n'
+                      '                            ProviderTurnRun.current?.noteStreamEvent()', pooled)
+        self.assertLess(pooled.index('noteStreamEvent()'), pooled.index('if !exposed && prelude {'))
+        self.assertIn('if pending.count < 16 { pending.append(event) }', pooled)
+        self.assertIn('pending.removeAll(); exposed = true', pooled)
+        # 428: stop outright, not the old exclude-and-redispatch path.
+        guard = 'if exposed || !pending.isEmpty {'
+        self.assertEqual(pooled.count(guard), 1)
+        branch = pooled.split(guard, 1)[1].split('\n                        }', 1)[0]
+        self.assertEqual([line.strip() for line in branch.splitlines() if line.strip() and not line.strip().startswith('//')],
+                         ['continuation.finish(throwing: error); return'])
+        self.assertNotIn('excludeOnResume(lease.id)', WRAP)
+        self.assertLess(pooled.index(guard), pooled.index('if kind == .transient'))
+        self.assertLess(pooled.index(guard), pooled.index('if kind == .gatewayTimeout'))
 
 
 if __name__ == '__main__':

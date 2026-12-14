@@ -168,6 +168,7 @@ struct AddProviderView: View {
     @State private var customBaseURLInput = ""
     @State private var appendV1SuffixInput = true
     @State private var chatAPIFormatMode: ProviderChatAPIMode = .automatic
+    @State private var responsesCompatibilityMode: ProviderResponsesCompatibility = .legacy
     @State private var manualOAuthTokenInput = ""
     @State private var isSaving = false
     @State private var errorMessage: String?
@@ -828,12 +829,17 @@ struct AddProviderView: View {
             // Automatic is the default; fixed protocols remain an optional advanced choice.
             if !enteredViaVoiceTemplate, selectedType == .openAI || selectedType == .openAIResponses {
                 Section {
+                    Picker("Responses 兼容", selection: $responsesCompatibilityMode) {
+                        Text("保留旧设置").tag(ProviderResponsesCompatibility.legacy)
+                        Text("标准兼容（真实 Minis 客户端）").tag(ProviderResponsesCompatibility.standard)
+                    }
                     Picker("API Format", selection: $chatAPIFormatMode) {
                         Text("自动").tag(ProviderChatAPIMode.automatic)
                         Text("Chat Completions").tag(ProviderChatAPIMode.chatCompletions)
                         Text("Responses API").tag(ProviderChatAPIMode.responses)
                     }
                 } footer: {
+                    Text("标准兼容只影响第三方 Responses 请求，使用真实 Minis 身份和稳定缓存；自定义 User-Agent 优先，不保证站点许可。")
                     Text(chatAPIFormatMode == .automatic
                          ? "添加时不发送测试请求。正常聊天遇到明确接口拒绝时自动纠正一次，成功后记住并更新这里。"
                          : "已按你的选择固定模式，不会自动换接口。")
@@ -1065,7 +1071,8 @@ struct AddProviderView: View {
             credentialType: .apiKey,
             customBaseURL: base,
             appendV1Suffix: appendV1SuffixInput,
-            chatAPIFormatMode: usesChatFormat ? chatAPIFormatMode : nil
+            chatAPIFormatMode: usesChatFormat ? chatAPIFormatMode : nil,
+            responsesCompatibilityMode: usesChatFormat && responsesCompatibilityMode == .standard ? responsesCompatibilityMode.rawValue : nil
         )
         // Nothing to store for a keyless endpoint — and never write an empty
         // string to the Keychain (hasAnyCredential treats empty as absent).
@@ -1212,6 +1219,7 @@ struct AddProviderView: View {
                 pendingInstanceId = UUID().uuidString
             }
             selectedCredential = nil
+            responsesCompatibilityMode = .legacy
             chatAPIFormatMode = .automatic
             apiKeyInput = ""
             customBaseURLInput = ""

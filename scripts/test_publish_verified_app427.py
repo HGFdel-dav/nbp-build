@@ -134,7 +134,15 @@ class Tests(unittest.TestCase):
     def run_entry(self):
         # Source validation has independent tests below. Real parser, grant,
         # provenance, ZIP, bytes, policy wrapper and original tx all run here.
-        with patch.object(e, 'source_gate', return_value=self.c):
+        # Once the repo advances to 428, the live 428 marker MUST refuse the
+        # 427-only publisher; test the 427 publisher against a synthetic 427
+        # validation marker without relaxing app_publication_policy.py.
+        policy_root = self.root / 'policy-427'
+        (policy_root / 'scripts').mkdir(parents=True, exist_ok=True)
+        (policy_root / 'scripts/app-release-validation-only.json').write_text(json.dumps(
+            {'schema': 1, 'mode': 'build-verify-only', 'build': 427,
+             'publication_allowed': False, 'reason': 'synthetic 427 policy fixture'}))
+        with patch.object(p, 'ROOT', policy_root), patch.object(e, 'source_gate', return_value=self.c):
             return e.execute(self.http, self.host, self.work, self.out, env=self.env,
                              grant=self.g, ipa=self.ipa, archives=self.archives)
 
@@ -242,6 +250,10 @@ class Tests(unittest.TestCase):
         for action in ('prepare', 'publish', 'resume', 'publish-existing-395', 'publish-codemagic-407', e.ACTION):
             with self.subTest(action=action), self.assertRaises((ValueError, TypeError)):
                 policy.authorize(action)
+        # Live 428 validation marker must never authorize the 427-only publisher.
+        with self.assertRaisesRegex(ValueError, '427 marker required'):
+            e.execute(self.http, self.host, self.work, self.out, env=self.env,
+                      grant=self.g, ipa=self.ipa, archives=self.archives)
 
     def test_current_dirty_checkout_fails_before_http(self):
         with self.assertRaises(ValueError):

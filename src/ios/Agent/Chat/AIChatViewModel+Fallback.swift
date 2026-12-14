@@ -382,6 +382,7 @@ extension AIChatViewModel {
                 currentSystemPrompt = rebuiltPrompt
                 // continue loop — will try next entry immediately
             } catch {
+                if error is ProviderClientAdmissionRejection || error is ProviderChatAPINoReplayFailure || error is ProviderChatAPIError { throw error }
                 if error is ProviderTurnLimitRejection { throw error }
                 if error is ProviderContextCapacityRejection { throw error }
                 if error is CancellationError || Task.isCancelled { throw CancellationError() }
@@ -491,6 +492,7 @@ extension AIChatViewModel {
                     }
                     return stream
                 } catch {
+                    if error is ProviderClientAdmissionRejection || error is ProviderChatAPINoReplayFailure || error is ProviderChatAPIError { throw error }
                     if error is ProviderTurnLimitRejection { throw error }
                 if error is ProviderContextCapacityRejection { throw error }
                     if error is CancellationError || Task.isCancelled { throw CancellationError() }
@@ -604,6 +606,11 @@ extension AIChatViewModel {
                 && result.stopReason != .maxTokens && result.stopReason != .refusal
 
             guard isEmpty else { return result }
+            try Task.checkCancellation()
+            guard canReplayEmptyGroupStream(turnRun) else {
+                throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false)
+                    .stopped(.partialReply).afterOutput(true)
+            }
             if turnRun.isRewritingStream() {
                 throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.retryIncomplete)
             }

@@ -40,7 +40,25 @@ def official_contract(test):
                  'src/ios/Agent/MessageList/CollectionViewMessageListV3.swift',
                  'src/ios/Agent/Chat/ChatStore.swift'):
         old = subprocess.check_output(['git', 'show', BASELINE + ':' + path], cwd=ROOT)
-        test.assertEqual((ROOT / path).read_bytes(), old, path + ' must remain byte-identical')
+        actual = (ROOT / path).read_bytes()
+        if path.endswith('CollectionViewMessageListV3.swift'):
+            # Undo ONLY the two independently locked 428 layers (tool-details
+            # display + receipt rendering), then require byte equality to 426.
+            import hashlib, json, tempfile
+            from test_completion_projection_20261215 import project_completion428
+            after_receipt = project_completion428(path, actual.decode()).encode()
+            patch = ''.join(json.loads((ROOT / 'scripts/fixtures/receipt428-v3.json').read_text())).encode()
+            test.assertEqual(hashlib.sha256(patch).hexdigest(), '11597cecae2c9c0e6c85dc76cc492eee9d9badd37a000af5b55f410f5a563526')
+            test.assertEqual(hashlib.sha256(old).hexdigest(), 'f273fba099eafadc2a53a3d3a36bdf6e7a867156d78fef15025e0659220f61b8')
+            with tempfile.TemporaryDirectory() as tmp:
+                f = Path(tmp) / path
+                f.parent.mkdir(parents=True)
+                f.write_bytes(old)
+                subprocess.run(['git', 'apply', '-'], input=patch, cwd=tmp, check=True)
+                test.assertEqual(f.read_bytes(), after_receipt, path + ' unapproved receipt/details delta')
+                subprocess.run(['git', 'apply', '--reverse', '-'], input=patch, cwd=tmp, check=True)
+                actual = f.read_bytes()
+        test.assertEqual(actual, old, path + ' must remain byte-identical')
 
 
 class ChatSearchViewSource(unittest.TestCase):

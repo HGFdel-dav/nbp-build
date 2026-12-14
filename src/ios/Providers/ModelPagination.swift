@@ -65,7 +65,7 @@ enum ModelPagination {
 /// only becomes a continuation cursor when has_more/hasMore explicitly says so.
 enum OpenAIModelPagination {
     static func page<Item>(items: [Item], json: [String: Any], base: URL,
-                           pagingEnabled: Bool) -> ModelPage<Item> {
+                           pagingEnabled: Bool, cursorParameter: String = "after") -> ModelPage<Item> {
         let hasMore = (json["has_more"] as? Bool) ?? (json["hasMore"] as? Bool)
         guard pagingEnabled, hasMore != false else {
             return ModelPage(items: items, next: nil, advertisedNext: false)
@@ -77,9 +77,11 @@ enum OpenAIModelPagination {
         if cursor == nil, hasMore == true {
             cursor = nonemptyString(json["last_id"])
         }
-        let next = nextPageURL(base: base, cursor: cursor)
+        let next = nextPageURL(base: base, cursor: cursor, cursorParameter: cursorParameter)
+        // A supplied but unsafe Anthropic cursor must fail closed, not truncate.
+        let rejectedCursor = cursorParameter == "after_id" && cursor != nil && next == nil
         // true + no usable cursor MUST reach collect's incomplete-list error.
-        return ModelPage(items: items, next: next, advertisedNext: hasMore == true || next != nil)
+        return ModelPage(items: items, next: next, advertisedNext: hasMore == true || next != nil || rejectedCursor)
     }
 
     private static func nonemptyString(_ raw: Any?) -> String? {
@@ -90,20 +92,30 @@ enum OpenAIModelPagination {
 
     /// Preserve compatible-relay URL/token handling: only cursor parameters
     /// change; page size and other query items stay intact for token cursors.
-    private static func nextPageURL(base: URL, cursor raw: String?) -> URL? {
+    private static func nextPageURL(base: URL, cursor raw: String?, cursorParameter: String) -> URL? {
+        guard cursorParameter == "after" || cursorParameter == "after_id" else { return nil }
         if let absolute = ModelPagination.absolute(raw, relativeTo: base),
            absolute.absoluteString != base.absoluteString,
            URLComponents(url: absolute, resolvingAgainstBaseURL: false)?.query != nil {
+            if cursorParameter == "after_id" {
+                guard let first = URLComponents(url: base, resolvingAgainstBaseURL: false),
+                      let next = URLComponents(url: absolute, resolvingAgainstBaseURL: false),
+                      first.scheme == next.scheme, first.host == next.host, first.port == next.port,
+                      first.percentEncodedPath == next.percentEncodedPath,
+                      next.user == nil, next.password == nil, next.fragment == nil else { return nil }
+            }
             return absolute
         }
         guard let token = raw,
               var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
-        let cursorNames = ["after", "before", "page", "offset", "page_token", "cursor"]
+        let cursorNames = cursorParameter == "after_id"
+            ? ["after_id", "before_id", "page", "offset", "page_token", "cursor"]
+            : ["after", "before", "page", "offset", "page_token", "cursor"]
         var items = components.queryItems ?? []
         if let index = items.firstIndex(where: { cursorNames.contains($0.name) }) {
             items[index].value = token
         } else {
-            items.append(URLQueryItem(name: "after", value: token))
+            items.append(URLQueryItem(name: cursorParameter, value: token))
         }
         components.queryItems = items
         return components.url

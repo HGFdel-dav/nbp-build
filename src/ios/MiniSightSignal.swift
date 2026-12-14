@@ -45,12 +45,159 @@ final class MiniSightSignal: @unchecked Sendable {
         return !deviceInvocations(command, includeNative: false).isEmpty
     }
 
-    /// Native mutating host CLIs and nested bin/mcp call need the SAME approval
-    /// as their minis-mcp-cli spelling. Read-only logreader stays read-only.
+    struct HostCommandAnalysis {
+        let invocations: [String]
+        let isComplete: Bool
+
+        var requiresApproval: Bool {
+            let dangerous: Set<String> = ["run_command", "write_file", "uninstall_app",
+                                          "mcp-root", "mcp-appinst", "mcp-ldid"]
+            return !isComplete || invocations.contains(where: { dangerous.contains($0) })
+        }
+    }
+
+    /// Both permission gates consume this COMPLETE result, not the activity
+    /// parser's partial list. Unknown executors/syntax always require approval.
+    static func hostCommandAnalysis(_ command: String) -> HostCommandAnalysis {
+        guard command.utf8.count <= 65536, !command.utf8.contains(0) else {
+            return HostCommandAnalysis(invocations: [], isComplete: false)
+        }
+        let statements = shellStatements(command)
+        let complete = hasKnownHostCommandSyntax(command) && !statements.isEmpty
+            && statements.allSatisfy { isKnownHostStatement($0) }
+        return HostCommandAnalysis(invocations: deviceInvocations(command), isComplete: complete)
+    }
+
+    /// Classify actual invocations, not words in paths, JSON or descriptions.
     static func requiresHostApproval(_ command: String) -> Bool {
-        let dangerous: Set<String> = ["run_command", "write_file", "uninstall_app",
-                                      "mcp-root", "mcp-appinst", "mcp-ldid"]
-        return deviceInvocations(command).contains { dangerous.contains($0) }
+        hostCommandAnalysis(command).requiresApproval
+    }
+
+    // Known device calls retain their existing independent tool permissions.
+    // An unfamiliar tool name cannot establish absence of a dangerous call.
+    private static let knownHostTools: Set<String> = [
+        "run_command", "write_file", "uninstall_app", "edit_file", "install_app",
+        "screenshot", "tap_screen", "tap_element", "swipe_screen", "record_screen",
+        "start_recording", "stop_recording", "launch_app", "open_url", "press_home",
+        "press_power", "press_volume_up", "press_volume_down", "wake_and_home",
+        "press_key", "toggle_mute", "set_brightness", "set_volume", "get_syslog",
+        "get_crash_logs", "read_crash_log", "get_app_info", "list_apps",
+        "list_running_apps", "list_dir", "read_file", "get_ui_elements",
+        "get_screen_info", "get_device_info", "get_frontmost_app", "get_element_at_point",
+        "wait_for_element", "wait_for_disappear", "ocr_screen", "describe_screen",
+        "get_brightness", "get_volume", "get_clipboard", "set_clipboard", "kill_app",
+        "input_text", "type_text", "long_press", "double_tap", "drag_and_drop"
+    ]
+
+    /// This separate absence-of-host-call check permits simple variable data
+    /// arguments (e.g. ls "$Q"). It never permits substitution or dynamic heads.
+    /// Keep the opt-in syntax below unchanged and strictly literal.
+    private static func hasKnownHostCommandSyntax(_ command: String) -> Bool {
+        let pattern = #"\$[A-Za-z_][A-Za-z0-9_]*"#
+        // Replacing variable references is only for the syntax scan. The real
+        // words are checked below, so $TOOL cannot become a trusted executable.
+        let scan = command.replacingOccurrences(of: pattern, with: "VARIABLE", options: .regularExpression)
+        return isSupportedMCPCommandChain(scan)
+    }
+
+    private static let opaqueEnvironmentKeys: Set<String> = [
+        "PATH", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS", "ZDOTDIR", "HOME"
+    ]
+    private static let opaqueEnvironmentPrefixes = ["LD_", "DYLD_", "PYTHON", "PERL", "RUBY", "NODE"]
+
+    private static func isSafeLocalAssignment(_ word: String) -> Bool {
+        let key = String(word.prefix { $0 != "=" })
+        return !opaqueEnvironmentKeys.contains(key)
+            && !opaqueEnvironmentPrefixes.contains(where: { key.hasPrefix($0) })
+    }
+
+    private static func isKnownHostStatement(_ statement: [String]) -> Bool {
+        var words = statement
+        while let first = words.first,
+              first.range(of: #"^[A-Za-z_][A-Za-z0-9_]*="#, options: .regularExpression) != nil {
+            guard isSafeLocalAssignment(first) else { return false }
+            words.removeFirst()
+        }
+        if words.isEmpty { return true } // literal local assignments only
+        if words.first == "command", words.count >= 3, words[1] == "-v" { return true }
+        guard let first = words.first else { return false }
+        let name = (first as NSString).lastPathComponent
+        guard first == name || first == "/usr/bin/" + name || first == "/bin/" + name
+                || first == "/usr/local/bin/" + name else { return false }
+        if name == "minis-mcp-cli" {
+            guard words.count >= 2 else { return false }
+            if ["tools", "list", "info", "ping", "--help", "--version"].contains(words[1]) { return true }
+            return words.count >= 4 && words[1] == "call"
+                && !words[2].contains("$") && knownHostTools.contains(words[3])
+        }
+        if name == "mcp" {
+            return words.count >= 3 && words[1] == "call" && knownHostTools.contains(words[2])
+        }
+        if name == "mcp-logreader" { return true }
+        if name == "python3" {
+            return words.count == 3 && words[1] == "-c" && isLocalPythonResultHandler(words[2])
+        }
+        if name == "ls" || name == "date" { return true }
+        return isSupportedMCPChainStatement(statement)
+    }
+
+    /// A narrow, non-executing Python result-handler recognizer. Strings are
+    /// data; imports and callable identifiers remain visible. Opaque Python,
+    /// reflection, f-strings and subprocess execution must still ask.
+    private static func isLocalPythonResultHandler(_ code: String) -> Bool {
+        var visible = ""
+        var quote: Character?
+        var escaped = false
+        for c in code {
+            if let q = quote {
+                visible.append(String(repeating: " ", count: String(c).utf16.count))
+                if escaped { escaped = false }
+                else if c == "\\" { escaped = true }
+                else if c == q { quote = nil }
+            } else if c == "'" || c == "\"" {
+                if visible.last?.isLetter == true { return false }
+                quote = c; visible.append(" ")
+            } else { visible.append(c) }
+        }
+        guard quote == nil, !visible.contains("__"), !visible.contains("#"),
+              !visible.contains("\\"), !visible.contains(":="),
+              visible.unicodeScalars.allSatisfy({ $0.value < 128 }),
+              visible.range(of: #"[)\]]\s*\("#, options: .regularExpression) == nil,
+              visible.range(of: #"\bopen\b(?!\s*\()"#, options: .regularExpression) == nil else { return false }
+        let identifiers: Set<String> = ["import", "json", "sys", "d", "x", "data", "result", "response", "obj", "tools",
+            "print", "load", "loads", "dump", "dumps", "get", "open", "read", "stdin", "stdout",
+            "ensure_ascii", "False", "True", "None", "for", "in", "if", "else", "pass", "len", "str", "int", "float"]
+        guard let re = try? NSRegularExpression(pattern: #"[A-Za-z_][A-Za-z0-9_]*"#) else { return false }
+        let range = NSRange(visible.startIndex..., in: visible)
+        guard re.matches(in: visible, range: range).allSatisfy({ match in
+            guard let r = Range(match.range, in: visible) else { return false }
+            return identifiers.contains(String(visible[r]))
+        }) else { return false }
+        // A variable named d/open/print must not become an opaque callable.
+        // Only literal JSON/text handling calls and read-only open are known.
+        let calls: Set<String> = ["print", "len", "str", "int", "float", "json.load", "json.loads",
+            "json.dumps", "open", "d.get", "data.get", "result.get", "response.get", "obj.get"]
+        guard let callRE = try? NSRegularExpression(pattern: #"[A-Za-z_][A-Za-z0-9_.]*\s*\("#) else { return false }
+        guard callRE.matches(in: visible, range: range).allSatisfy({ match in
+            guard let r = Range(match.range, in: visible) else { return false }
+            let name = String(String(visible[r]).dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            return calls.contains(name)
+        }) else { return false }
+        let writableNames: Set<String> = ["d", "x", "data", "result", "response", "obj", "tools", "ensure_ascii"]
+        guard let assignmentRE = try? NSRegularExpression(pattern: #"\b([A-Za-z_][A-Za-z0-9_.]*)\s*=(?!=)"#),
+              assignmentRE.matches(in: visible, range: range).allSatisfy({ match in
+                  guard let r = Range(match.range(at: 1), in: visible) else { return false }
+                  return writableNames.contains(String(visible[r]))
+              }) else { return false }
+        guard let openRE = try? NSRegularExpression(pattern: #"\bopen\s*\("#),
+              let readerRE = try? NSRegularExpression(pattern: #"\bopen\s*\(\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*')\s*(?:,\s*(?:\"r\"|'r'|\"rb\"|'rb')\s*)?\)"#) else { return false }
+        let codeRange = NSRange(code.startIndex..., in: code)
+        // Match each real code call at its original UTF-16 offset. A quoted
+        // open('safe') elsewhere must never camouflage open('target', 'w').
+        return openRE.matches(in: visible, range: range).allSatisfy { call in
+            let tail = NSRange(location: call.range.location, length: codeRange.length - call.range.location)
+            return readerRE.firstMatch(in: code, options: .anchored, range: tail) != nil
+        }
     }
 
     /// Opt-in for visible run_command chains, including local output handling.
@@ -59,6 +206,7 @@ final class MiniSightSignal: @unchecked Sendable {
     /// Quoted remote JSON and local parser text remain data, never searched for
     /// tool names. This does not infer effects of arbitrary scripts/aliases.
     static func isMCPRunCommandOnly(_ command: String) -> Bool {
+        guard hostCommandAnalysis(command).isComplete else { return false }
         guard isSupportedMCPCommandChain(command) else { return false }
         let statements = shellStatements(command)
         guard !statements.isEmpty,
@@ -71,59 +219,86 @@ final class MiniSightSignal: @unchecked Sendable {
     /// ordinary file redirection. Refuse expansions (also in double quotes),
     /// heredocs, groups, globbing and descriptor duplication. In particular a
     /// heredoc must never let shellStatements truncate a later dangerous call.
-    private static func isSupportedMCPCommandChain(_ command: String) -> Bool {
+    static func isSupportedMCPCommandChain(_ command: String) -> Bool {
         guard command.utf8.count <= 65536 else { return false }
         let bytes = Array(command.utf8)
         guard !bytes.contains(0) else { return false }
         var quote: UInt8?
         var started = false
+        var hasStatement = false
+        var pendingChain = false
+        var needsRedirectTarget = false
         var i = 0
+        func visibleWord() {
+            started = true; hasStatement = true
+            pendingChain = false; needsRedirectTarget = false
+        }
         while i < bytes.count {
             let b = bytes[i]
             if quote == 0x27 {
                 if b == 0x27 { quote = nil }
             } else if b == 0x5C {
                 guard i + 1 < bytes.count, bytes[i + 1] != 0x0D else { return false }
-                if bytes[i + 1] != 0x0A { started = true }
+                if bytes[i + 1] != 0x0A { visibleWord() }
                 i += 1
             } else if quote == 0x22 {
                 if b == 0x22 { quote = nil }
                 else if b == 0x24 || b == 0x60 { return false }
             } else if b == 0x27 || b == 0x22 {
                 quote = b
-                started = true
+                visibleWord()
             } else if b == 0x23, !started {
                 while i < bytes.count, bytes[i] != 0x0A { i += 1 }
+                if !pendingChain { hasStatement = false }
                 started = false
             } else if [UInt8(0x24), 0x60, 0x28, 0x29, 0x7B, 0x7D,
                        0x2A, 0x3F, 0x5B, 0x5D, 0x0D].contains(b) {
                 return false
             } else if b == 0x3C || b == 0x3E {
+                guard !needsRedirectTarget else { return false }
                 if i + 1 < bytes.count {
                     let next = bytes[i + 1]
                     if (b == 0x3C && next == 0x3C) || next == 0x26 { return false }
+                    if b == 0x3E && next == 0x3E { i += 1 }
                 }
-                // The reused tokenizer does not split redirects into words.
-                started = true
-            } else if statementSeparatorBytes.contains(b) || b == 0x20 || b == 0x09 {
+                // The reused activity tokenizer need not parse redirects, but
+                // the permission scan must see a complete literal destination.
+                needsRedirectTarget = true
+                started = false
+            } else if statementSeparatorBytes.contains(b) {
+                guard !needsRedirectTarget else { return false }
+                if b == 0x0A {
+                    // LF after a logical operator is a shell continuation.
+                    if !pendingChain { hasStatement = false }
+                } else {
+                    guard hasStatement else { return false }
+                    let paired = i + 1 < bytes.count && bytes[i + 1] == b
+                        && (b == 0x26 || b == 0x7C)
+                    if paired { i += 1 }
+                    pendingChain = b == 0x7C || paired
+                    hasStatement = false
+                }
+                started = false
+            } else if b == 0x20 || b == 0x09 {
                 started = false
             } else {
-                started = true
+                visibleWord()
             }
             i += 1
         }
-        return quote == nil
+        return quote == nil && !pendingChain && !needsRedirectTarget
     }
 
     /// Keep command heads literal. Unknown executors, shell -c/startup flags,
     /// env/timeout options, eval/source, xargs/find -exec and script files ask.
-    /// Python's specific -c output-parser form is supported as an explicit
-    /// local helper, not inspected or claimed to be read-only. As with remote
-    /// run_command payloads, opaque code is not a transitive safety guarantee.
+    /// Python is supported only in narrow JSON/text result-handler forms.
+    /// Remote run_command payloads remain data: this opt-in is not a proof
+    /// that opaque remote code is read-only or free of side effects.
     private static func isSupportedMCPChainStatement(_ statement: [String]) -> Bool {
         var words = statement
         while let first = words.first {
             if first.range(of: #"^[A-Za-z_][A-Za-z0-9_]*="#, options: .regularExpression) != nil {
+                guard isSafeLocalAssignment(first) else { return false }
                 words.removeFirst()
             } else if first == "env" || first == "command" || first == "exec" || first == "nohup" {
                 words.removeFirst()
@@ -146,7 +321,7 @@ final class MiniSightSignal: @unchecked Sendable {
         guard first == name || first == "/usr/bin/" + name || first == "/bin/" + name
                 || first == "/usr/local/bin/" + name else { return false }
         if name == "python3" {
-            return words.count >= 3 && words[1] == "-c"
+            return words.count == 3 && words[1] == "-c" && isLocalPythonResultHandler(words[2])
         }
         if name == "rg", words.dropFirst().contains(where: { $0 == "--pre" || $0.hasPrefix("--pre=") }) {
             return false

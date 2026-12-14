@@ -17,6 +17,8 @@ def fixture():
     return data['files']
 
 def project_new_api_capacity(path,text,*,check_file=True):
+    from test_capacity428_projection import project_capacity428
+    text=project_capacity428(path,text,check_file=False)
     if path=='src/ios/Providers/OpenAI/OpenAIAgentProvider.swift':
         corrected='                        case .contentBlockStart(.toolUse):\n                            // Ephemeral acceptance only; a tool turn is not a persisted success.\n                            context.acceptWorkingFormat(format)'
         previous=corrected.replace('case .contentBlockStart(.toolUse):','case .toolUseStart:')
@@ -33,7 +35,8 @@ def project_new_api_capacity(path,text,*,check_file=True):
 def main():
     rejected=0
     for path,row in fixture().items():
-        source=(ROOT/path).read_text()
+        from test_capacity428_projection import project_capacity428
+        source=project_capacity428(path,(ROOT/path).read_text())
         parent=subprocess.check_output(['git','show',PARENT+':'+path],cwd=ROOT).decode()
         assert project_new_api_capacity(path,source)==parent
         for after,before in row['hunks']:

@@ -352,6 +352,16 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
     private var resumeExclusions: Set<String> = []
     // Request-local only; never log/persist the retained credential.
     private var networkRetryLease: (lease: ProviderKeyLease, failedAt: Date)?
+    private var capacityRetryLease: (lease: ProviderKeyLease, owner: ProviderTurnRun)?
+    private func takeCapacityRetryLease() -> ProviderKeyLease? {
+        lock.lock(); defer { lock.unlock() }
+        let retained = capacityRetryLease; capacityRetryLease = nil
+        guard let retained, retained.owner === ProviderTurnRun.current else { return nil }
+        return retained.lease
+    }
+    private func retainCapacityRetryLease(_ lease: ProviderKeyLease, owner: ProviderTurnRun) {
+        lock.lock(); defer { lock.unlock() }; capacityRetryLease = (lease, owner)
+    }
     var name: String { baseline.name }
     var model: LLMModel { baseline.model }
     var defaultMaxTokens: Int { baseline.defaultMaxTokens }
@@ -463,7 +473,9 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                 var attempted = initialExclusions
                 var attemptedSecrets = Set<String>()
                 var lastError: Error?
-                var retryLease = takeNetworkRetryLease()
+                let capacityLease = takeCapacityRetryLease()
+                var retryLease = capacityLease ?? takeNetworkRetryLease()
+                let requiresCapacityLease = capacityLease != nil
                 var sameKeyRetries = 0
                 var gatewayRetries = 0
                 /// [T-codex-identity-selfheal] Count of key rotations caused by
@@ -481,7 +493,12 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                         // re-check current identity, enabled switch and cooldown
                         // off-main. A retained lease is not permission to reuse
                         // a key the user removed, replaced or disabled.
-                        guard let validated = await manager.validatedRetryLeaseAsync(pending, for: instanceId) else { continue }
+                        guard let validated = await manager.validatedRetryLeaseAsync(pending, for: instanceId) else {
+                            if requiresCapacityLease {
+                                continuation.finish(throwing: ProviderChatAPIError.requestScopeChanged); return
+                            }
+                            continue
+                        }
                         lease = validated
                         attemptedSecrets.insert(lease.key)
                         isSameKeyRetry = true
@@ -518,6 +535,7 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                             maxTokens: maxTokens, thinkingLevel: thinkingLevel)
                         for try await event in stream {
                             try Task.checkCancellation()
+                            ProviderTurnRun.current?.noteStreamEvent()
                             // Keep non-visible prelude local until the first substantive event.
                             // A rejected stream may announce its model or an empty block first.
                             let prelude: Bool
@@ -552,10 +570,20 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                         continuation.finish(); return
                     } catch {
                         if Task.isCancelled { continuation.finish(throwing: CancellationError()); return }
+                        if error is ProviderClientAdmissionRejection || error is ProviderChatAPINoReplayFailure || error is ProviderChatAPIError { continuation.finish(throwing: error); return }
                         if error is ProviderTurnLimitRejection { continuation.finish(throwing: error); return }
                         if var capacity = error as? ProviderContextCapacityRejection {
-                            capacity.exposedOutput = capacity.exposedOutput || exposed
+                            capacity.exposedOutput = capacity.exposedOutput || exposed || !pending.isEmpty
+                            if !capacity.exposedOutput, let owner = ProviderTurnRun.current {
+                                retainCapacityRetryLease(lease, owner: owner)
+                            }
                             continuation.finish(throwing: capacity); return
+                        }
+                        if requiresCapacityLease {
+                            // The compacted retry belongs to the same key;
+                            // a later transport/server failure is separate.
+                            retainNetworkRetryLease(lease)
+                            continuation.finish(throwing: error); return
                         }
                         let kind = MultiKeyFailureKind.classify(error)
                         if await manager.isActiveAsync(for: instanceId) { manager.recordFailure(lease: lease, kind: kind, for: instanceId) }
@@ -567,10 +595,9 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                         }
                         guard kind.mayTryAnotherKey else { continuation.finish(throwing: error); return }
                         lastError = error
-                        if exposed {
-                            // Existing agent-loop recovery clears ONLY its uncommitted tail
-                            // and re-dispatches. Never append a second answer/tool stream here.
-                            excludeOnResume(lease.id)
+                        if exposed || !pending.isEmpty {
+                            // Even a buffered real usage/model/tool prelude
+                            // closes the replay window; no automatic key hop.
                             continuation.finish(throwing: error); return
                         }
                         // Priority: keep the same key for a bounded number of

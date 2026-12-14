@@ -86,6 +86,8 @@ def harness():
     # Only the fixture's shared store is redirected; algorithms are verbatim.
     engine = engine.replace('static let shared = ProviderTurnHistory()', 'static let shared = ProviderTurnHistory(defaults: UserDefaults(suiteName: "TurnFixture.isolated")!)')
     engine += '\nfinal class ProviderTurnOpenGate' + ENGINE.split('final class ProviderTurnOpenGate',1)[1]
+    from test_turn_continuation_runtime_20261212 import wrapper_errors
+    engine += wrapper_errors(capacity=False)
     wrapper = '    func streamAgentMessageClamped(' + WRAPPER
     fixture = (ROOT/'scripts/fixtures/turn_compaction_20261127.swift').read_text()
     return engine + '\n' + fixture.replace('/* ACTUAL_WRAPPER */', wrapper)

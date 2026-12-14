@@ -74,12 +74,18 @@ enum AnthropicModelsAPI {
             applyAuth(&request)
             do {
                 let models = try await performFetch(request)
+                try Task.checkCancellation()
                 ModelsCache.save(models, credential: credential)
                 if idx > 0 {
                     logger.info("Models fetched via fallback base: \(base)")
                 }
                 return models
             } catch {
+                let nsError = error as NSError
+                if Task.isCancelled || error is CancellationError
+                    || (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) {
+                    throw error
+                }
                 lastError = error
                 logger.info("Models fetch failed at base \(base): \(error.localizedDescription)")
             }
@@ -109,9 +115,11 @@ enum AnthropicModelsAPI {
         // next page. A response that says there is more but gives no id fails
         // the refresh rather than looking short.
         let rows = try await ModelPagination.collect(start: start) { url in
+            try Task.checkCancellation()
             var pageRequest = request
             pageRequest.url = url
             let (data, response) = try await URLSession.shared.data(for: pageRequest)
+            try Task.checkCancellation()
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard (200..<300).contains(statusCode) else {
                 let body = String(data: data, encoding: .utf8) ?? ""
@@ -123,20 +131,15 @@ enum AnthropicModelsAPI {
                 throw LLMError.decodingError(underlying: NSError(domain: "ModelsAPI", code: -1,
                     userInfo: [NSLocalizedDescriptionKey: "Missing data array"]))
             }
-            let hasMore = (json["has_more"] as? Bool) ?? false
-            var next: URL?
-            if let lastId = json["last_id"] as? String, !lastId.isEmpty,
-               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-                var items = components.queryItems ?? []
-                if let index = items.firstIndex(where: { $0.name == "after_id" }) {
-                    items[index].value = lastId
-                } else {
-                    items.append(URLQueryItem(name: "after_id", value: lastId))
-                }
-                components.queryItems = items
-                next = components.url
-            }
-            return ModelPage(items: pageRows, next: next, advertisedNext: hasMore || next != nil)
+            let page = OpenAIModelPagination.page(items: pageRows, json: json, base: url,
+                                                  pagingEnabled: true, cursorParameter: "after_id")
+            // Only fixed flags/counts: no URL, cursor/id, header or payload text.
+            // This distinguishes a false terminal flag from a gateway that
+            // really advertises more but repeats/ignores its cursor.
+            let snakeFlag = (json["has_more"] as? Bool).map { $0 ? 1 : 0 } ?? -1
+            let camelFlag = (json["hasMore"] as? Bool).map { $0 ? 1 : 0 } ?? -1
+            logger.info("[ModelsPaginationDiag] api=anthropic http=\(statusCode) rows=\(pageRows.count) has_more=\(snakeFlag) hasMore=\(camelFlag) next=\(page.next == nil ? 0 : 1) more=\(page.advertisedNext ? 1 : 0)")
+            return page
         }
 
         if let first = rows.first,

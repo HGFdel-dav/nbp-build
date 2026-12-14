@@ -733,6 +733,9 @@ extension AIChatViewModel {
     }
 
     func clearChat() {
+        if !clearTurnContinuationReceipt() {
+            logger.warning("[TurnContinuationReceipt] clear_readback_failed")
+        }
         messages.removeAll()
         agentHistory.removeAll()
         toolSnapshots.removeAll()

@@ -19,6 +19,7 @@ struct AssistantBlockView: View {
     var toolSnapshots: [ToolSnapshotItem] = []
     @Binding var highlightedBlockId: UUID?
     @Binding var detailBlock: AssistantBlock?
+    @AppStorage(ToolDetailsDisplayPolicy.settingsKey) private var showToolDetails = ToolDetailsDisplayPolicy.defaultValue
     private var isHighlighted: Bool { highlightedBlockId == block.id }
 
     var body: some View {
@@ -89,7 +90,13 @@ struct AssistantBlockView: View {
             } else {
                 // [T-p2-helper-block-render] Own view: status / tier / elapsed /
                 // summary instead of the generic capsule's raw content.
-                HelperBlockView(block: block, detailBlock: $detailBlock)
+                VStack(alignment: .leading, spacing: CGFloat(ToolDetailsDisplayPolicy.previewSpacing)) {
+                    HelperBlockView(block: block, detailBlock: $detailBlock)
+                    if showToolDetails {
+                        ToolInlineDetailsView(block: block, toolSnapshots: toolSnapshots)
+                            .onTapGesture { detailBlock = block }
+                    }
+                }
             }
         case .questionCard:
             // [T-115-ask-card] Inline question/confirmation card. Interactive
@@ -98,6 +105,9 @@ struct AssistantBlockView: View {
             QuestionCardView(block: block)
                 .padding(.vertical, 2)
         case .info:
+            if block.turnContinuation != nil {
+                TurnContinuationNoticeCard(block: block) { detailBlock = block }
+            } else {
             let allLines = block.content.components(separatedBy: "\n").filter { !$0.isEmpty }
             // Separate reason lines (⚠️) from the final switched line (✅)
             let reasonLines = allLines.filter { $0.hasPrefix("⚠️") }
@@ -139,6 +149,7 @@ struct AssistantBlockView: View {
                     Label(AppLocalized("Copy Error"), systemImage: "doc.on.doc")
                 }
             })
+            }
         }
     }
 
@@ -159,6 +170,73 @@ struct AssistantBlockView: View {
         )
         .fixedSize(horizontal: false, vertical: true)
         .modifier(MinisOpenURLHandler())
+    }
+}
+
+/// A fixed-height metadata cell, independent of provider/tool block indices.
+struct TurnContinuationNoticeCard: View {
+    @ObservedObject var block: AssistantBlock
+    let onOpen: () -> Void
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                Text(block.content).font(.system(size: 11)).lineLimit(2)
+                Spacer(minLength: 2)
+                Image(systemName: "info.circle")
+            }
+            .foregroundStyle(ChatColors.secondaryText)
+            .padding(.horizontal, 10)
+            .frame(height: 44)
+            .background(ChatColors.userBubble.opacity(0.5))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("turnContinuationNotice")
+        .accessibilityHint("查看上次整理时间、范围和方式")
+    }
+}
+
+/// Uses the existing detailBlock sheet. No permission, network or model call.
+struct TurnContinuationNoticeDetailView: View {
+    @ObservedObject var block: AssistantBlock
+    var latestSummary: CompactMarker? = nil
+    @Environment(\.dismiss) private var dismiss
+    @State private var showSummary = false
+    @State private var summaryToShow = ""
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let notice = block.turnContinuation {
+                        Text(notice.details).font(.body).textSelection(.enabled)
+                        if notice.receipt.method == "summary", let summary = notice.summary,
+                           !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button("查看对应AI摘要") { summaryToShow = summary; showSummary = true }
+                                .accessibilityIdentifier("turnContinuationSummaryLink")
+                        } else {
+                            Text("本次没有可查看的对应AI摘要。真实的历史AI摘要仍可从原整理分隔卡打开。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        if let marker = latestSummary {
+                            let time = DateFormatter.localizedString(from: marker.createdAt, dateStyle: .medium, timeStyle: .medium)
+                            Text("最近保存的历史AI摘要：\(time)，\(marker.compactedCount) 条原始消息。这是另一份历史摘要，不是本次重打包生成的结果。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            Button("查看最近保存的历史AI摘要") {
+                                summaryToShow = marker.summary; showSummary = true
+                            }
+                            .accessibilityIdentifier("turnContinuationLatestHistoricalSummaryLink")
+                        }
+                    }
+                }.padding()
+            }
+            .navigationTitle("自动整理记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .sheet(isPresented: $showSummary) {
+            CompactSummarySheet(summary: summaryToShow, onRevert: nil)
+        }
     }
 }
 
@@ -238,6 +316,56 @@ struct ShimmerOverlay: View {
     }
 }
 
+// MARK: - Bounded inline tool details
+
+struct ToolInlineDetailsView: View {
+    @ObservedObject var block: AssistantBlock
+    let toolSnapshots: [ToolSnapshotItem]
+
+    private var inputPreview: String {
+        ToolDetailsDisplayPolicy.preview(block.toolInputArgs) ?? AppLocalized("No parameters recorded")
+    }
+
+    private var resultPreview: String {
+        if let preview = ToolDetailsDisplayPolicy.preview(block.content) { return preview }
+        if let id = block.toolUseId,
+           let snapshot = toolSnapshots.first(where: { $0.id == id }),
+           let preview = ToolDetailsDisplayPolicy.preview(snapshot.snapshot.text) { return preview }
+        switch block.toolStatus {
+        case .streaming, .running: return AppLocalized("Waiting for result")
+        default: return AppLocalized("No result recorded")
+        }
+    }
+
+    private func row(_ label: String, text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(AppLocalized(label))
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 62, alignment: .leading)
+            Text(text)
+                .font(.system(size: 11, design: .monospaced))
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(height: 28, alignment: .top)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            row("Tool Parameters", text: inputPreview)
+            row("Tool Result", text: resultPreview)
+        }
+        .foregroundStyle(ChatColors.primaryText.opacity(0.7))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(height: CGFloat(ToolDetailsDisplayPolicy.previewHeight), alignment: .top)
+        .background(Color(UIColor.systemGray6))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
 // MARK: - Tool Capsule View (unified pill for all tool types)
 
 struct ToolCapsuleView: View {
@@ -249,6 +377,7 @@ struct ToolCapsuleView: View {
     var browserPool: BrowserTabPool?
     var toolSnapshots: [ToolSnapshotItem] = []
     @Binding var detailBlock: AssistantBlock?
+    @AppStorage(ToolDetailsDisplayPolicy.settingsKey) private var showToolDetails = ToolDetailsDisplayPolicy.defaultValue
     @State private var dotsActive = false
     /// [T-tool-bg-suspended-hint] Drives the background-suspension info alert.
     @State private var showBgHintAlert = false
@@ -398,6 +527,17 @@ struct ToolCapsuleView: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: CGFloat(ToolDetailsDisplayPolicy.previewSpacing)) {
+            capsuleBody
+            if showToolDetails {
+                ToolInlineDetailsView(block: block, toolSnapshots: toolSnapshots)
+                    .onTapGesture { detailBlock = block }
+            }
+        }
+    }
+
+    // Keep the original Stop, tap, copy, Retry and memory-Undo capsule intact.
+    private var capsuleBody: some View {
         HStack {
             HStack(spacing: 8) {
                 // Status indicator / icon

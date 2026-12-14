@@ -41,7 +41,7 @@ def vm_fragments(vm, compact, persist, sse):
         'TARGET': resume.function(compact, '    func budgetCompactionTarget('),
     }
 
-def build():
+def build(source_only=False):
     sources = runtime.routing_sources(IOS)
     vm, fallback, sse, agent, raw, engine, persist = sources
     compact = resume.COMPACT.read_text()
@@ -50,6 +50,18 @@ def build():
     checks.update(resume.safety_review(vm, compact, persist))
     checks.update(resume.manual_and_divider_checks(vm, compact, persist))
     checks.update(runtime.contracts(engine, agent, raw))
+    # Complete output is owned by the live run; scope authorizes future requests
+    # and learning, not destruction of an already-complete answer. Retain all
+    # pairing/end/Stop gates, adapting only the historical learning veto.
+    complete = agent.split('let completeText =', 1)[1].split('continuation.finish(); return', 1)[0]
+    checks['all_complete_and_valid_before_notice'] = (all(x in complete for x in [
+        'guard !abnormalEnd, completeText || completeTools', 'guard await run.ownsTurn()',
+        'let scopeValid = await context.validate()', 'if scopeValid, await run.enabled(), let observation',
+        'context.verify(observation, count: reduced.after, run: run, continuation: true)',
+        'if scopeValid { recorded = await run.reportContinuation(', 'terminal = "restored"'])
+        and complete.count('guard await run.ownsTurn()') == 2
+        and complete.count('try Task.checkCancellation()') == 2
+        and 'guard valid else' not in complete)
     checks.update(runtime.routing_checks(*sources))
     automatic = resume.function(vm, '    private func resume(afterCompaction: Bool,')
     wrapper = resume.function(vm, '    private func runAgentLoop(resumingAt')
@@ -59,18 +71,27 @@ def build():
         'budget_captured_before_waits': 'let automaticTaskBudget = afterCompaction ? inheritedTaskBudget : nil' in automatic,
         'token_owned_cleanup_after_catch': 'if activeCompactionTaskToken == taskToken' in wrapper and wrapper.index('defer {') < wrapper.index('        do {'),
         'arm_requires_current_task_token': 'activeCompactionTaskToken == learnedTurnRunToken' in vm,
-        'reload_invalidates_before_read': persist.index('invalidateCompactionResume()') < persist.index('let dbMessages = await ChatStore.shared.loadMessages'),
+        'reload_invalidates_before_read': persist.index('suspendCompactionResumeForReload()') < persist.index('let dbMessages = await ChatStore.shared.loadMessages') and '|| hadLiveCompactionTask' in persist and persist.count('restoreCompactionResumeAfterReload()') == 2 and 'ProviderTaskHistoryFingerprint.make(agentHistory.prefix(ticket.historyCount)) == ticket.historyFingerprint' in vm,
         'recovery_and_handoff_budget_shared': 'guard taskBudget.takeRecovery()' in engine and 'ticket.taskBudget.takeHandoff()' in vm,
         'old_receipt_display_only': not any(x in resume.function(vm, '    func restoreTurnContinuationReceipts()') for x in ['resume(', 'canResume =', 'runAgentLoop(', 'armCompactionResume(']),
     })
+    if source_only:
+        return checks, '', {}
     actual_engine, branch = runtime.extract(engine, agent)
     support = runtime.FIXTURE.read_text().split('@MainActor\n@main struct TurnContinuationRuntime',1)[0]
     support = support.replace('/* ACTUAL_ENGINE */',actual_engine).replace('/* ACTUAL_BRANCH */',branch).replace('/* ACTUAL_CODEC */',codec)
-    # The only modified layer is the synthetic raw boundary / portable DTOs.
-    support = support.replace('var parts: [TestPart] = []\n}', 'var parts: [TestPart] = []\n    var dbMessageId: String? = nil\n    var reasoningContent: String? = nil\n    var reasoningEcho: String? = nil\n}')
-    support = support.replace('case text(String)', 'case text(String), imageData(Data)')
-    support = support.replace('case toolUse(String, String, String, Bool)','case toolUse(id: String, name: String, input: String, isError: Bool)')
-    support = support.replace('case toolResult(String, String, String, Bool, Data?, String?, String?, String?, Bool)', 'case toolResult(id: String, name: String, content: String, isError: Bool, Data? = nil, String? = nil, String? = nil, String? = nil, Bool = false)')
+    # Replace only the explicit synthetic DTO declarations: the product
+    # branch/engine and native tests remain verbatim and use real message types.
+    from capacity_native_extract_20261214 import product_types, history_fingerprint, scope_boundary
+    before = support.index('enum TestRole: Sendable {')
+    end = support.index('struct AgentToolDefinition:', before)
+    support = support[:before] + product_types() + '\n' + support[end:]
+    start = support.index('enum LLMError: Error, Sendable {')
+    end = support.index('enum ProviderChatAPIFormat:', start)
+    support = support[:start] + retry.declaration((IOS/'Providers/LLMError.swift').read_text(), 'enum LLMError:') + '\n' + support[end:]
+    support += '\n' + history_fingerprint() + '\n' + scope_boundary() + '\n'
+    support += retry.declaration((IOS/'Providers/ProviderCapacityRecovery.swift').read_text(), 'enum ProviderRequestFailure {') + '\n'
+    assert support.count('struct AgentMessage:') == 1 and support.count('enum ProviderTaskHistoryFingerprint {') == 1
     support = support.replace('var rejection = ProviderTurnLimitRejection(limit: 100)', 'var rejection = ProviderTurnLimitRejection(limit: 105)')
     support = support.replace('func error(_ value: String) {}','func error(_ value: String) {}\n    func warning(_ value: String) {}')
     support = support.replace('case oldTool, brokenNetwork, serverBusy','case oldTool, brokenNetwork, serverBusy, toolsThenError')
@@ -150,12 +171,13 @@ def logged_run(command, label, logs, result, timeout):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--require-native',action='store_true')
+    parser.add_argument('--source-only',action='store_true')
     parser.add_argument('--result',type=Path)
     parser.add_argument('--emit-harness',type=Path)
     args=parser.parse_args()
     result={'status':'BLOCKED','native':'NOTRUN','native_versions':{},'source_contracts':{},'swift_mutants':'NOTRUN','exit_code':1}
     try:
-        checks, source, fragments=build()
+        checks, source, fragments=build(source_only=(args.source_only and not args.require_native) or not shutil.which('swiftc'))
         result['source_contracts']=checks
         result['mutants_rejected']=mutation_checks(checks)
         result['fragments']={k:{'sha256':hashlib.sha256(v.encode()).hexdigest(),'lines':len(v.splitlines())} for k,v in fragments.items()}
@@ -164,7 +186,9 @@ def main():
         if args.emit_harness:
             args.emit_harness.parent.mkdir(parents=True,exist_ok=True);args.emit_harness.write_text(source)
         compiler=shutil.which('swiftc')
-        if not compiler:
+        if args.source_only and not args.require_native:
+            result.update(status='SOURCE_PASS',exit_code=0,reason='source extraction and mutation gates PASS; native explicitly NOTRUN')
+        elif not compiler:
             result['reason']='swiftc unavailable; source extraction and mutation checks are not Swift runtime proof'
         else:
             result['native'] = 'FAIL'

@@ -388,6 +388,26 @@ struct ChatMessageRow: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            messageBody
+            if message.role != .assistant, let notice = message.turnContinuationBlock {
+                TurnContinuationNoticeCard(block: notice) { detailBlock = notice }
+                    .padding(.horizontal, 16)
+            }
+        }
+        .sheet(item: $detailBlock) { block in
+            if block.turnContinuation != nil {
+                TurnContinuationNoticeDetailView(block: block)
+            } else {
+                ToolLiveSheet(toolBlocks: message.blocks.filter { $0.toolStatus != nil },
+                    initialIdx: message.blocks.filter({ $0.toolStatus != nil }).firstIndex(where: { $0.id == block.id }) ?? 0,
+                    toolSnapshots: toolSnapshots, browserPool: browserPool)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var messageBody: some View {
         switch message.role {
         case .user:
             if let callback = message.agentCallback {
@@ -633,7 +653,7 @@ struct ChatMessageRow: View {
             }
             .padding(.top, 4)
 
-            ForEach(message.blocks) { block in
+            ForEach(message.displayBlocks) { block in
                 AssistantBlockView(
                     block: block,
                     message: message,
@@ -782,13 +802,6 @@ struct ChatMessageRow: View {
                     }
                     .equatable()
                 }) 
-        }
-        .sheet(item: $detailBlock) { block in
-            // [T-agent-tool-sheet-unified] The agent block takes the same
-            // live sheet as every other tool.
-            ToolLiveSheet(toolBlocks: message.blocks.filter { $0.toolStatus != nil },
-                          initialIdx: message.blocks.filter({ $0.toolStatus != nil }).firstIndex(where: { $0.id == block.id }) ?? 0,
-                          toolSnapshots: toolSnapshots, browserPool: browserPool)
         }
     }
 
