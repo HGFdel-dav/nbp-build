@@ -24,9 +24,6 @@ concurrency:
 env:
   IOS_DEPLOYMENT_TARGET: '15.5'
   MINIS_GECKO_COMPAT_BUILD: '0'
-  # Compile the mature iSH translator; runtime signature checks still decide
-  # whether executable memory may be used on the installed device.
-  MINIS_ISH_ACCELERATION: 'runtime'
 
 jobs:
   preflight-linux:
@@ -352,7 +349,7 @@ jobs:
             deps/include
             deps/alpine-rootfs.tar.gz
             deps/resources
-          key: native-v64r-ios15.5-${{ runner.arch }}-${{ hashFiles('deps/build_*.sh', 'deps/rclone-mobile/**', 'deps/prepare_alpine_rootfs.sh', '.gitmodules', 'deps/acceleration-lock.json', 'deps/patches/**') }}
+          key: native-v64r-ios15.5-compat429-e6521d9-${{ runner.arch }}-${{ hashFiles('deps/build_*.sh', 'deps/rclone-mobile/**', 'deps/prepare_alpine_rootfs.sh', '.gitmodules') }}
       - name: Cache Swift packages (SPMCache)
         if: env.APP_MODE == 'build'
         uses: actions/cache@v4
@@ -368,9 +365,9 @@ jobs:
           path: |
             DerivedData/Build/Intermediates.noindex
             DerivedData/ModuleCache.noindex
-          key: derived-v64r-${{ runner.arch }}-${{ hashFiles('src/ios/Minis.xcodeproj/project.pbxproj', 'src/ios/Configs/**') }}-${{ github.sha }}
+          key: derived-v64r-compat429-${{ runner.arch }}-${{ hashFiles('src/ios/Minis.xcodeproj/project.pbxproj', 'src/ios/Configs/**') }}-${{ github.sha }}
           restore-keys: |
-            derived-v64r-${{ runner.arch }}-${{ hashFiles('src/ios/Minis.xcodeproj/project.pbxproj', 'src/ios/Configs/**') }}-
+            derived-v64r-compat429-${{ runner.arch }}-${{ hashFiles('src/ios/Minis.xcodeproj/project.pbxproj', 'src/ios/Configs/**') }}-
       - name: Install build tools
         if: env.APP_MODE == 'build'
         run: |
@@ -401,14 +398,9 @@ jobs:
           bash deps/build_ish.sh
           bash deps/prepare_alpine_rootfs.sh
           bash deps/build_rclone_ios.sh
-      - name: Verify actual runtime JIT library and startup guard
+      - name: Check build 429 terminal and iOS 15 permission baseline
         if: env.APP_MODE == 'build'
-        run: |
-          set -euo pipefail
-          # Cache hits must match the same permission-guarded native source too.
-          python3 scripts/prepare_ish_acceleration.py --mode runtime --apply
-          python3 scripts/test_ish_acceleration.py
-          python3 scripts/verify_ish_acceleration.py --native --result ci-evidence/batch428/jit-library.json
+        run: python3 scripts/verify_compat429.py
       - name: Prepare pinned Gecko engine and register project
         if: env.APP_MODE == 'build' && env.MINIS_GECKO_COMPAT_BUILD == '1'
         env:
@@ -484,6 +476,8 @@ jobs:
           trap 'rm -rf "$IPA_VERIFY_DIR"' EXIT
           unzip -q "$APP_IPA" -d "$IPA_VERIFY_DIR"
           codesign --verify --deep --strict "$IPA_VERIFY_DIR/Payload/Minis.app"
+          mkdir -p ci-evidence/batch429
+          python3 scripts/verify_compat429.py "$IPA_VERIFY_DIR/Payload/Minis.app" | tee ci-evidence/batch429/permissions.json
           test "$(/usr/libexec/PlistBuddy -c 'Print :MinisBuildNumber' "$IPA_VERIFY_DIR/Payload/Minis.app/Info.plist")" = "${APP_BUILD}"
           shasum -a 256 "$APP_IPA" > SHA256SUMS
           python3 scripts/ci_verify_lyrics_ipa.py "$APP_IPA" ipa-verification.json "$APP_BUILD"

@@ -71,8 +71,6 @@ struct RootfsManagementView: View {
                 MirrorsSectionView()
             }
 
-            RuntimeJITSettingsSection()
-
             Section("Actions") {
                 if !viewModel.isInstalled {
                     Button(action: { viewModel.install() }) {
@@ -189,97 +187,6 @@ struct RootfsManagementView: View {
             NavigationStack {
                 FileBrowserView(rootPath: RootfsManager.shared.dataPath, rootLabel: "/")
             }
-        }
-    }
-}
-
-private struct RuntimeJITSettingsSnapshot: Sendable {
-    let active: Bool
-    let needsRelaunch: Bool
-    let status: String
-    let detail: String
-    let engineReport: String
-}
-
-@MainActor
-private final class RuntimeJITSettingsModel: ObservableObject {
-    @Published var requested = ISHKernel.isRuntimeJITEnabled()
-    @Published var aojitRequested = ISHKernel.isAOJITEnabled()
-    @Published var snapshot: RuntimeJITSettingsSnapshot?
-    private var refreshing = false
-
-    func refresh() async {
-        guard !refreshing else { return }
-        refreshing = true
-        defer { refreshing = false }
-        let state = await Task.detached(priority: .utility) {
-            let native = ISHKernel.currentRuntimeJITState()
-            return RuntimeJITSettingsSnapshot(active: native.active, needsRelaunch: native.needsRelaunch,
-                status: native.status, detail: native.detail, engineReport: native.engineReport)
-        }.value
-        guard !Task.isCancelled else { return }
-        requested = ISHKernel.isRuntimeJITEnabled()
-        aojitRequested = ISHKernel.isAOJITEnabled()
-        snapshot = state
-    }
-
-    func setRuntime(_ value: Bool) {
-        ISHKernel.setRuntimeJITEnabled(value)
-        requested = ISHKernel.isRuntimeJITEnabled() // read back the saved value
-        Task { await refresh() }
-    }
-
-    func setAOJIT(_ value: Bool) {
-        ISHKernel.setAOJITEnabled(value)
-        aojitRequested = ISHKernel.isAOJITEnabled()
-        Task { await refresh() }
-    }
-}
-
-/// Settings never boot a container, attach a debugger, modify packages or relaunch.
-private struct RuntimeJITSettingsSection: View {
-    @StateObject private var model = RuntimeJITSettingsModel()
-    private let refreshTimer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
-
-    var body: some View {
-        Section("JIT / AOJIT") {
-            Toggle("Runtime JIT (saved preference)", isOn: Binding(
-                get: { model.requested }, set: { model.setRuntime($0) }))
-                .disabled(!ISHKernel.isRuntimeJITBuilt())
-            HStack {
-                Text("Actual runtime state")
-                Spacer()
-                Text(model.snapshot?.status ?? "Reading native state…")
-                    .font(.caption)
-                    .foregroundColor(model.snapshot?.active == true ? .green : .secondary)
-                    .multilineTextAlignment(.trailing)
-            }
-            if let state = model.snapshot {
-                Text(state.detail).font(.caption).foregroundColor(.secondary)
-                if state.needsRelaunch {
-                    Text("Saved for the next launch. Existing processes have not been recompiled; no relaunch is performed here.")
-                        .font(.caption).foregroundColor(.orange)
-                }
-            }
-            Toggle("AOJIT optimization (new blocks)", isOn: Binding(
-                get: { model.aojitRequested }, set: { model.setAOJIT($0) }))
-                .disabled(!ISHKernel.isAOJITBuilt())
-            if !ISHKernel.isAOJITBuilt() {
-                Text("AOJIT images are not linked in this build. The preference cannot accelerate a missing image; normal interpretation remains available.")
-                    .font(.caption).foregroundColor(.orange)
-            }
-            Text("AOJIT requires linked images with the engine's ABI and matching module bytes. A saved switch or matching package version is not proof of a hit. Rejected images are never executed.")
-                .font(.caption).foregroundColor(.secondary)
-            if let state = model.snapshot {
-                Text(state.engineReport).font(.system(.caption2, design: .monospaced))
-                    .textSelection(.enabled)
-            }
-            Button("Refresh native report") { Task { await model.refresh() } }
-        }
-        .task { await model.refresh() }
-        .onReceive(refreshTimer) { _ in Task { await model.refresh() } }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.ISHAccelerationDidChange)) { _ in
-            Task { await model.refresh() }
         }
     }
 }

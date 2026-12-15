@@ -7,7 +7,7 @@ import cm406_driver as d
 
 # Independent field fixture: exact upstream Git tree, not copied from production at runtime.
 L='deps/ish/deps/linux'
-PINS={'deps/ish':'8a61cd5d3a6e226d6a56cfd556123b8658225f69',
+PINS={'deps/ish':'e6521d9cfe9cd48f19917fc3b23aea622ba358b4',
       'deps/ish/deps/libapps':'b8cacae35e5b11d64bb736a053921c16ca7faf9e',
       'deps/ish/deps/libarchive':'fc6563f5130d8a7ee1fc27c0e55baef35119f26c',
       L:'8ec9bf17f89c6dba818f3ed2427de4223e78644a',

@@ -34,16 +34,8 @@ OUTPUT_RESOURCES="$SCRIPT_DIR/resources"
 
 # Build configuration
 BUILD_TYPE="${1:-release}"
-ARCHS="${CURRENT_ARCH:-${ARCHS:-arm64}}"
-IOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.5}"
-ACCELERATION_MODE="${MINIS_ISH_ACCELERATION:-off}"
-case "$ARCHS" in arm64|arm64e) ;; *) echo "Use one native App architecture: arm64 or arm64e" >&2; exit 78 ;; esac
-case "$ACCELERATION_MODE" in
-    off) JIT_ARGS=(-Djit=false -Djit_emit=false) ;;
-    runtime) JIT_ARGS=(-Djit=true -Djit_emit=true) ;;
-    aojit) JIT_ARGS=(-Djit=true -Djit_emit=false) ;;
-    *) echo "Unknown MINIS_ISH_ACCELERATION mode" >&2; exit 78 ;;
-esac
+ARCHS="arm64"
+IOS_DEPLOYMENT_TARGET="14.0"
 
 # Colors for output
 RED='\033[0;31m'
@@ -163,7 +155,7 @@ setup_cross_compile() {
 
     cat > "$CROSS_FILE" << EOF
 [binaries]
-c = ['clang', '-arch', '$ARCHS', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=$IOS_DEPLOYMENT_TARGET']
+c = ['clang', '-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=$IOS_DEPLOYMENT_TARGET']
 ar = 'ar'
 strip = 'strip'
 pkg-config = 'false'
@@ -225,14 +217,14 @@ build_ish() {
             -Dlog_handler=nslog \
             -Dkernel=ish \
             -Dengine=asbestos \
-            -Dguest_arch=arm64 "${JIT_ARGS[@]}"
+            -Dguest_arch=arm64
     else
         # Reconfigure both options: an existing build-ios/ from before
         # b_ndebug was introduced would otherwise keep asserts enabled.
         log_info "Meson already configured, reconfiguring..."
         meson configure "$BUILD_DIR" \
             --buildtype="$MESON_BUILDTYPE" \
-            -Db_ndebug="$MESON_NDEBUG" "${JIT_ARGS[@]}"
+            -Db_ndebug="$MESON_NDEBUG"
     fi
 
     # Build libraries
@@ -324,9 +316,9 @@ copy_outputs() {
     cp "$ISH_DIR"/kernel/arch/arm64/*.h "$OUTPUT_INCLUDE/ish/kernel/arch/arm64/" 2>/dev/null || true
 
     # Copy generated headers if exist
-    test -f "$BUILD_DIR/cpu-offsets.h" || log_error "Missing exact iSH generated recovery offsets"
-    cp "$BUILD_DIR/cpu-offsets.h" "$OUTPUT_INCLUDE/ish/"
-    cmp "$BUILD_DIR/cpu-offsets.h" "$OUTPUT_INCLUDE/ish/cpu-offsets.h" || log_error "Recovery offsets changed while copying"
+    if [ -f "$BUILD_DIR/cpu-offsets.h" ]; then
+        cp "$BUILD_DIR/cpu-offsets.h" "$OUTPUT_INCLUDE/ish/"
+    fi
 
     # Deps config
     if [ -f "$ISH_DIR/deps/config.h" ]; then
@@ -426,17 +418,6 @@ print_summary() {
 # Main
 # ============================================================================
 main() {
-    if [ "${1:-}" = "cancel" ]; then echo "CANCELLED: no inputs changed"; exit 130; fi
-    if [ "${1:-}" = "plan" ]; then
-        python3 "$SCRIPT_DIR/../scripts/prepare_ish_acceleration.py" --check --mode "$ACCELERATION_MODE"
-        exit $?
-    fi
-    if [ "$(uname -s)" != "Darwin" ]; then
-        echo "NOTRUN: native iOS libraries require the App's Apple/Xcode toolchain; no Linux iOS code generation" >&2
-        exit 78
-    fi
-    python3 -c 'import sys; v=tuple(map(int,sys.argv[1].split(".")[:2])); sys.exit(0 if v >= (15,5) else 78)' "$IOS_DEPLOYMENT_TARGET"
-    python3 "$SCRIPT_DIR/../scripts/prepare_ish_acceleration.py" --mode "$ACCELERATION_MODE" --apply
     echo ""
     echo "============================================================"
     echo "  iSH-ARM64 Static Library Builder for iOS"
