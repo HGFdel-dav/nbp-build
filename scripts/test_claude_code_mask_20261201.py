@@ -87,7 +87,10 @@ def wire_fixture(ref):
 def instance_codec():
  s=T['instance'];a=s.index('struct ProviderInstance:');end=s.index('    /// Returns customUserAgent',a)
  body=s[a:end]+'\n'+decl(s,'    var subscriptionAccountSlots:')+'\n'+decl(s,'    func ownsSubscriptionSlot(')+'\n}\n'
- return decl(s,'enum ImageEndpointMode:')+'\n'+decl(T['chat'],'enum ProviderChatAPIMode:')+'\n'+body
+ # Both the SQLite and the UI fixture compile the real ProviderInstance.
+ # Its compatibility property now depends on the production enum and SHA256.
+ compat=decl(T['chat'],'enum ProviderResponsesCompatibility:')
+ return '\n'.join(['import CryptoKit',decl(s,'enum ImageEndpointMode:'),decl(T['chat'],'enum ProviderChatAPIMode:'),compat,body])
 
 def storage_fixture():
  s=T['instance'];db=T['db'];store=T['store'];text=(FIX/'claude_code_mask_storage_support_20261201.swift').read_text()
@@ -158,6 +161,19 @@ def run(cmd,log,timeout=180):
   try:return subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT,timeout=timeout).returncode
   except subprocess.TimeoutExpired:return 124
 
+def compile_fixture(cmd, log, timeout):
+ # Preserve first compiler errors without dumping source or runtime output.
+ rc=run(cmd,log,timeout)
+ if rc:
+  print(f'{log.name}: compiler exit {rc}',flush=True)
+  count=0
+  with log.open(errors='replace') as lines:
+   for line in lines:
+    if 'error:' in line and not line.lstrip().startswith('|'):
+     print(line.rstrip()[:500],flush=True);count+=1
+     if count==12:break
+ return rc
+
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--evidence',type=Path);p.add_argument('--require-native',action='store_true');p.add_argument('--sdk-reference',type=Path);a=p.parse_args()
  E=a.evidence or Path(tempfile.mkdtemp(prefix='claude-code-mask-'));E.mkdir(parents=True,exist_ok=True)
@@ -176,6 +192,10 @@ def main():
  cc=shutil.which('swiftc');can_native=bool(cc and platform.system()=='Darwin')
  ref=reference(a.sdk_reference,E,fetch=can_native)
  sources={'storage':storage_fixture(),'ui':ui_fixture()}
+ for name,text in sources.items():
+  assert 'import CryptoKit\n' in text and text.count('enum ProviderResponsesCompatibility:')==1,name
+  assert decl(T['chat'],'enum ProviderResponsesCompatibility:') in text,name
+  assert decl(T['instance'],'    var effectiveResponsesCompatibility:') in text,name
  if ref:sources['wire']=wire_fixture(ref)
  for name,text in sources.items():(E/(name+'.swift')).write_text(text)
  result={'source_checks':checks,'portable_sql':sql_result,'static_mutants':negatives,'source_sha256':{n:hashlib.sha256(T[k].encode()).hexdigest() for k,n in NAMES.items()},'native_runs':[],'native_UI_typecheck':'NOT_RUN','native_UI_runtime':False,'real_network':False,'device_mutation':False,'SDK_codecs_generated':ref is not None,'native_status':'NOT_RUN'}
@@ -186,7 +206,7 @@ def main():
  # production constructors/resolver/SQL; no URLSession/model traffic occurs.
  for name in ['wire','storage']:
   path=E/(name+'.swift');exe=E/name
-  compiled=run([cc,'-swift-version','5','-parse-as-library',str(path),'-o',str(exe)],E/(name+'-compile.log'),240)
+  compiled=compile_fixture([cc,'-swift-version','5','-parse-as-library',str(path),'-o',str(exe)],E/(name+'-compile.log'),240)
   row={'name':name,'compile_exit':compiled,'runtime_exits':[]};result['native_runs'].append(row);save()
   assert compiled==0,(name,'compile failed')
   arguments=[[],['--oauth-configured']] if name=='wire' else [[]]
@@ -201,13 +221,13 @@ def main():
   ('lost-restart-flag','storage','instance.claudeCodeClientMask = try flag(in: object(extras)) ?? false','instance.claudeCodeClientMask = false')]:
   text=sources[base];assert old in text
   path=E/(name+'.swift');path.write_text(text.replace(old,new,1));exe=E/name
-  compiled=run([cc,'-swift-version','5','-parse-as-library',str(path),'-o',str(exe)],E/(name+'-compile.log'),240)
+  compiled=compile_fixture([cc,'-swift-version','5','-parse-as-library',str(path),'-o',str(exe)],E/(name+'-compile.log'),240)
   executed=run([str(exe)],E/(name+'-run.log'),60) if compiled==0 else None
   result['native_runs'].append({'name':name,'compile_exit':compiled,'runtime_exit':executed,'expected':'assertion_failure_after_successful_compile'});save()
   assert compiled==0 and executed in (-4,-5,-6,132,133,134),(name,compiled,executed)
  xcrun=shutil.which('xcrun');assert xcrun
  sdk=subprocess.check_output([xcrun,'--sdk','iphoneos','--show-sdk-path'],text=True).strip()
- rc=run([cc,'-swift-version','5','-typecheck','-sdk',sdk,'-target','arm64-apple-ios15.5',str(E/'ui.swift')],E/'ui-typecheck.log',240)
+ rc=compile_fixture([cc,'-swift-version','5','-typecheck','-sdk',sdk,'-target','arm64-apple-ios15.5',str(E/'ui.swift')],E/'ui-typecheck.log',240)
  result['native_UI_typecheck']={'exit':rc,'sdk':sdk,'deployment':'iOS15.5','device_runtime':False};save();assert rc==0
  result.update(native_status='PASS: actual bodies, synthetic accounts; no device or live API evidence',exit=0);save();print(json.dumps(result,ensure_ascii=False));return 0
 

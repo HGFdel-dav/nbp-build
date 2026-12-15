@@ -1610,9 +1610,11 @@ final class OpenAIProvider: LLMProvider {
                 identityRetry: identityRetry) {
                 logger.warning("[RequestFailureDiag] \(line)")
                 // Same failure-only cancellation/rate gate as the existing diagnostic.
-                logger.warning("[ResponsesCompatibilityDiag] \(ProviderResponsesCompatibility.diagnostic(mode: responsesCompatibilityMode,
-                    applied: compatibilityApplied || codexRequest != nil, ua: compatibilityUASource, scope: codexRequest?.scope ?? standardResponsesScope(),
-                    status: response?.statusCode, body: responseBody))")
+                let compatibilityLine = ProviderResponsesCompatibility.diagnostic(
+                    mode: responsesCompatibilityMode, applied: compatibilityApplied || codexRequest != nil,
+                    ua: compatibilityUASource, scope: codexRequest?.scope ?? standardResponsesScope(),
+                    status: response?.statusCode, body: responseBody)
+                logger.warning("[ResponsesCompatibilityDiag] \(compatibilityLine)")
             }
         }
         do {

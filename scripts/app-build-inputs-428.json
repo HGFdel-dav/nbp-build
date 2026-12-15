@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "build": 428,
-  "parent": "a37a8ce51de8e8e6a9a73fa817ba4de6a8ad3de5",
+  "parent": "7fc6054bfb7b026fba10f36cdc7be057a07d4cfa",
   "excluded_manifest_path": "scripts/app-build-inputs-428.json",
   "files": {
     ".gitattributes": {
@@ -11532,7 +11532,7 @@
     "scripts/test_claude_code_mask_20261201.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "7428ba48239bfbff236862e26872302805c3b0ea"
+      "git_blob": "30bd408b626b111c94e5beb6708860ef8a5c364e"
     },
     "scripts/test_cm406_browser_envelope.py": {
       "mode": "100644",
@@ -11607,7 +11607,7 @@
     "scripts/test_codex_projection_20261214.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "4007228ee99bd4984bb60b06047597fecf705962"
+      "git_blob": "3064bb185bd9fec879a898a8de14ebd5a0bf1975"
     },
     "scripts/test_codex_switch_20261214.py": {
       "mode": "100644",
@@ -12412,7 +12412,7 @@
     "scripts/test_provider_consumption_20261117.py": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "63e060b26555418e5903ebb0eeed680062d6668a"
+      "git_blob": "a8843ab676282bee9274c016f18349ce0025e61f"
     },
     "scripts/test_provider_currency_160651.py": {
       "mode": "100644",
@@ -20257,7 +20257,7 @@
     "src/ios/Providers/OpenAI/OpenAIProvider.swift": {
       "mode": "100644",
       "kind": "blob",
-      "git_blob": "64b8522d8819ad6fec0d3fca56a4a314526b622b"
+      "git_blob": "434cd248d12ebd95975f5694b5c09b8c3cac0471"
     },
     "src/ios/Providers/OpenAI/OpenCodeChannel.swift": {
       "mode": "100644",

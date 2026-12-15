@@ -19,6 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 P = ROOT / 'src/ios'
 A = (P / 'Providers/AgentProvider.swift').read_text()
 CHAT_API = (P / 'Providers/ProviderChatAPI.swift').read_text()
+CAPACITY = (P / 'Providers/ProviderCapacityRecovery.swift').read_text()
+TURN = (P / 'Providers/ProviderTurnCompaction.swift').read_text()
+OPENAI = (P / 'Providers/OpenAI/OpenAIProvider.swift').read_text()
 M = (P / 'Providers/ProviderMultiKeys.swift').read_text()
 F = (P / 'Agent/Chat/AIChatViewModel+ProviderFactory.swift').read_text()
 L = (P / 'Providers/LLMProviderFactory.swift').read_text()
@@ -41,6 +44,18 @@ def top(text, marker):
 def boundary(text, start, end):
     first = text.index(start)
     return text[first:text.index(end, first)]
+
+def turn_event_boundary():
+    # This fixture drives streams, not the whole compaction engine. Use the
+    # production task-local identity, lock, flag and actual event methods.
+    run = top(TURN, 'final class ProviderTurnRun:')
+    lines = run.splitlines()
+    fields = ['    @TaskLocal static var current: ProviderTurnRun?',
+              '    private let lock = NSLock()', '    private var streamEvents = false']
+    for field in fields:
+        assert lines.count(field) == 1, field
+    return '\n'.join([lines[0], *fields, decl(run, '    func noteStreamEvent('),
+                      decl(run, '    func hasStreamEvents('), '}'])
 
 def harness():
     # This contains real consumed/resolveCurrent/runAutomatic/refreshRow,
@@ -66,11 +81,16 @@ def harness():
     base += '\n' + top(M, 'enum MultiKeyStrategy:')
     # Agent workers now carry a task-local format-correction budget. Keep the
     # real worker implementation; do not replace it with a plain Task in tests.
+    # The production worker and failure classifier must see the same format,
+    # numeric limit, terminal-error and task ownership types as the app.
+    base += '\n' + top(CHAT_API, 'enum ProviderChatAPIFormat:')
+    base += '\n' + top(CHAT_API, 'enum ProviderChatAPIError:')
+    base += '\n' + top(CHAT_API, 'struct ProviderChatAPINoReplayFailure:')
+    base += '\n' + top(CHAT_API, 'struct ProviderClientAdmissionRejection:')
+    base += '\n' + top(CAPACITY, 'enum ProviderCapacityNumbers {')
+    base += '\n' + turn_event_boundary()
     base += '\n' + top(CHAT_API, 'final class ProviderChatAPIBudget:')
-    # The real worker forwards explicit turn-limit rejection without key rotation.
-    # Include its real Foundation-only error declaration, not a dummy replacement.
-    turn = (P / 'Providers/ProviderTurnCompaction.swift').read_text()
-    base += '\n' + top(turn, 'struct ProviderTurnLimitRejection:')
+    base += '\n' + top(TURN, 'struct ProviderTurnLimitRejection:')
     base += '\n' + top(CHAT_API, 'struct ProviderContextCapacityRejection:')
     base += '\n' + A[A.index('// MARK: - Protocol'):]
     helpers = support()
@@ -96,7 +116,14 @@ def harness():
     return base + (FIX / 'provider_consumption_behavior_20261117.swift').read_text()
 
 def support():
-    return (FIX / 'provider_consumption_support_20261117.swift').read_text()
+    # The real factory assigns its optional session closure to the concrete
+    # provider. Copy just that stored property into the synthetic transport.
+    text = (FIX / 'provider_consumption_support_20261117.swift').read_text()
+    empty = 'final class OpenAIProvider: SyntheticLLMProvider, @unchecked Sendable {}'
+    field, = [line for line in OPENAI.splitlines()
+              if line.startswith('    var codexCompatibilitySessionResolver:')]
+    assert text.count(empty) == 1
+    return text.replace(empty, empty[:-1] + '\n' + field + '\n}', 1)
 
 def manager():
     skeleton = (FIX / 'provider_consumption_manager_20261117.swift').read_text()
@@ -115,6 +142,23 @@ def manager():
     return skeleton.replace('// PRODUCTION MEMBERS', '\n'.join(public(extract(marker)) for marker in markers))
 
 class SourceContracts(unittest.TestCase):
+    def test_current_worker_dependencies(self):
+        text = harness()
+        self.assertIn('import CoreFoundation\n', text)
+        for source, marker in [(CHAT_API, 'enum ProviderChatAPIFormat:'),
+                               (CHAT_API, 'enum ProviderChatAPIError:'),
+                               (CHAT_API, 'struct ProviderChatAPINoReplayFailure:'),
+                               (CHAT_API, 'struct ProviderClientAdmissionRejection:'),
+                               (CAPACITY, 'enum ProviderCapacityNumbers {')]:
+            self.assertEqual(text.count(marker), 1, marker)
+            self.assertIn(top(source, marker), text)
+        self.assertEqual(text.count('final class ProviderTurnRun:'), 1)
+        self.assertIn('@TaskLocal static var current: ProviderTurnRun?', text)
+        self.assertIn(decl(TURN, '    func noteStreamEvent('), text)
+        self.assertIn('var codexCompatibilitySessionResolver: (@Sendable () -> String?)?',
+                      top(text, 'final class OpenAIProvider:'))
+        self.assertIn('p.codexCompatibilitySessionResolver = resolveSessionId', text)
+
     def test_production_extraction_is_exact(self):
         text = harness()
         for marker in ['func recordSuccess(lease:', 'func notifyQuotaSuccess(', 'func reportQuotaSuccess(',

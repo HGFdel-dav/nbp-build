@@ -14,6 +14,22 @@ def fixture():
  assert digest(raw)==SHA,'Unreviewed Codex-switch frozen fixture'
  data=json.loads(raw);assert data['parent']==BASE and data['prior_fixture_sha256']==OLD_SHA
  assert set(data['files'])=={'src/ios/Providers/OpenAI/OpenAIProvider.swift','src/ios/Providers/OpenAI/OpenAIAgentProvider.swift'}
+ # Leave the frozen wire fixture unchanged. Overlay exactly one parse-only
+ # repair on its current side; the inverse and all older hashes stay pinned.
+ row=data['files']['src/ios/Providers/OpenAI/OpenAIProvider.swift']
+ assert row['current_sha256']=='81ba4b2bfc70f3a8883ce96f71e321c2d2ae0333f759ee6b724b9a1686b52d6f'
+ previous=r'''                logger.warning("[ResponsesCompatibilityDiag] \(ProviderResponsesCompatibility.diagnostic(mode: responsesCompatibilityMode,
+                    applied: compatibilityApplied || codexRequest != nil, ua: compatibilityUASource, scope: codexRequest?.scope ?? standardResponsesScope(),
+                    status: response?.statusCode, body: responseBody))")'''
+ repaired=r'''                let compatibilityLine = ProviderResponsesCompatibility.diagnostic(
+                    mode: responsesCompatibilityMode, applied: compatibilityApplied || codexRequest != nil,
+                    ua: compatibilityUASource, scope: codexRequest?.scope ?? standardResponsesScope(),
+                    status: response?.statusCode, body: responseBody)
+                logger.warning("[ResponsesCompatibilityDiag] \(compatibilityLine)")'''
+ hunk,=[h for h in row['hunks'] if previous in h[0]]
+ assert hunk[0].count(previous)==1
+ hunk[0]=hunk[0].replace(previous,repaired,1)
+ row['current_sha256']='ed22a209974eb52e3fba955920b2b790dd7ad229d78f6e29230592da7f08a923'
  return data
 
 def project_codex428(path,text,*,check_file=True):
