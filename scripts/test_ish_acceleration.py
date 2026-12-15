@@ -126,7 +126,16 @@ return 0;
         self.assertIn('nativeActive', host)
         self.assertIn('[ISHKernel applyRuntimeJITEnvironment]', kernel)
         self.assertIn('[ISHKernel applyAOJIT]', kernel)
-        self.assertIn('ISHAccelerationDidChangeNotification', header + screen)
+        # The Objective-C constant remains valid in the header, but Swift
+        # imports it as a member of NSNotification.Name. Check both endpoints.
+        self.assertIn('extern NSNotificationName const ISHAccelerationDidChangeNotification;', header)
+        self.assertIn('ISHAccelerationDidChangeNotification = @"ISHAccelerationDidChange";', host)
+        self.assertIn('postNotificationName:ISHAccelerationDidChangeNotification object:nil', host)
+        self.assertNotIn('ISHAccelerationDidChangeNotification', screen)
+        listener = ('.onReceive(NotificationCenter.default.publisher(for: '
+                    'NSNotification.Name.ISHAccelerationDidChange)) { _ in '
+                    'Task { await model.refresh() } }')
+        self.assertEqual(' '.join(screen.split()).count(listener), 1)
         self.assertIn('requested = ISHKernel.isRuntimeJITEnabled()', screen)
         self.assertIn('.disabled(!ISHKernel.isAOJITBuilt())', screen)
         self.assertIn('AOJIT images are not linked', screen)

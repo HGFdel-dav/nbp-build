@@ -278,7 +278,7 @@ private struct RuntimeJITSettingsSection: View {
         }
         .task { await model.refresh() }
         .onReceive(refreshTimer) { _ in Task { await model.refresh() } }
-        .onReceive(NotificationCenter.default.publisher(for: ISHAccelerationDidChangeNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.ISHAccelerationDidChange)) { _ in
             Task { await model.refresh() }
         }
     }
