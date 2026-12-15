@@ -356,34 +356,72 @@ def native_source():
           '  func checkCalls(_ value: [String], _ expected: [String], _ id: String) { precondition(value == expected, id); assertions += 1 }',
           '  let vm = AIChatViewModel()']
     def check(expr,expected,label):code.append('  check('+expr+', '+str(expected).lower()+', '+swift_string(label)+')')
-    for i,c in enumerate(CASES):
-        name='c'+str(i)
-        expr='String(repeating: "x", count: 65537)' if 'command_repeat' in c else swift_string(c['command'])
-        code.append('  let '+name+' = '+expr)
-        for func,expected in [('MiniSightSignal.hostCommandAnalysis('+name+').isComplete',c['complete']),
-                              ('MiniSightSignal.requiresHostApproval('+name+')',c['requiresHostApproval']),
-                              ('MiniSightSignal.isMCPRunCommandOnly('+name+')',c['runCommandOnly']),
-                              ('HostAccessPermission.isDangerous('+name+')',c['requiresHostApproval']),
-                              ('HostAccessPermission.isReadOnlyShell('+name+')',c['legacyReader']),
-                              ('HostAccessPermission.needsApproval(for: '+name+')',c['requiresHostApproval'] and not c['legacyReader'])]:
-            check(func,expected,c['id']+' '+func.split('(')[0])
-        if c['invocations'] is not None:
-            arr='['+', '.join(swift_string(x) for x in c['invocations'])+']'
-            code.append('  checkCalls(MiniSightSignal.hostCommandAnalysis('+name+').invocations, '+arr+', '+swift_string(c['id']+' invocations')+')')
-    # Both ACTUAL async gate bodies, with a refusing prompt dependency, exercise
-    # master OFF, opt-in OFF, missing first ack and acknowledged opt-in ON.
-    for phase,(master,opt,ack) in enumerate([(False,True,True),(True,False,True),(True,True,False),(True,True,True)]):
-        code += ['  fixtureDefaults.set('+str(master).lower()+', forKey: HostAccessPermission.key)',
-                 '  fixtureDefaults.set('+str(opt).lower()+', forKey: HostAccessPermission.commandExecutionAlwaysAllowKey)',
-                 '  fixtureDefaults.set('+str(ack).lower()+', forKey: HostAccessPermission.commandExecutionWarningAcknowledgedKey)']
-        for i,c in enumerate(CASES):
-            name='c'+str(i);needs=c['requiresHostApproval'] and not c['legacyReader']
-            skip=master and opt and ack and c['runCommandOnly'];allowed=not needs or skip
-            prompt=needs and master and not skip
-            for entry in ['MCPApprovalDialog.confirm','vm.mcpApprovalGateAllows']:
-                code.append('  MCPApprovalDialog.promptCount = 0')
-                check('await '+entry+'('+name+')',allowed,str(phase)+' '+c['id']+' '+entry)
-                check('MCPApprovalDialog.promptCount == '+str(int(prompt)),True,'prompt-count '+str(phase)+' '+c['id']+' '+entry)
+    # Avoid asking swiftc to lower 568 copies of the same async calls in one
+    # state machine. Keep expected results as independent data from cases.json.
+    phases=[(False,True,True),(True,False,True),(True,True,False),(True,True,True)]
+    rows=[]
+    for c in CASES:
+        needs=c['requiresHostApproval'] and not c['legacyReader']
+        expected=[]
+        for master,opt,ack in phases:
+            skip=master and opt and ack and c['runCommandOnly']
+            expected.append(dict(allowed=not needs or skip,prompts=int(needs and master and not skip)))
+        repeat=c.get('command_repeat')
+        if repeat: assert c['command']=='x'*65537
+        rows.append(dict(id=c['id'],command=None if repeat else c['command'],complete=c['complete'],
+                         required=c['requiresHostApproval'],only=c['runCommandOnly'],reader=c['legacyReader'],
+                         needs=needs,invocations=c['invocations'],expected=expected))
+    assert len(rows)==len({x['id'] for x in rows})==71
+    assert sum(x['invocations'] is not None for x in rows)==66
+    payload=base64.b64encode(json.dumps(dict(rows=rows,phases=phases),separators=(',',':')).encode()).decode()
+    code += ['''  struct Expected: Decodable { let allowed: Bool; let prompts: Int }
+  struct Row: Decodable {
+    let id: String
+    let command: String?
+    let complete, required, only, reader, needs: Bool
+    let invocations: [String]?
+    let expected: [Expected]
+    var input: String { command ?? String(repeating: "x", count: 65537) }
+  }
+  struct Matrix: Decodable { let rows: [Row]; let phases: [[Bool]] }
+  let encoded = "'''+payload+'''"
+  let table = try! JSONDecoder().decode(Matrix.self, from: Data(base64Encoded: encoded)!)
+  precondition(table.rows.count == 71 && table.phases.count == 4)
+  precondition(Set(table.rows.map { $0.id }).count == 71)
+  for row in table.rows {
+    let command = row.input
+    check(MiniSightSignal.hostCommandAnalysis(command).isComplete, row.complete, row.id + " complete")
+    check(MiniSightSignal.requiresHostApproval(command), row.required, row.id + " required")
+    check(MiniSightSignal.isMCPRunCommandOnly(command), row.only, row.id + " only")
+    check(HostAccessPermission.isDangerous(command), row.required, row.id + " dangerous")
+    check(HostAccessPermission.isReadOnlyShell(command), row.reader, row.id + " read-only")
+    check(HostAccessPermission.needsApproval(for: command), row.needs, row.id + " needs")
+    if let calls = row.invocations {
+      checkCalls(MiniSightSignal.hostCommandAnalysis(command).invocations, calls, row.id + " invocations")
+    }
+  }
+  precondition(assertions == 492)
+  for (phase, flags) in table.phases.enumerated() {
+    precondition(flags.count == 3)
+    fixtureDefaults.set(flags[0], forKey: HostAccessPermission.key)
+    fixtureDefaults.set(flags[1], forKey: HostAccessPermission.commandExecutionAlwaysAllowKey)
+    fixtureDefaults.set(flags[2], forKey: HostAccessPermission.commandExecutionWarningAcknowledgedKey)
+    for row in table.rows {
+      precondition(row.expected.count == 4)
+      let command = row.input
+      let expected = row.expected[phase]
+      let label = String(phase) + " " + row.id
+      MCPApprovalDialog.promptCount = 0
+      let directResult = await MCPApprovalDialog.confirm(command)
+      check(directResult, expected.allowed, label + " confirm")
+      check(MCPApprovalDialog.promptCount == expected.prompts, true, label + " confirm count")
+      MCPApprovalDialog.promptCount = 0
+      let vmResult = await vm.mcpApprovalGateAllows(command)
+      check(vmResult, expected.allowed, label + " gate")
+      check(MCPApprovalDialog.promptCount == expected.prompts, true, label + " gate count")
+    }
+    precondition(assertions == 492 + (phase + 1) * 284)
+  }''']
     code += ['  let direct = '+swift_string("mcp call run_command '{\"command\":\"sh -c true\"}'"),
              '  let opaque = '+swift_string('/tmp/opaque.sh'),
              '  HostAccessPermission.setEnabled(false)',
@@ -425,6 +463,7 @@ def native_source():
              '    withUnsafeCurrentTask { $0?.cancel() }',
              '    return await vm.mcpApprovalGateAllows(direct)', '  }']
     check('await cancelledSecond.value',False,'task cancelled before second gate')
+    code.append('  precondition(assertions == 1642, "incomplete approval matrix")')
     code += ['  print("APPROVAL428_NATIVE_PASS assertions=\\(assertions); POLICY_ONLY; UI_NOTRUN")',' }','}']
     return '\n'.join(code)+'\n'
 
@@ -489,7 +528,12 @@ def main():
     p.add_argument('--result',type=Path)
     args=p.parse_args()
     result=offline();native=native_source()
-    result['native_fixture_assertions']=native.count('\n  check(')+native.count('\n  checkCalls(')
+    # Count logical checks, not the number of call sites in a loop.
+    boundary=native.split('  let direct = ',1)[1].count('\n  check(')
+    assert boundary==14 and result['state_checks_total']==1136
+    result['native_fixture_assertions']=len(CASES)*(6+4*2*2)+sum(c['invocations'] is not None for c in CASES)+boundary
+    assert result['native_fixture_assertions']==1642
+    result['native_fixture_sha256']=hashlib.sha256(native.encode()).hexdigest()
     result['production_extraction_sha256']={
         'signal_policy':hashlib.sha256(S[S.index('    struct HostCommandAnalysis {'):S.index('    @discardableResult\n    func begin(')].encode()).hexdigest(),
         'host_permission':hashlib.sha256(P[P.index('enum HostAccessPermission {'):P.index('\nenum PluginProjectStatus:')].encode()).hexdigest(),
@@ -511,16 +555,34 @@ def main():
         else:
             with tempfile.TemporaryDirectory(prefix='approval428-native-') as d:
                 f=Path(d)/'main.swift';out=Path(d)/'fixture';f.write_text(native)
-                compiled=subprocess.run([swift,'-swift-version','5','-parse-as-library',str(f),'-o',str(out)],capture_output=True,text=True,timeout=180)
-                print(compiled.stdout,end='');print(compiled.stderr,end='',file=sys.stderr)
-                result['native_compile_exit']=compiled.returncode
-                if compiled.returncode:result['native_status']='FAIL_COMPILE';code=1
-                else:
-                    ran=subprocess.run([str(out)],capture_output=True,text=True,timeout=120)
-                    print(ran.stdout,end='');print(ran.stderr,end='',file=sys.stderr)
-                    result['native_run_exit']=ran.returncode
-                    result['native_status']='PASS_POLICY_ONLY' if ran.returncode==0 else 'FAIL_RUN'
-                    code=max(code,1 if ran.returncode else 0)
+                # Preserve the original phase limits. Fail closed if either
+                # process times out or a partial run emits no valid receipt.
+                for stage,command,limit in [('compile',[swift,'-swift-version','5','-parse-as-library',str(f),'-o',str(out)],180),
+                                            ('run',[str(out)],120)]:
+                    result['native_status']='RUNNING_'+stage.upper()
+                    if args.result:
+                        args.result.parent.mkdir(parents=True,exist_ok=True)
+                        args.result.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
+                    print('APPROVAL428_NATIVE_STAGE',stage,'timeout',limit,flush=True)
+                    try:
+                        proc=subprocess.run(command,capture_output=True,text=True,timeout=limit)
+                    except subprocess.TimeoutExpired as error:
+                        result.update(native_status='TIMEOUT_'+stage.upper(),timeout_seconds=limit)
+                        code=124
+                        print('APPROVAL428_NATIVE_TIMEOUT',stage,limit,file=sys.stderr)
+                        if error.stderr:
+                            tail=error.stderr[-2500:]
+                            print(tail.decode(errors='replace') if isinstance(tail,bytes) else tail,file=sys.stderr)
+                        break
+                    print(proc.stdout,end='');print(proc.stderr,end='',file=sys.stderr)
+                    result['native_'+stage+'_exit']=proc.returncode
+                    if proc.returncode:
+                        result['native_status']='FAIL_'+stage.upper();code=1;break
+                    if stage=='run':
+                        receipt='APPROVAL428_NATIVE_PASS assertions=1642; POLICY_ONLY; UI_NOTRUN'
+                        if proc.stdout.splitlines().count(receipt)!=1:
+                            result['native_status']='FAIL_RECEIPT';code=1;break
+                        result['native_status']='PASS_POLICY_ONLY'
     result['exit_code']=code
     if args.result:
         args.result.parent.mkdir(parents=True,exist_ok=True);args.result.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
