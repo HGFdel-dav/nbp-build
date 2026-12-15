@@ -105,16 +105,15 @@ class SignalScope(unittest.TestCase):
         self.assertIn('activities.isEmpty, stateGeneration == generation, shownAt != nil', body)
 
 
-class ApprovalBridgeContracts(unittest.TestCase):
-    def test_single_request_and_cancel_are_fail_closed(self):
+class IndicatorContracts(unittest.TestCase):
+    def test_waiting_is_not_approval(self):
         bridge = (ROOT / 'src/ios/Views/Settings/MiniSightConfirm.swift').read_text()
-        self.assertIn('while busy {', bridge)
-        self.assertIn('Task.isCancelled', bridge)
-        self.assertIn('guard !Task.isCancelled', bridge)
-        self.assertIn('cancelPet(id, directory: dir)', bridge)
-        self.assertIn('confirm-cancel.txt', bridge)
-        self.assertIn('Self.cancelNote', bridge)
-        self.assertIn('try? FileManager.default.removeItem(at: resultURL)', bridge)
+        self.assertNotIn('MiniSightConfirmBridge', bridge + TOOLS)
+        self.assertNotIn('confirm.json', bridge)
+        self.assertNotIn('.pendingApproval', TOOLS + SIGNAL)
+        self.assertIn('pendingApprovalCount: 0,', SIGNAL)
+        self.assertIn('pendingApproval: false,', SIGNAL)
+        self.assertIn('if self.userDidCancel { throw CancellationError() }', TOOLS)
 
 
 class FunnelWiring(unittest.TestCase):

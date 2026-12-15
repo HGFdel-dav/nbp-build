@@ -429,49 +429,14 @@ extension AIChatViewModel {
                 break
             }
 
-            // One complete invocation analysis for main and helper sessions.
-            // Unknown syntax/executors still ask; quoted tool names are data.
-            let needsHostApproval = HostAccessPermission.needsApproval(for: command)
-            var individuallyApprovedHostCommand = false
-            let autoApproveMCPRunCommand = HostAccessPermission.shouldSkipCommandExecutionConfirmation(for: command)
-            if needsHostApproval && !HostAccessPermission.isEnabled {
-                let msg = "Error: 这条会改设备（终端/写文件/装卸/改系统设置），主机权限未开启。只读和点击操作不受影响。要执行请到 设置 → MCP 集成 → Minis 内置工具 打开「允许 AI 操作手机」。"
-                ctLogger.info("[HostAccess] blocked dangerous MCP command: master switch off")
-                toolOutput = msg
-                toolSuccess = false
-                if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                    messages[msgIdx].blocks[blockIdx].content = msg
-                }
-                break
-            }
-
-            // [T-minisight-approval-lifecycle] One owned token spans approval,
-            // permission/delay waits and execution. No executing/recording bit
-            // is set until we enter the executor. Never acquire before repair,
-            // preflight, cancellation checks or a disabled host-access gate.
+            // One owned indicator token spans official permission/delay waits
+            // and execution in both main and helper sessions. Visibility never
+            // grants permission; executing/recording starts only at dispatch.
             try Task.checkCancellation()
+            if self.userDidCancel { throw CancellationError() }
             let sightToken = MiniSightSignal.shouldSignal(tool: tu.name, args: argsJson)
                 ? MiniSightSignal.shared.begin(phase: .waiting, tool: tu.name, args: argsJson) : nil
             defer { if let sightToken { MiniSightSignal.shared.end(sightToken) } }
-
-            if needsHostApproval && !autoApproveMCPRunCommand {
-                if let sightToken { MiniSightSignal.shared.update(sightToken, phase: .pendingApproval) }
-                let approved = await MiniSightConfirmBridge.confirm(command: command)
-                try Task.checkCancellation()
-                if self.userDidCancel { throw CancellationError() }
-                if !approved {
-                    let msg = "Error: 用户拒绝了这条主机命令，未执行。"
-                    ctLogger.info("[HostAccess] user denied dangerous MCP command")
-                    toolOutput = msg
-                    toolSuccess = false
-                    if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                        messages[msgIdx].blocks[blockIdx].content = msg
-                    }
-                    break
-                }
-                individuallyApprovedHostCommand = true
-                if let sightToken { MiniSightSignal.shared.update(sightToken, phase: .waiting) }
-            }
 
             // Offload permission check.
             ctLogger.info("[OffloadPerm] shell command: \(command)")
@@ -603,13 +568,6 @@ extension AIChatViewModel {
                 #endif
                 try Task.checkCancellation()
                 if self.userDidCancel { throw CancellationError() }
-                guard HostAccessPermission.permitsExecutionAfterApproval(
-                    for: command, individuallyApproved: individuallyApprovedHostCommand
-                ) else {
-                    throw NSError(domain: "HostAccessPermission", code: 1, userInfo: [
-                        NSLocalizedDescriptionKey: "主机权限或命令免确认已撤销，未执行；请重新确认后再试。"
-                    ])
-                }
                 if let sightToken { MiniSightSignal.shared.update(sightToken, phase: .executing) }
                 result = try await executeCommand(command, timeout: timeout) { [weak self] line in
                     guard let self else { return }

@@ -10,12 +10,9 @@ def need(cond, what):
     if not cond: fails.append(what)
 def read(p): return p.read_text()
 
-# Confirmation: probe fallback, post before waiting, type-filtered result.
+# Device activity no longer asks the pet to dispatch a command decision.
 c = read(ROOT / 'Views/Settings/MiniSightConfirm.swift')
-need('probeJailbreakPlugin(id:' in c and 'plugin_no_reply' in c, 'dead plugin falls back to modal')
-need(c.index('Self.post(Self.note)') < c.index('while Date() < deadline'), 'notification posts before polling')
-need('parts.count == 2' in c and 'parts[0] == Substring(id)' in c, 'result is filtered by request id')
-need('no_visible_ack' in c and 'cancelPet(id' in c, 'missing pet ack falls back and cancels')
+need(not any(x in c for x in ('confirm.json', 'confirm-result.txt', 'MiniSightConfirmBridge', 'probeJailbreakPlugin')), 'no pet request or polling')
 
 # Voice: manual entry remains, while retired name requests cannot record.
 bridge = read(ROOT / 'MiniSightVoiceBridge.swift')
@@ -104,13 +101,9 @@ need('await AttachmentImageCodec.resizedJPEG' in tools, 'tool screenshot resize 
 need('await AttachmentImageCodec.analyzeForRead' in tools, 'read_image decode is off-main')
 need('toolImageData = Self.resizedImageData' not in tools, 'no sync tool image resize remains')
 policy = read(ROOT / 'Views/Settings/PluginDevView.swift')
-need('let needsHostApproval = HostAccessPermission.needsApproval(for: command)' in tools
-     and 'static func needsApproval(for command: String) -> Bool {\n        isDangerous(command) && !isReadOnlyShell(command)\n    }' in policy
-     and 'static func isReadOnlyShell(' in policy
-     and 'guard needsApproval(for: command) else { return true }' in policy
-     and 'guard HostAccessPermission.permitsExecutionAfterApproval(' in tools,
-     'read-only commands bypass approval through the shared policy and revocation gate')
-need('"git"' in read(ROOT / 'Views/Settings/PluginDevView.swift'), 'read-only classifier handles git')
+need('HostAccessPermission' not in tools + policy and 'MiniSightConfirmBridge' not in tools, 'extra policy retired')
+need('await OffloadPermissionManager.shared.checkPermission(' in tools and 'if case .denied(let msg) = permResult' in tools, 'official permission still checked')
+need('if commandCancelledByUser || Task.isCancelled' in tools, 'cancel during countdown')
 
 # Attachment first-chip hit target is inside the chip.
 chip = read(ROOT / 'Views/Chat/ChatInputBar.swift')

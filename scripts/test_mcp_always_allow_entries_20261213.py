@@ -13,48 +13,65 @@ PATHS = {
     'old': 'scripts/test_mcp_builtin_and_workflow.py',
 }
 
-def contracts(s):
-    p, a, t, v, m, old = (s[k] for k in ('permission', 'approval', 'tools', 'page', 'signal', 'old'))
-    gate = a.split('func mcpApprovalGateAllows(', 1)[1].split('// MARK: - 弹窗', 1)[0]
-    confirm = a.split('static func confirm(', 1)[1].split('private let dim', 1)[0]
-    shell = t.split('case "shell_execute":', 1)[1].split('// Offload permission check.', 1)[0]
-    return {
-        'outer-chain-not-legacy-single': 'MiniSightSignal.isMCPRunCommandOnly(command)' in p,
-        'mixed-write-uninstall-refused': 'calls.contains("run_command") && calls.allSatisfy { $0 == "run_command" }' in m,
-        'all-local-command-heads-checked': 'statements.allSatisfy({ isSupportedMCPChainStatement($0) })' in m,
-        'heredoc-and-expansion-refused': '(b == 0x3C && next == 0x3C) || next == 0x26' in m and 'if b == 0x24 || b == 0x60 { return false }' in m,
-        'main-helper-common-route': 'func executeSingleToolUse(' in t and 'if let cfg = helperConfig' in t and 'main:\\(sessionId?' in t and shell.count('shouldSkipCommandExecutionConfirmation(for: command)') == 1,
-        'master-before-dialog': shell.index('if needsHostApproval && !HostAccessPermission.isEnabled') < shell.index('if needsHostApproval && !autoApproveMCPRunCommand'),
-        'second-gate-outer-policy': 'shouldSkipCommandExecutionConfirmation(for: command)' in gate and 'guard HostAccessPermission.isEnabled else { return false }' in gate,
-        'second-confirm-outer-policy': 'shouldSkipCommandExecutionConfirmation(for: command)' in confirm and 'guard HostAccessPermission.isEnabled else { return false }' in confirm,
-        'cancel-denies-before-execution': 'if Task.isCancelled || self.userDidCancel' in t and 'try Task.checkCancellation()' in shell and 'if self.userDidCancel { throw CancellationError() }' in shell and 'if !approved {' in shell,
-        'master-off-revokes': 'if !on {\n            UserDefaults.standard.set(false, forKey: commandExecutionAlwaysAllowKey)' in p,
-        'storage-readback': 'UserDefaults.standard.bool(forKey: commandExecutionAlwaysAllowKey)' in p and 'hostAccessEnabled = HostAccessPermission.isEnabled' in v and 'alwaysAllowRunCommand = HostAccessPermission.isCommandExecutionAlwaysAllowed' in v,
-        'warning-confirm-cancel': 'confirmCommandExecutionAlwaysAllowed()' in v and 'else if HostAccessPermission.hasAcknowledgedCommandExecutionWarning' in v and 'Button("取消", role: .cancel)' in v,
-        'missing-compiler-nonzero': 'return 1  # NOTRUN must never look like a successful native run' in old,
-    }
+# Build 430 intentionally retires the custom control. Keep this gate in
+# both CI modes and verify the shared execution path, including regressions.
+PATHS.update(bridge='src/ios/Views/Settings/MiniSightConfirm.swift',
+             adapter='src/ios/MiniSightHostAdapter.swift')
+BANNED=('HostAccessPermission', 'MiniSightConfirmBridge', 'MCPApprovalDialog',
+        'mcpApprovalGateAllows', 'MiniSightHostAdapter.confirm', 'hostCommandAnalysis',
+        'needsHostApproval', 'permissions.hostAccess', 'permissions.mcpRunCommand',
+        'showRunCommandWarning', '终端命令始终允许', '允许 AI 操作手机',
+        'isMCPRunCommandOnly', 'confirm-result.txt', 'com.openminis.minisight.confirm',
+        'pendingApproval)', 'autoApproveMCPRunCommand', 'individuallyApprovedHostCommand')
+ORDER=('try Task.checkCancellation()', 'if self.userDidCancel { throw CancellationError() }',
+       'MiniSightSignal.shouldSignal(tool: tu.name, args: argsJson)',
+       'MiniSightSignal.shared.begin(phase: .waiting',
+       'defer { if let sightToken { MiniSightSignal.shared.end(sightToken) } }',
+       'OffloadPermissionManager.extractOffloadCommand(from: command)',
+       'await OffloadPermissionManager.shared.checkPermission(',
+       'for: offloadCmd, sessionId: self.sessionId, fullCommand: command',
+       'if case .denied(let msg) = permResult {', 'toolOutput = msg', 'toolSuccess = false', 'break',
+       'if delay > 0 {', 'if commandCancelledByUser || Task.isCancelled {',
+       'throw CancellationError()', 'try await Task.sleep(',
+       'if commandCancelledByUser || Task.isCancelled {', 'throw CancellationError()',
+       'await Self.snapshotMinisFilesAsync(', 'try Task.checkCancellation()',
+       'if self.userDidCancel { throw CancellationError() }',
+       'MiniSightSignal.shared.update(sightToken, phase: .executing)',
+       'result = try await executeCommand(command, timeout: timeout)')
 
-def main():
-    s = {k: (ROOT / p).read_text() for k, p in PATHS.items()}
-    checks = contracts(s)
-    for name, passed in checks.items():
-        print(('PASS_SOURCE ' if passed else 'FAIL_SOURCE ') + name)
-    mutants = [
-        ('mixed-tool', 'signal', 'calls.allSatisfy { $0 == "run_command" }', 'true', 'mixed-write-uninstall-refused'),
-        ('helper-bypass', 'tools', 'let autoApproveMCPRunCommand = HostAccessPermission.shouldSkipCommandExecutionConfirmation(for: command)', 'let autoApproveMCPRunCommand = false', 'main-helper-common-route'),
-        ('second-entry', 'approval', 'if HostAccessPermission.shouldSkipCommandExecutionConfirmation(for: command) { return true }', 'if false { return true }', 'second-confirm-outer-policy'),
-        ('revocation', 'permission', 'if !on {', 'if false {', 'master-off-revokes'),
-        ('cancellation', 'tools', 'if self.userDidCancel { throw CancellationError() }', 'if false { throw CancellationError() }', 'cancel-denies-before-execution'),
-    ]
-    for name, key, old, new, check in mutants:
-        assert old in s[key], name
-        variant = dict(s)
-        variant[key] = variant[key].replace(old, new)
-        rejected = not contracts(variant)[check]
-        print(('PASS_MUTANT_REJECTED ' if rejected else 'FAIL_MUTANT_ACCEPTED ') + name)
-        checks['mutant-' + name] = rejected
-    print(f'SOURCE_RESULT {sum(checks.values())}/{len(checks)}; NATIVE_NOT_EXECUTED; LOOPBACK_NOTRUN')
-    return 0 if all(checks.values()) else 1
+def positions(body):
+    last=0
+    for anchor in ORDER:
+        i=body.index(anchor,last)
+        yield i,anchor
+        last=i+len(anchor)
 
-if __name__ == '__main__':
-    sys.exit(main())
+def contracts():
+    s={k:(ROOT/v).read_text() for k,v in PATHS.items()}
+    t=s['tools'];page=s['page'];signal=s['signal']
+    assert 'func executeSingleToolUse(' in t and 'if let cfg = helperConfig' in t
+    assert 'if Task.isCancelled || self.userDidCancel' in t
+    assert 'store.load()' in page and 'ForEach(store.servers)' in page
+    assert 'MiniSightSettingsView()' in page and '操作指示器' in page
+    assert 'SessionLockStore.shared' in s['adapter']
+    assert 'pendingApprovalCount: 0,' in signal and 'pendingApproval: false,' in signal
+    assert 'case waiting, executing' in signal and '.pendingApproval' not in signal
+    body=t.split('case "shell_execute":',1)[1].split('case "file_read":',1)[0]
+    assert body.count('await executeCommand(')==1
+    assert 'if let sightToken' in body and 'if let sightToken { MiniSightSignal.shared.update' in body
+    source=''.join(v for k,v in s.items() if k!='old')
+    def valid(text): return not any(x in text for x in BANNED)
+    assert valid(source), [x for x in BANNED if x in source]
+    for x in BANNED: assert not valid(source+x)
+    loc=list(positions(body))
+    for i,token in loc:
+        # Remove every occurrence of a required operation to exercise rejection.
+        try: list(positions(body.replace(token,'')))
+        except ValueError: continue
+        raise AssertionError(token)
+    assert 'NATIVE_NOTRUN' in s['old'] and 'return 1  # NOTRUN' in s['old']
+    return {'ordered_operations':len(loc),'negative_cases':len(loc)+len(BANNED)}
+
+if __name__=='__main__':
+    if not __debug__: raise RuntimeError('assertions required')
+    print('MCP430 SOURCE ONLY',contracts())

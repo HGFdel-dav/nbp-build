@@ -22,14 +22,3 @@ enum MiniSightModule {
     static let version = "0.8.59"
     static let protocolVersion = 1
 }
-
-@MainActor
-enum MiniSightHostAdapter {
-    static func confirm(command: String) async -> Bool {
-        await MCPApprovalDialog.confirm(command)
-    }
-
-    static func commandTitle(_ command: String) -> String {
-        AIChatViewModel.describeMCPCommand(command).title
-    }
-}
