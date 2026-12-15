@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 430,
+  "build": 431,
   "publication_allowed": false,
-  "reason": "430 MCP candidate: the public build workflow remains build-and-verify-only with CMS-only delivery. Publication to the existing private beta-latest requires a separately checked, exact-source/artifact transaction. No public IPA, automatic installation, or unreviewed dependency port. This marker does not authorize build or publication."
+  "reason": "431 MCP prompt-fix candidate: build and verify only. No feed, release, or installation."
 }

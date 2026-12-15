@@ -33,7 +33,7 @@ def main():
     evidence={'baseline':427,'engine':ISH,'source':'PASS','signed_app':'NOT_RUN','device':'NOT_RUN'}
     if len(sys.argv)==2:
         app=Path(sys.argv[1]);info=plistlib.loads((app/'Info.plist').read_bytes())
-        need(info['CFBundleIdentifier']=='com.openminis.app' and str(info['MinisBuildNumber'])=='430','wrong app or build')
+        need(info['CFBundleIdentifier']=='com.openminis.app' and str(info['MinisBuildNumber'])=='431','wrong app or build')
         parsed=plistlib.loads(subprocess.check_output(['codesign','-d','--entitlements',':-',str(app)]))
         check_permissions(parsed);evidence['signed_app']='PASS_EXACT_427_PERMISSIONS'
     print(json.dumps(evidence,sort_keys=True))
