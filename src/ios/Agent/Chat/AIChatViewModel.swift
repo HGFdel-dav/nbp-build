@@ -5812,11 +5812,13 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 break
             } catch {
                 let rawDesc = String(describing: error)
-                logger.error("Agent loop (queued-drain) error: \(rawDesc)")
+                let nsError = error as NSError
+                logger.error("Agent loop (queued-drain) error domain_hash=\(CompactLifecycleTrace.fingerprint(nsError.domain)) code=\(nsError.code)")
                 if self.userDidCancel {
                     self.handleUserCancelledCleanup()
                 } else {
-                    let displayDesc = Self.friendlyErrorMessage((error as? LocalizedError)?.errorDescription ?? rawDesc)
+                    let safeDescription = ProviderChatAPINoReplayFailure.safeRecoveryReason((error as? LocalizedError)?.errorDescription ?? rawDesc)
+                    let displayDesc = Self.friendlyErrorMessage(safeDescription)
                     // [T-stream-empty-banner-trace] Diagnostic: log the
                     // messages-tail state when an agent-loop error
                     // surfaces so we can tell whether the placeholder
@@ -5830,9 +5832,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     // line 5124 placeholder is still in `messages`.
                     let lastRoleStr = self.messages.last.map { "\($0.role)" } ?? "nil"
                     let lastBlocks = self.messages.last?.blocks.count ?? -1
-                    let lastErr = self.messages.last?.error ?? "nil"
-                    let tail3 = self.messages.suffix(3).map { "\($0.role)(\($0.blocks.count)blk err=\($0.error ?? "nil"))" }.joined(separator: " > ")
-                    AppLogger(category: "StreamError").error("[StreamError] catch displayDesc=\"\(displayDesc.prefix(120))\" msgCount=\(self.messages.count) lastRole=\(lastRoleStr) lastBlocks=\(lastBlocks) lastErr=\(lastErr) tail=\(tail3)")
+                    let hasLastErr = self.messages.last?.error != nil
+                    let tail3 = self.messages.suffix(3).map { "\($0.role)(\($0.blocks.count)blk hasErr=\($0.error != nil))" }.joined(separator: " > ")
+                    AppLogger(category: "StreamError").error("[StreamError] catch displayLen=\(displayDesc.count) msgCount=\(self.messages.count) lastRole=\(lastRoleStr) lastBlocks=\(lastBlocks) hasLastErr=\(hasLastErr) tail=\(tail3)")
                     // [T-ios-retry-tool-blocks-invisible / T-stream-empty-banner-trace]
                     // Resolve the streaming assistant by the last ASSISTANT row,
                     // not messages.last. A queued .user message (enqueuePrompt
@@ -7909,10 +7911,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 try Task.checkCancellation()
                 guard !learnedRun.hasStreamEvents(), compactionResumeToolsArePaired() else {
                     ProviderRequestFailure.trace(streamError, veto: "events_or_unpaired_tools", events: learnedRun.hasStreamEvents())
-                    var failure = ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false)
-                        .stopped(.partialReply, code: (streamError as NSError).code).afterOutput(true)
-                    failure.httpStatus = streamError.httpStatusCode
-                    throw failure
+                    let noReplay = ProviderChatAPINoReplayFailure(underlying: streamError, exposedOutput: learnedRun.hasStreamEvents())
+                    throw (learnedRun.hasSpentRecovery() || learnedRun.isRewritingStream())
+                        ? noReplay.recovering(afterTurnRejection: false, exposedOutput: learnedRun.hasStreamEvents(),
+                            stage: learnedRun.hasStreamEvents() ? "receive" : nil, httpStatus: streamError.httpStatusCode)
+                        : noReplay
                 }
                 if learnedRun.isRewritingStream() {
                     throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.retryIncomplete).afterOutput(true)
@@ -8030,10 +8033,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         try Task.checkCancellation()
                         guard !learnedRun.hasStreamEvents(), compactionResumeToolsArePaired() else {
                             ProviderRequestFailure.trace(retryError, veto: "events_or_unpaired_tools", events: learnedRun.hasStreamEvents())
-                            var failure = ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false)
-                                .stopped(.partialReply, code: (retryError as NSError).code).afterOutput(true)
-                            failure.httpStatus = retryError.httpStatusCode
-                            throw failure
+                            let noReplay = ProviderChatAPINoReplayFailure(underlying: retryError, exposedOutput: learnedRun.hasStreamEvents())
+                            throw (learnedRun.hasSpentRecovery() || learnedRun.isRewritingStream())
+                                ? noReplay.recovering(afterTurnRejection: false, exposedOutput: learnedRun.hasStreamEvents(),
+                                    stage: learnedRun.hasStreamEvents() ? "receive" : nil, httpStatus: retryError.httpStatusCode)
+                                : noReplay
                         }
                         if learnedRun.isRewritingStream() {
                             throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.retryIncomplete).afterOutput(true)

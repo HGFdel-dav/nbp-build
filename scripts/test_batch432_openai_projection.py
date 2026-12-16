@@ -27,9 +27,12 @@ def fixture():
 
 
 def project_batch432_openai(path, text):
+    from test_error_preservation432_projection import PATHS as ERR_PATHS, project_error_preservation432
     row = fixture()['files'][path]
     if sha(text) == row['prior_sha256']:
         return text
+    if path in ERR_PATHS and sha(text) != row['current_sha256']:
+        text = project_error_preservation432(path, text)
     original = text
     for after, before in row['hunks']:
         if not after or not before or after == before or text.count(after) != 1:
@@ -42,25 +45,32 @@ def project_batch432_openai(path, text):
 
 def main():
     from test_codex_projection_20261214 import fixture as codex_fixture
+    from test_error_preservation432_projection import PATHS as ERR_PATHS, main as verify_error_layer, project_error_preservation432
+    verify_error_layer()
     codex = codex_fixture()
     rejected = 0
     total_hunks = 0
     for path, row in fixture()['files'].items():
-        current = (ROOT / path).read_bytes().decode('utf-8')
-        restored = project_batch432_openai(path, current)
+        live = (ROOT / path).read_bytes().decode('utf-8')
+        restored = project_batch432_openai(path, live)
         assert sha(restored) == codex['files'][path]['current_sha256'] == row['prior_sha256'], path
         assert project_batch432_openai(path, restored) == restored
-        for bad in (current + '\n// unapproved 432 change\n', current.replace('\n', '\r\n')):
-            try:
-                project_batch432_openai(path, bad)
-            except AssertionError:
-                rejected += 1
-            else:
-                raise AssertionError('unapproved 432 change accepted: ' + path)
+        current = project_error_preservation432(path, live) if path in ERR_PATHS else live
+        assert sha(current) == row['current_sha256'], path
+        assert project_batch432_openai(path, current) == restored
+        for sample in (live, current) if live != current else (current,):
+            for bad in (sample + '\n// unapproved 432 change\n', sample.replace('\n', '\r\n')):
+                try:
+                    project_batch432_openai(path, bad)
+                except AssertionError:
+                    rejected += 1
+                else:
+                    raise AssertionError('unapproved 432 change accepted: ' + path)
         for after, before in row['hunks']:
             total_hunks += 1
             for alt in (after + after, after + '\n// mutated 432 hunk\n', before):
                 mutated = current.replace(after, alt, 1)
+                assert mutated != current, '432 hunk mutation was a no-op: ' + path
                 if mutated == restored:
                     continue
                 try:

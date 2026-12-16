@@ -9962,6 +9962,16 @@
       "kind": "blob",
       "mode": "100644"
     },
+    "scripts/fixtures/error_preservation432.projection.json": {
+      "git_blob": "abf503f4cfafb74badada37cc6826f6308701791",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/fixtures/error_preservation432.swift": {
+      "git_blob": "dab4685e73e714031e78c5474630a541f2c0450b",
+      "kind": "blob",
+      "mode": "100644"
+    },
     "scripts/fixtures/feature_completion428.projection.json": {
       "git_blob": "b5ad9d6b5e606807d9c1778f08530058840887d1",
       "kind": "blob",
@@ -10558,7 +10568,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/official_tool_fold_tests_91901db.swift": {
-      "git_blob": "202971f1026f43d17c0b0e7c2774281baa5e6c53",
+      "git_blob": "912aacfd51b39af7f5f656cdeaf713dab388f9c0",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11528,7 +11538,7 @@
       "mode": "100644"
     },
     "scripts/test_batch432_openai_projection.py": {
-      "git_blob": "d5d840657807023142c68324a13ec17dc7c6ebbf",
+      "git_blob": "39dc17747047b55136d8650941b6cba60627a31b",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11769,6 +11779,16 @@
     },
     "scripts/test_error_copy_l10n_160651.py": {
       "git_blob": "1bc588ffd10965bc3ff39686df6bbdc12c530df3",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/test_error_preservation432.py": {
+      "git_blob": "37e96fa506df21ea71a1d9a24cca5f7d112c4ade",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/test_error_preservation432_projection.py": {
+      "git_blob": "8bed8bf2da6bedce2c279b47904b3b6649e8cdca",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12743,7 +12763,7 @@
       "mode": "100644"
     },
     "scripts/test_tool_call_folding_160651.py": {
-      "git_blob": "9303507f99467685bc64657d31595044f77f17d4",
+      "git_blob": "2ec05aa2be985435661510965326c92ba187446c",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12753,7 +12773,7 @@
       "mode": "100644"
     },
     "scripts/test_turn_compaction_20261127.py": {
-      "git_blob": "5627f9463d4f1b8fec2014258aad87bcfc2260f1",
+      "git_blob": "a2447650032633370eba86c9318f99b3fb684408",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12763,7 +12783,7 @@
       "mode": "100644"
     },
     "scripts/test_turn_continuation_runtime_20261212.py": {
-      "git_blob": "958878ecf17ed0701001b638d98edc48d8221aa9",
+      "git_blob": "b0aa36b9e1880a7d1d5d88ac8a0d0e983c8a75be",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12783,7 +12803,7 @@
       "mode": "100644"
     },
     "scripts/test_turn_summary432.py": {
-      "git_blob": "9eff0f03d45bacbd6f1bf6901b42f607b8f69327",
+      "git_blob": "807e45d22108d53f8b905b07e21607525f4e585c",
       "kind": "blob",
       "mode": "100644"
     },
@@ -17198,7 +17218,7 @@
       "mode": "100644"
     },
     "src/ios/Agent/Chat/AIChatViewModel.swift": {
-      "git_blob": "475429177d54ae7a52324f635219cfd627b04ab2",
+      "git_blob": "c815a24b2e8d3d9182d6754d79c0f9561e7b79d3",
       "kind": "blob",
       "mode": "100755"
     },
@@ -20323,7 +20343,7 @@
       "mode": "100644"
     },
     "src/ios/Providers/OpenAI/OpenAIAgentProvider.swift": {
-      "git_blob": "0a4a0619506a334b3116ec85b925841b65ac21d6",
+      "git_blob": "dfba993b757f1bdf1f2c4efb56f18c7e909920c3",
       "kind": "blob",
       "mode": "100644"
     },
@@ -20333,7 +20353,7 @@
       "mode": "100644"
     },
     "src/ios/Providers/OpenAI/OpenAIProvider.swift": {
-      "git_blob": "1321c899dfd762110cf66553e184cb5f822b9dc7",
+      "git_blob": "a530a3b6a2c72c8d37a9deeae7dd78b27682e7cc",
       "kind": "blob",
       "mode": "100644"
     },
@@ -20358,7 +20378,7 @@
       "mode": "100644"
     },
     "src/ios/Providers/ProviderChatAPI.swift": {
-      "git_blob": "582b86cea7d4f8698edd3e2d002e8796e879c71c",
+      "git_blob": "39ddf57a5bedca7cb1d84fe493d368fc6ed316f6",
       "kind": "blob",
       "mode": "100644"
     },
@@ -20393,7 +20413,7 @@
       "mode": "100644"
     },
     "src/ios/Providers/ProviderTurnCompaction.swift": {
-      "git_blob": "f0d82648d177649674ccac31718cbdee044428fa",
+      "git_blob": "03a3cbb59936c32803de138929ec0696805ee4cc",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22573,6 +22593,6 @@
       "mode": "100644"
     }
   },
-  "parent": "c91c8ee93ab384a202a37a4d1ac3045fabace089",
+  "parent": "20a25126d8ccea2140486d7c97193d0d1036add2",
   "schema": 1
 }

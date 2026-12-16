@@ -17,6 +17,15 @@ IOS = ROOT / 'src/ios'
 FIXTURE = ROOT / 'scripts/fixtures/turn_continuation_runtime_20261212.swift'
 
 
+def with_cancellation_case(fixture):
+    # Only complete the fixture LLMError stub, never change the production wrapper.
+    from test_turn_retry_entry_20261212 import declaration
+    stub = declaration(fixture, 'enum LLMError:')
+    assert 'case cancelled' not in stub
+    assert 'case cancelled' in declaration((IOS / 'Providers/LLMError.swift').read_text(), 'enum LLMError:')
+    return fixture.replace(stub, stub.replace('{', '{\n    case cancelled\n    ', 1), 1)
+
+
 def wrapper_errors(*, capacity):
     """Verbatim dependencies of the two wrapper slices, not fixture errors."""
     from test_turn_retry_entry_20261212 import declaration
@@ -130,7 +139,7 @@ def routing_checks(vm, fallback, sse, agent, raw, engine, persist):
         'same_task_resume_no_generic_unavailable': '!rejection.exposedOutput, resumeEpoch == compactionContinuationEpoch' in vm and '.historyBudget, .requestSize' in arm and all(k not in arm for k in ['.unavailable','.brokenTools','.cancelled','.scopeChanged','.streamStalled']),
         'preserve_paired_messages': 'if case .toolResult = part { return true }' in persist and 'message.role == .user && !message.parts.contains' in persist,
         'trace_maps_every_codec_failure': len(reasons)>=11 and all('case .'+name+': stop = .' in raw and '"'+reason+'"' in engine for name,reason in reasons),
-        'redacted_error_stage_and_http': all(x in region for x in ['attempt?.diagnostic()', 'CompactLifecycleTrace.fingerprint(cause.domain)', 'String(status ?? -1)', '.afterOutput(emitted)']) and all(x not in region for x in ['localizedDescription','String(describing:']) and not re.search(r'\b(?:print|debugPrint|NSLog)\s*\(', region),
+        'redacted_error_stage_and_http': all(x in region for x in ['attempt?.diagnostic()', 'CompactLifecycleTrace.fingerprint(cause.domain)', 'String(status ?? -1)', 'failure.afterOutput(emitted)', 'ProviderChatAPINoReplayFailure(underlying: error)', 'exposedOutput: emitted,', 'stage: info?.stage, httpStatus: status']) and '.stopped(emitted ? .partialReply : .retryFailed' not in region and all(x not in region for x in ['localizedDescription','String(describing:']) and not re.search(r'\b(?:print|debugPrint|NSLog)\s*\(', region),
         'tool_id_guard_precedes_yield': 0<=region.find('priorCalls?.contains(key) == false')<region.find('continuation.yield(event)') and 'incoming.insert(key).inserted' in region,
         'historical_call_guard_precedes_commit': 0<=vm.find('if fresh.contains(String(Self.pairingKey(id).prefix(64)))')<vm.find('agentHistory.append(assistantMessage)',vm.find('let toolEntries = streamResult.toolEntries')),
         'queued_switch_and_toggle_do_not_cancel_healthy_answer': 'return !Task.isCancelled && !self.userDidCancel && self.isProcessing &&\n                self.sessionId == learnedSession && self.learnedTurnRunToken == learnedRunToken' in owns and vm.count('learnedRun.ownsTurn()') == 2 and all(t not in owns for t in ('pendingModelSwitch', 'ProviderTurnLimitPreferences', 'binding(for:')) and all(t in enabled for t in ('ProviderTurnLimitPreferences().enabled', '!self.pendingModelSwitch', '== self.turnExpectedBinding')),
@@ -155,7 +164,9 @@ def main():
     if not all(checks.values()):
         return 1
     actual_engine, actual_branch = extract(engine, agent)
-    fixture = FIXTURE.read_text()
+    # Explicit new-contract overlay only; the dated fixture stays byte-frozen.
+    from test_error_preservation432 import adapt_legacy_fixture
+    fixture = adapt_legacy_fixture()
     assert fixture.count('/* ACTUAL_ENGINE */') == fixture.count('/* ACTUAL_BRANCH */') == fixture.count('/* ACTUAL_CODEC */') == 1
     source = fixture.replace('/* ACTUAL_ENGINE */', actual_engine).replace('/* ACTUAL_BRANCH */', actual_branch).replace('/* ACTUAL_CODEC */', codec)
     assert '/* ACTUAL_' not in source

@@ -1111,7 +1111,11 @@ final class OpenAIProvider: LLMProvider {
         }
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        if let error = ProviderServiceError.streamError(in: json) { throw error }
+        if let error = ProviderServiceError.streamError(in: json) {
+            if case .providerError(let msg) = error { throw LLMError.providerError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048)) }
+            if case .transientError(let msg, let code) = error { throw LLMError.transientError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048), statusCode: code) }
+            throw error
+        }
         if let codexRequest, CodexClientCompatibility.completedResponse(json) {
             let allowed = await codexCompatibilityIsCurrent(codexRequest, beforeOutput: false)
             _ = codexRequest.remember(complete: true, allowed: allowed && !Task.isCancelled)
@@ -1287,6 +1291,8 @@ final class OpenAIProvider: LLMProvider {
                         if let progressTouch { await progressTouch() }
                         if let error = ProviderServiceError.streamError(in: event) {
                             network?.event(event, text: nil, usage: false, useChat: useChat)
+                            if case .providerError(let msg) = error { throw LLMError.providerError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048)) }
+                            if case .transientError(let msg, let code) = error { throw LLMError.transientError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048), statusCode: code) }
                             throw error
                         }
 
@@ -1498,6 +1504,8 @@ final class OpenAIProvider: LLMProvider {
         identityRetry: Int = 0,
         compatibilityRequest: CodexClientCompatibility.Request? = nil
     ) async throws -> (AsyncThrowingStream<String, Error>, Int) {
+        let turnAttempt = ProviderTurnRun.summaryRequest ?? ProviderTurnRun.continuationRequest
+        turnAttempt?.beginTransport()
         // [T-codex-client-mask] Shadowed so the mask can rewrite the body
         // (adds `client_metadata`) the same way the offload builder does.
         let originalBody = body
@@ -1766,9 +1774,10 @@ final class OpenAIProvider: LLMProvider {
             throw error
         }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+        // The negotiated stream may exist before headers. Only a real response sets HTTP.
+        turnAttempt?.step((200..<300).contains(statusCode) ? "receive" : "http_read", http: statusCode)
         // BEGIN TURN RETRY HEADERS
         if let state = retryRequest, state.snapshot()?.rewritten == true {
-            state.step((200..<300).contains(statusCode) ? "receive" : "http_read", http: statusCode)
             let requestID = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "x-request-id")
             state.trace?.event("retry_headers", ["http":String(statusCode),
                 "request_hash":requestID.map { CompactLifecycleTrace.fingerprint(String($0.prefix(256))) } ?? "none"])

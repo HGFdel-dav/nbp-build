@@ -93,8 +93,9 @@ def contracts(vm=None, comp=None, agent=None, raw=None, engine=None, cap=None):
         'wrapper_bounded_same_provider_transient_retry_and_no_replay_envelope': all(tok in wrapper for tok in [
             'if !exposed, run.mayRetryTransient(error),',
             'let attempt = run.taskBudget.takeTransientRetry()',
-            'throw ProviderChatAPINoReplayFailure(underlying: error)',
-            'continuation.finish(throwing: ProviderChatAPINoReplayFailure(underlying: error))',
+            'let noReplay = ProviderChatAPINoReplayFailure(underlying: error, exposedOutput: emitted)',
+            'throw recovering ? noReplay.recovering(afterTurnRejection: failure != nil, exposedOutput: emitted,',
+            'continuation.finish(throwing: ProviderChatAPINoReplayFailure(underlying: error)\n                            .recovering(afterTurnRejection: failure != nil, exposedOutput: emitted, httpStatus: status))',
         ]),
         'summary_recovery_keeps_tool_ledger_active_across_streams': all(tok in engine for tok in [
             'private var summaryRecoveryActive = false',
@@ -136,7 +137,7 @@ def mutants():
         ('allow-summary-model-fallback', 'comp', 'ProviderTurnRun.isRecoverySummary ? [primary] : compactFallbackCandidates(startingAt: primary, run: run)', 'compactFallbackCandidates(startingAt: primary, run: run)'),
         ('hide-turn-limit-when-switch-off', 'raw', 'if var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {', 'if let turnRun = ProviderTurnRun.current, await turnRun.enabled(), var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {'),
         ('drop-preflight-token-guard', 'agent', 'guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) && run.historyTokens(reduced) < run.historyTokens(history) else { throw preflight.stopped(.notReduced) }', 'guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) else { throw preflight.stopped(.notReduced) }'),
-        ('allow-outer-replay-after-summary', 'agent', '                            throw ProviderChatAPINoReplayFailure(underlying: error)', '                            throw error'),
+        ('allow-outer-replay-after-summary', 'agent', '                            let noReplay = ProviderChatAPINoReplayFailure(underlying: error, exposedOutput: emitted)\n                            throw recovering ? noReplay.recovering(afterTurnRejection: failure != nil, exposedOutput: emitted,\n                                stage: stage, httpStatus: httpStatus(error)) : noReplay', '                            throw error'),
         ('drop-tool-ledger-across-streams', 'engine', 'rewritingStream = summaryRecoveryActive', 'rewritingStream = false'),
         ('unlock-no-replay-retry', 'cap', 'if error is CancellationError || error is ProviderContextCapacityRejection || error is ProviderChatAPINoReplayFailure { return false }', 'if error is CancellationError || error is ProviderContextCapacityRejection { return false }'),
     ]
@@ -167,6 +168,8 @@ def build_harness():
     eng_part += '\n' + declaration(cap, 'enum ProviderRequestFailure {') + '\n'
     wrapper = '    func streamAgentMessageClamped(' + agent.split('    func streamAgentMessageClamped(', 1)[1].split('    /// Request-only history continuation.', 1)[0]
     fixture = FIXTURE.read_text()
+    from test_turn_continuation_runtime_20261212 import with_cancellation_case
+    fixture = with_cancellation_case(fixture)
     assert fixture.count('/* ACTUAL_ENGINE */') == 1 and fixture.count('/* ACTUAL_WRAPPER */') == 1
     out = fixture.replace('/* ACTUAL_ENGINE */', eng_part).replace('/* ACTUAL_WRAPPER */', wrapper)
     assert '/* ACTUAL_' not in out
@@ -212,10 +215,29 @@ def main():
     else:
         res['reason'] = 'swiftc unavailable; source contracts only, not Swift runtime proof'
         rc = 77 if (args.require_native or os.environ.get('V64R_REQUIRE_SWIFT') == '1') else 0
+    # Mandatory 432 error-preservation gate runs alongside summary recovery without
+    # modifying frozen workflow commands.
+    import test_error_preservation432 as err_gate
+    err_result_path = (args.result.parent / 'error-preservation432.json') if args.result else None
+    err_harness_path = (args.result.parent / 'error-preservation432.swift') if args.result else None
+    err_res, err_rc = err_gate.run_suite(
+        result_path=err_result_path,
+        emit_harness=err_harness_path,
+        require_native=args.require_native,
+    )
+    res['error_preservation432'] = {
+        'status': err_res['status'],
+        'native': err_res['native'],
+        'contracts': len(err_res['contracts']),
+        'mutants': len(err_res['mutants_rejected']),
+        'harness_sha256': err_res['harness_sha256'],
+    }
+    if err_rc and not rc:
+        rc = err_rc
     if args.result:
         args.result.parent.mkdir(parents=True, exist_ok=True)
         args.result.write_text(json.dumps(res, indent=2) + '\n')
-    print(json.dumps({'status': res['status'], 'native': res['native'], 'contracts': len(c), 'mutants': len(m)}, sort_keys=True))
+    print(json.dumps({'status': res['status'], 'native': res['native'], 'contracts': len(c), 'mutants': len(m), 'error_preservation': res['error_preservation432']['status']}, sort_keys=True))
     return rc
 
 

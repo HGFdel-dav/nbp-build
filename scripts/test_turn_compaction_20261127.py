@@ -90,6 +90,8 @@ def harness():
     engine += wrapper_errors(capacity=True)
     wrapper = '    func streamAgentMessageClamped(' + WRAPPER
     fixture = (ROOT/'scripts/fixtures/turn_compaction_20261127.swift').read_text()
+    from test_turn_continuation_runtime_20261212 import with_cancellation_case
+    fixture = with_cancellation_case(fixture)
     return engine + '\n' + fixture.replace('/* ACTUAL_WRAPPER */', wrapper)
 
 def main():

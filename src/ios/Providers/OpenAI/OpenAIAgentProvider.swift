@@ -122,6 +122,7 @@ final class OpenAIAgentProvider: AgentProvider {
                         history = reduced; proactiveCompacted = true
                     }
                     while true {
+                        let attempt = ProviderTurnContinuationRequest(rewrite: false)
                         var exposed = false, content = false, completed = false, sawTool = false, abnormalStop = false
                         var toolStarts = 0, toolCompletions = 0, toolEnd = false
                         do {
@@ -133,20 +134,23 @@ final class OpenAIAgentProvider: AgentProvider {
                                     throw (failure ?? ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false)).stopped(.scopeChanged)
                                 }
                             }
-                            let stream: AsyncThrowingStream<AgentStreamEvent, Error>
-                            if let failure {
-                                lifecycle.event("retry_begin", ["route":failure.responses ? "responses":"chat_completions", "count":String(ProviderTurnRun.count(history))])
-                                // Recover on the ACTUAL rejecting endpoint, not a fresh format negotiation.
-                                if failure.responses {
-                                    stream = try await streamResponsesAPI(messages: history, systemPrompt: systemPrompt, tools: tools,
-                                        maxTokens: maxTokens, thinkingLevel: thinkingLevel)
+                            let stream: AsyncThrowingStream<AgentStreamEvent, Error> = try await ProviderTurnRun.$summaryRequest.withValue(attempt) {
+                                let stream: AsyncThrowingStream<AgentStreamEvent, Error>
+                                if let failure {
+                                    lifecycle.event("retry_begin", ["route":failure.responses ? "responses":"chat_completions", "count":String(ProviderTurnRun.count(history))])
+                                    // Recover on the ACTUAL rejecting endpoint, not a fresh format negotiation.
+                                    if failure.responses {
+                                        stream = try await streamResponsesAPI(messages: history, systemPrompt: systemPrompt, tools: tools,
+                                            maxTokens: maxTokens, thinkingLevel: thinkingLevel)
+                                    } else {
+                                        stream = try await streamChatCompletions(messages: history, systemPrompt: systemPrompt, tools: tools,
+                                            maxTokens: maxTokens, thinkingLevel: thinkingLevel)
+                                    }
                                 } else {
-                                    stream = try await streamChatCompletions(messages: history, systemPrompt: systemPrompt, tools: tools,
-                                        maxTokens: maxTokens, thinkingLevel: thinkingLevel)
+                                    stream = try await streamAgentMessageUncompacted(messages: history, systemPrompt: systemPrompt,
+                                        tools: tools, maxTokens: maxTokens, thinkingLevel: thinkingLevel)
                                 }
-                            } else {
-                                stream = try await streamAgentMessageUncompacted(messages: history, systemPrompt: systemPrompt,
-                                    tools: tools, maxTokens: maxTokens, thinkingLevel: thinkingLevel)
+                                return stream
                             }
                             for try await event in stream {
                                 try Task.checkCancellation()
@@ -197,6 +201,11 @@ final class OpenAIAgentProvider: AgentProvider {
                             continuation.finish(); return
                         } catch let rejection as ProviderTurnLimitRejection {
                             try Task.checkCancellation()
+                            if rejection.stop == .retryIncomplete {
+                                var incomplete = rejection
+                                incomplete.httpStatus = attempt.diagnostic().http
+                                throw incomplete
+                            }
                             // Only an actual pre-event HTTP rejection is new evidence.
                             // Synthetic terminal failure after a partial reply must not
                             // overwrite the original observation with a smaller count.
@@ -218,11 +227,24 @@ final class OpenAIAgentProvider: AgentProvider {
                             history = reduced
                         } catch {
                             try Task.checkCancellation()
+                            if Self.isTurnCancellation(error) { throw CancellationError() }
                             // Retain the exact cause but never let the key/group wrappers
                             // replay a recovered task. The only transient allowance is the
                             // existing task-wide budget, on this same concrete provider.
-                            if error is ProviderClientAdmissionRejection || error is ProviderChatAPINoReplayFailure || error is ProviderContextCapacityRejection { throw error }
-                            guard run.hasSummaryRecovery() || retried || proactiveCompacted || exposed else { throw error }
+                            if error is ProviderClientAdmissionRejection || error is ProviderContextCapacityRejection { throw error }
+                            let recovering = run.hasSummaryRecovery() || retried || proactiveCompacted
+                            let info = attempt.diagnostic()
+                            let stage = emitted || info.stage == "receive" ? "receive" : nil
+                            let httpStatus: (Error) -> Int? = {
+                                if let status = info.http { return status }
+                                if case let LLMError.transientError(_, code) = $0 { return code }
+                                return nil
+                            }
+                            if let noReplay = error as? ProviderChatAPINoReplayFailure {
+                                throw recovering ? noReplay.recovering(afterTurnRejection: failure != nil, exposedOutput: emitted,
+                                    stage: stage, httpStatus: info.http ?? httpStatus(noReplay.underlying)) : noReplay
+                            }
+                            guard recovering || exposed else { throw error }
                             if !exposed, run.mayRetryTransient(error),
                                await run.enabled(), await run.ownsTurn(), await context.validate(),
                                let attempt = run.taskBudget.takeTransientRetry() {
@@ -234,12 +256,14 @@ final class OpenAIAgentProvider: AgentProvider {
                                 }
                                 continue
                             }
-                            throw ProviderChatAPINoReplayFailure(underlying: error)
+                            let noReplay = ProviderChatAPINoReplayFailure(underlying: error, exposedOutput: emitted)
+                            throw recovering ? noReplay.recovering(afterTurnRejection: failure != nil, exposedOutput: emitted,
+                                stage: stage, httpStatus: httpStatus(error)) : noReplay
                         }
                     }
                 } catch {
                     // Failed recovery is terminal for this run, not a key/network/group retry.
-                    if Task.isCancelled || error is CancellationError {
+                    if Task.isCancelled || Self.isTurnCancellation(error) {
                         lifecycle.cancel("parent_cancel"); terminal = "cancelled"
                         continuation.finish(throwing: CancellationError())
                     }
@@ -251,7 +275,10 @@ final class OpenAIAgentProvider: AgentProvider {
                     }
                     else if failure != nil || run.hasSummaryRecovery() {
                         lifecycle.event("verification", ["recorded":"0", "reason":"retry_failed", "error_code":String((error as NSError).code)])
-                        continuation.finish(throwing: ProviderChatAPINoReplayFailure(underlying: error))
+                        let status: Int?
+                        if case let LLMError.transientError(_, code) = error { status = code } else { status = nil }
+                        continuation.finish(throwing: ProviderChatAPINoReplayFailure(underlying: error)
+                            .recovering(afterTurnRejection: failure != nil, exposedOutput: emitted, httpStatus: status))
                     }
                     else { continuation.finish(throwing: error) }
                 }
@@ -262,6 +289,15 @@ final class OpenAIAgentProvider: AgentProvider {
             }
         }
         }
+    }
+
+    // A stream parser can map task cancellation to LLMError or wrap it once.
+    private static func isTurnCancellation(_ error: Error) -> Bool {
+        let cause = (error as? ProviderChatAPINoReplayFailure)?.underlying ?? error
+        if cause is CancellationError { return true }
+        if case LLMError.cancelled = cause { return true }
+        let ns = cause as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
     }
 
     /// Request-only history continuation. No summary call or UI progress row.
@@ -335,6 +371,8 @@ final class OpenAIAgentProvider: AgentProvider {
                                 // Any event, including thinking/usage/tool-start, closes the replay window.
                                 exposed = true
                                 emitted = true
+                                run.noteStreamEvent()
+                                guard await run.ownsTurn() else { throw CancellationError() }
                                 switch event {
                                 case .textDelta(let delta): text = text || !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 case .contentBlockStart(.toolUse(let id, _)):
@@ -392,6 +430,11 @@ final class OpenAIAgentProvider: AgentProvider {
                             continuation.finish(); return
                         } catch let failure as ProviderTurnLimitRejection {
                             try Task.checkCancellation()
+                            if failure.stop == .retryIncomplete {
+                                var incomplete = failure
+                                incomplete.httpStatus = request.diagnostic().http
+                                throw incomplete
+                            }
                             guard !exposed, failure.confirmedServerRejection, failure.stop == .notAttempted,
                                   await run.enabled(), await run.ownsTurn(), await context.validate() else { throw failure }
                             let sent = request.snapshot()
@@ -414,11 +457,17 @@ final class OpenAIAgentProvider: AgentProvider {
                         }
                     }
                 } catch {
-                    if Task.isCancelled || error is CancellationError {
+                    if Task.isCancelled || Self.isTurnCancellation(error) {
                         terminal = "cancelled"; trace.cancel("parent_cancel")
                         continuation.finish(throwing: CancellationError())
-                    } else if error is ProviderClientAdmissionRejection || error is ProviderChatAPINoReplayFailure {
+                    } else if error is ProviderClientAdmissionRejection {
                         continuation.finish(throwing: error)
+                    } else if let noReplay = error as? ProviderChatAPINoReplayFailure {
+                        let info = attempt?.diagnostic()
+                        let recovering = rewriting || retried || run.continuationActive(scope)
+                        let status = info?.http ?? (noReplay.underlying as? LLMError)?.httpStatusCode
+                        continuation.finish(throwing: recovering ? noReplay.recovering(afterTurnRejection: rejection != nil,
+                            exposedOutput: emitted, stage: info?.stage, httpStatus: status) : noReplay)
                     } else if let failure = error as? ProviderTurnLimitRejection {
                         trace.event("verification", ["outcome":"not_restored", "reason":failure.traceStop,
                             "stage":attempt?.diagnostic().stage ?? "unknown", "retry":retried ? "1":"0"])
@@ -445,10 +494,9 @@ final class OpenAIAgentProvider: AgentProvider {
                         trace.event("retry_error", ["stage":info?.stage ?? "unknown", "reason":category,
                             "http":String(status ?? -1), "error_code":String(cause.code),
                             "error_domain_hash":CompactLifecycleTrace.fingerprint(cause.domain)])
-                        var failure = (rejection ?? ProviderTurnLimitRejection(limit: nil, responses: true, confirmedServerRejection: false))
-                            .stopped(emitted ? .partialReply : .retryFailed, code: cause.code).afterOutput(emitted)
-                        if let status, (400...599).contains(status) { failure.httpStatus = status }
-                        continuation.finish(throwing: failure)
+                        continuation.finish(throwing: ProviderChatAPINoReplayFailure(underlying: error)
+                            .recovering(afterTurnRejection: rejection != nil, exposedOutput: emitted,
+                                stage: info?.stage, httpStatus: status))
                     } else { continuation.finish(throwing: error) }
                 }
             }
@@ -805,6 +853,8 @@ final class OpenAIAgentProvider: AgentProvider {
                         // Preserve string codes/types; never synthesize an HTTP
                         // status from an arbitrary numeric JSON error code.
                         if let error = ProviderServiceError.streamError(in: event) {
+                            if case .providerError(let msg) = error { throw LLMError.providerError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048)) }
+                            if case .transientError(let msg, let code) = error { throw LLMError.transientError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048), statusCode: code) }
                             throw error
                         }
 
@@ -1218,6 +1268,8 @@ final class OpenAIAgentProvider: AgentProvider {
 
                         let type = event["type"] as? String ?? ""
                         if let error = ProviderServiceError.streamError(in: event) {
+                            if case .providerError(let msg) = error { throw LLMError.providerError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048)) }
+                            if case .transientError(let msg, let code) = error { throw LLMError.transientError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048), statusCode: code) }
                             throw error
                         }
 

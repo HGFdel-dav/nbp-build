@@ -50,11 +50,58 @@ enum ProviderChatAPIError: LocalizedError {
 }
 // Keeps the original non-format cause after any exposed event or the single
 // correction, while explicitly forbidding downstream key/group replay.
-struct ProviderChatAPINoReplayFailure: LocalizedError {
+struct ProviderChatAPINoReplayFailure: LocalizedError, CustomStringConvertible, CustomDebugStringConvertible {
     let underlying: Error
-    var errorDescription: String? {
-        (underlying as? LocalizedError)?.errorDescription ?? underlying.localizedDescription
+    let recoveryContext: String?
+    let exposedOutput: Bool
+
+    init(underlying: Error, recoveryContext: String? = nil, exposedOutput: Bool = false) {
+        if let prior = underlying as? Self {
+            self.underlying = prior.underlying
+            self.recoveryContext = recoveryContext ?? prior.recoveryContext
+            self.exposedOutput = exposedOutput || prior.exposedOutput
+        } else {
+            self.underlying = underlying
+            self.recoveryContext = recoveryContext
+            self.exposedOutput = exposedOutput
+        }
     }
+
+    // Only fixed client context and numeric HTTP metadata; never a response body.
+    func recovering(afterTurnRejection: Bool, exposedOutput: Bool, stage: String? = nil, httpStatus: Int? = nil) -> Self {
+        let earlier = afterTurnRejection ? "先前请求曾被轮数限制拒绝；" : "按已记录的轮数限制整理后，"
+        let current = stage == "receive" ? "本次恢复请求在接收回复时失败" : "本次恢复请求失败"
+        let http = httpStatus.map {
+            (200...299).contains($0) ? "（本次 HTTP \($0)，不代表回复已完整成功）" : "（本次 HTTP \($0)）"
+        } ?? ""
+        return Self(underlying: self, recoveryContext: recoveryContext ?? "\(earlier)\(current)\(http)。", exposedOutput: exposedOutput)
+    }
+
+    var errorDescription: String? {
+        let original = (underlying as? LocalizedError)?.errorDescription ?? underlying.localizedDescription
+        guard let recoveryContext else { return original } // Ordinary error display is unchanged.
+        let safeOriginal = Self.safeRecoveryReason(original)
+        let events = exposedOutput ? "已收到流事件（不代表已有可见正文或工具已执行）；" : ""
+        return "\(recoveryContext)\(events)已停止，不再自动重发或轮换 Key。原始错误：\(safeOriginal)（本地错误码 \((underlying as NSError).code)，不是 HTTP 状态）。"
+    }
+
+    // Mirror mapHTTPError's credential filters for in-stream and local errors too.
+    static func safeRecoveryReason(_ value: String, limit: Int = 4096) -> String {
+        var text = String(value.prefix(limit))
+        for pattern in ["(?i)\\b(?:bearer|basic)\\s+[^\\s,;\"']+",
+                        "(?i)\\b(?:authorization|cookie|set-cookie|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|password|token|secret)\\b[\"']?\\s*[:=]\\s*[^\\r\\n]+",
+                        "(?i)\\bsk-[A-Za-z0-9_-]+"] {
+            text = text.replacingOccurrences(of: pattern, with: "[已隐藏]", options: .regularExpression)
+        }
+        return text
+    }
+
+    // AIChatVM logs String(describing:) / debug descriptions. Do not reflect
+    // the retained Error: it may contain raw provider bodies or credentials.
+    var description: String {
+        "ProviderChatAPINoReplayFailure(recovery: \(recoveryContext != nil), exposedEvents: \(exposedOutput), localCode: \((underlying as NSError).code))"
+    }
+    var debugDescription: String { description }
 }
 
 struct ProviderChatEndpointRejection: Error, Sendable {

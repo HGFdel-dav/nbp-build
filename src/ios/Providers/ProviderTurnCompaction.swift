@@ -35,7 +35,7 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
         case historyBudget = "历史超过安全整理范围，可尝试手动摘要"
         case requestSize = "整理后请求仍超过大小或内存限制，可尝试手动摘要"
         case streamStalled = "续接时等待后续回复超时，未再次发送"
-        case partialReply = "续接已收到部分内容后中断，未自动重发"
+        case partialReply = "续接收到流事件后中断（不代表已有可见正文或工具已执行），未自动重发"
         case recoveryUsed = "本次任务已尝试过轮数恢复，未再次发送"
         case notAttempted = "尚未完成压缩恢复"
         case unavailable = "没有可安全压缩的历史，或会话状态已变化"
@@ -61,7 +61,14 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
         return copy
     }
     func stopped(_ reason: Stop, code: Int? = nil) -> Self {
-        var result = self; result.stop = reason; result.causeCode = code; return result
+        var result = self
+        result.stop = reason
+        result.causeCode = code
+        // Earlier 400/409/422 belongs to the initial refusal, not a later recovery/incomplete stage.
+        if reason != .notAttempted && reason != .retryRejected {
+            result.httpStatus = nil
+        }
+        return result
     }
     var traceStop: String {
         switch stop {
@@ -95,8 +102,15 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
         }
     }
     var errorDescription: String? {
-        let detail = httpStatus.map { "（HTTP \($0)）" } ?? causeCode.map { "（错误码 \($0)）" } ?? ""
-        let prefix = confirmedServerRejection ? "服务商明确拒绝：会话回复轮数已达上限。轮数与上下文占用率分开计算。" : "自动恢复已停止："
+        let detail = httpStatus.map {
+            (200...299).contains($0) ? "（本次 HTTP \($0)，不代表回复已完整成功）" : "（HTTP \($0)）"
+        } ?? causeCode.map { "（本地错误码 \($0)，不是 HTTP 状态）" } ?? ""
+        let prefix: String
+        if confirmedServerRejection && [.partialReply, .retryFailed, .retryIncomplete].contains(stop) {
+            prefix = "先前请求曾被轮数限制拒绝；本次恢复未正常完成："
+        } else {
+            prefix = confirmedServerRejection ? "服务商明确拒绝：会话回复轮数已达上限。轮数与上下文占用率分开计算。" : "自动恢复已停止："
+        }
         return "\(prefix)\(stop.rawValue)\(detail)，已停止；不会反复压缩或轮换 Key。"
     }
     static func parse(status: Int, body: String) -> Self? {
@@ -446,10 +460,16 @@ final class ProviderTurnContinuationRequest: @unchecked Sendable {
     // One object per actual attempt. Never recover stage data from another task.
     private var phase = "retry_open"
     private var status: Int?
+    // A compatibility correction may open a second wire request inside one stream.
+    func beginTransport() {
+        lock.lock(); defer { lock.unlock() }
+        phase = "transport"
+        status = nil
+    }
     func step(_ value: String, http: Int? = nil) {
         lock.lock(); defer { lock.unlock() }
         phase = value
-        if let http { status = http }
+        if let http { status = (100...599).contains(http) ? http : nil }
     }
     func diagnostic() -> (stage: String, http: Int?) {
         lock.lock(); defer { lock.unlock() }; return (phase, status)
@@ -510,6 +530,8 @@ final class ProviderTurnRun: @unchecked Sendable {
     @TaskLocal static var current: ProviderTurnRun?
     @TaskLocal static var isRecoverySummary = false
     @TaskLocal static var continuationRequest: ProviderTurnContinuationRequest?
+    // Diagnostics only. Never bind this to the continuation codec or its rewrite policy.
+    @TaskLocal static var summaryRequest: ProviderTurnContinuationRequest?
     let compact: @MainActor (String?) async -> [AgentMessage]?
     // The UI supplies the production context meter; legacy callers without a
     // token meter retain their row guard, never grant the main loop a bypass.
