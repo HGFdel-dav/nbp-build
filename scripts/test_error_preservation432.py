@@ -203,8 +203,28 @@ def run_suite(result_path=None, emit_harness=None, require_native=True):
             sp, bp = Path(td) / 'main.swift', Path(td) / 'run'
             sp.write_text(src)
             for version in ['5', '6']:
-                subprocess.run([compiler, '-swift-version', version, '-parse-as-library', str(sp), '-o', str(bp)], check=True, timeout=180)
-                run = subprocess.run([str(bp)], text=True, capture_output=True, check=True, timeout=180)
+                comp = subprocess.run([compiler, '-swift-version', version, '-parse-as-library', str(sp), '-o', str(bp)], text=True, capture_output=True, timeout=180)
+                if comp.returncode != 0:
+                    result['failed_version'] = version
+                    result['failed_phase'] = 'compile'
+                    result['returncode'] = comp.returncode
+                    result['stdout'] = comp.stdout
+                    result['stderr'] = comp.stderr
+                    if result_path is not None:
+                        result_path.parent.mkdir(parents=True, exist_ok=True)
+                        result_path.write_text(json.dumps(result, indent=2) + '\n')
+                    raise RuntimeError(f'error_preservation432 Swift {version} compile failed rc={comp.returncode}\nSTDOUT:\n{comp.stdout}\nSTDERR:\n{comp.stderr}')
+                run = subprocess.run([str(bp)], text=True, capture_output=True, timeout=180)
+                if run.returncode != 0:
+                    result['failed_version'] = version
+                    result['failed_phase'] = 'runtime'
+                    result['returncode'] = run.returncode
+                    result['stdout'] = run.stdout
+                    result['stderr'] = run.stderr
+                    if result_path is not None:
+                        result_path.parent.mkdir(parents=True, exist_ok=True)
+                        result_path.write_text(json.dumps(result, indent=2) + '\n')
+                    raise RuntimeError(f'error_preservation432 Swift {version} runtime failed rc={run.returncode}\nSTDOUT:\n{run.stdout}\nSTDERR:\n{run.stderr}')
                 validate_receipt(run.stdout)
                 result.setdefault('receipts', {})[version] = run.stdout
         result.update(status='PASS', native='PASS')
