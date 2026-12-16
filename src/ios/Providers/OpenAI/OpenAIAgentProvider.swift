@@ -127,9 +127,11 @@ final class OpenAIAgentProvider: AgentProvider {
                         do {
                             try Task.checkCancellation()
                             guard await context.validate() else { throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged) }
-                            if retried || proactiveCompacted || run.hasSummaryRecovery(), !(await run.enabled()) || !(await run.ownsTurn()) {
-                                lifecycle.cancel("scope_invalidated")
-                                throw (failure ?? ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false)).stopped(.scopeChanged)
+                            if retried || proactiveCompacted || run.hasSummaryRecovery() {
+                                guard await run.enabled(), await run.ownsTurn() else {
+                                    lifecycle.cancel("scope_invalidated")
+                                    throw (failure ?? ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false)).stopped(.scopeChanged)
+                                }
                             }
                             let stream: AsyncThrowingStream<AgentStreamEvent, Error>
                             if let failure {

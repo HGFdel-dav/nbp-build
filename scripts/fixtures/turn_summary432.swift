@@ -167,6 +167,76 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             r.beginStream()
             expect(e == nil && r.isRewritingStream(), "paired tool passes and ledger persists across streams")
         }
+        // 6. A healthy first request is not a recovery. Owner checks still run on events.
+        do {
+            let a = OpenAIAgentProvider([.normal])
+            a.provider.turnCompactionContext = ProviderTurnContext(seed: UUID().uuidString, entryId: "e", validate: { true })
+            var ownersAtOpen: [Int] = []
+            let r = ProviderTurnRun(enabled: { true }, ownsTurn: {
+                ownersAtOpen.append(a.opened); return true
+            }, compact: { _ in nil })
+            let e = await runOnce(a, msgs(10, tokens: 100), r)
+            expect(e == nil && a.opened == 1 && !r.hasSpentRecovery(), "ordinary send unaffected")
+            expect(ownersAtOpen == [1, 1], "ordinary text and end checked, no premature owner check")
+        }
+        // 7. The first enabled check after compact validates its result. The second
+        // is immediately before reopening. A failed first guard clause must not call ownsTurn.
+        for stop in ["disabled", "switched", "cancelled"] {
+            let a = OpenAIAgentProvider([.reject(100, true), .normal])
+            a.provider.turnCompactionContext = ProviderTurnContext(seed: UUID().uuidString, entryId: "e", validate: { true })
+            var reduced = false
+            var calls: [String] = []
+            let r = ProviderTurnRun(historyTokens: tokenMeter, mayRetryTransient: mayRetry, enabled: {
+                guard reduced else { return true }
+                calls.append("enabled")
+                return stop != "disabled" || calls.count == 1
+            }, ownsTurn: {
+                calls.append("owner")
+                if stop == "cancelled" { withUnsafeCurrentTask { $0?.cancel() } }
+                return false
+            }, compact: { _ in reduced = true; return msgs(2, tokens: 100) })
+            let error = await runOnce(a, msgs(10, tokens: 100), r)
+            let order = stop == "disabled" ? ["enabled", "enabled"] : ["enabled", "enabled", "owner"]
+            expect(calls == order, "short-circuit order: " + stop)
+            expect(a.opened == 1 && r.hasSpentRecovery() && !r.hasStreamEvents(), "no replay: " + stop)
+            expect(r.lifecycle()?.cancellation() == "scope_invalidated", "scope cancellation recorded: " + stop)
+            if stop == "cancelled" {
+                expect(error is CancellationError, "worker cancellation wins")
+            } else {
+                let failure = error as? ProviderTurnLimitRejection
+                expect(failure?.stop == .scopeChanged && failure?.limit == 100 && failure?.responses == true,
+                       "preserve rejecting endpoint and limit: " + stop)
+            }
+        }
+        // 8. Learned preflight: a lost owner must not send even a first request.
+        do {
+            let a = OpenAIAgentProvider([.normal])
+            let context = ProviderTurnContext(seed: UUID().uuidString, entryId: "e", validate: { true })
+            a.provider.turnCompactionContext = context
+            let row = ProviderTurnHistory.shared.observe(scope: context.scope(responses: false), limit: 10, count: 10)
+            expect(ProviderTurnHistory.shared.verify(row, reducedCount: 2), "learn proactive threshold")
+            let r = ProviderTurnRun(historyTokens: tokenMeter, enabled: { true }, ownsTurn: { false },
+                                    compact: { _ in msgs(2, tokens: 100) })
+            let e = await runOnce(a, msgs(10, tokens: 100), r) as? ProviderTurnLimitRejection
+            expect(e?.stop == .scopeChanged && e?.confirmedServerRejection == false, "no fabricated refusal")
+            expect(a.opened == 0 && r.hasSummaryRecovery(), "preflight cannot send to a different turn")
+        }
+        // 9. After a paired tool, local retry flags reset on the next stream;
+        // the run-wide summary flag alone must still protect the next open.
+        do {
+            let a = OpenAIAgentProvider([.reject(100, true), .pairedTool, .normal])
+            a.provider.turnCompactionContext = ProviderTurnContext(seed: UUID().uuidString, entryId: "e", validate: { true })
+            var owned = true
+            let r = ProviderTurnRun(historyTokens: tokenMeter, enabled: { true }, ownsTurn: { owned },
+                                    compact: { _ in msgs(2, tokens: 100) })
+            let first = await runOnce(a, msgs(10, tokens: 100), r)
+            expect(first == nil && a.opened == 2 && r.hasSummaryRecovery(), "one actual tool round")
+            owned = false
+            r.beginStream()
+            let e = await runOnce(a, msgs(2, tokens: 100), r) as? ProviderTurnLimitRejection
+            expect(e?.stop == .scopeChanged && a.opened == 2 && !r.hasStreamEvents(), "no stale next stream")
+            expect(r.isRewritingStream() && !r.takeRecovery(), "same ledger and spent recovery budget")
+        }
         print("TURN_SUMMARY432_PASS checks=\(checks)")
     }
 }

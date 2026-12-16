@@ -15,6 +15,28 @@ def read(rel):
     return (IOS / rel).read_text()
 
 
+def pre_open_recovery_gate(wrapper):
+    # Only this loop's pre-open fence counts. Checks after the first event or
+    # inside the transient retry path are too late to prevent a stale send.
+    start = 'if retried || proactiveCompacted || run.hasSummaryRecovery() {'
+    end = 'let stream: AsyncThrowingStream<AgentStreamEvent, Error>'
+    expected = [
+        'try Task.checkCancellation()',
+        'guard await context.validate() else { throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged) }',
+        start,
+        'guard await run.enabled(), await run.ownsTurn() else {',
+        'lifecycle.cancel("scope_invalidated")',
+        'throw (failure ?? ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false)).stopped(.scopeChanged)',
+        '}', '}',
+    ]
+    loop = wrapper.partition('while true {')[2]
+    before, found, after = loop.partition(end)
+    lines = [line.strip() for line in before.splitlines() if line.strip()]
+    return (bool(found) and wrapper.count(start) == 1 and before.count('await run.ownsTurn()') == 1
+            and lines[-len(expected):] == expected and 'stream = try await' not in before
+            and 'stream = try await streamResponsesAPI(' in after)
+
+
 def contracts(vm=None, comp=None, agent=None, raw=None, engine=None, cap=None):
     vm = vm if vm is not None else read('Agent/Chat/AIChatViewModel.swift')
     comp = comp if comp is not None else read('Agent/Chat/AIChatViewModel+Compaction.swift')
@@ -56,6 +78,7 @@ def contracts(vm=None, comp=None, agent=None, raw=None, engine=None, cap=None):
             and 'rejection.httpStatus = statusCode' in raw_parse
             and 'turnRun.enabled()' not in raw_parse
         ),
+        'pre_open_recovery_gate_order_and_scope': pre_open_recovery_gate(wrapper),
         'wrapper_guards_spent_recovery_and_token_reduction': (
             'if run.hasSpentRecovery() {' in wrapper
             and 'ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) && run.historyTokens(reduced) < run.historyTokens(history)' in wrapper
@@ -94,7 +117,19 @@ def mutants():
     raw = read('Providers/OpenAI/OpenAIProvider.swift')
     engine = read('Providers/ProviderTurnCompaction.swift')
     cap = read('Providers/ProviderCapacityRecovery.swift')
+    gate = 'guard await run.enabled(), await run.ownsTurn() else {'
+    active = 'if retried || proactiveCompacted || run.hasSummaryRecovery() {'
     cases = [
+        ('sync-autoclosure-await', 'agent', gate, 'if !(await run.enabled()) || !(await run.ownsTurn()) {'),
+        ('skip-enable', 'agent', gate, 'guard await run.ownsTurn() else {'),
+        ('skip-owner', 'agent', gate, 'guard await run.enabled() else {'),
+        ('check-owner-first', 'agent', gate, 'guard await run.ownsTurn(), await run.enabled() else {'),
+        ('gate-ordinary-request', 'agent', active, 'if true {'),
+        ('skip-tool-followup', 'agent', active, 'if retried || proactiveCompacted {'),
+        ('skip-proactive', 'agent', active, 'if retried || run.hasSummaryRecovery() {'),
+        ('skip-reactive', 'agent', active, 'if proactiveCompacted || run.hasSummaryRecovery() {'),
+        ('drop-cancel-origin', 'agent', 'lifecycle.cancel("scope_invalidated")', 'lifecycle.cancel("unknown")'),
+        ('discard-original-rejection', 'agent', 'throw (failure ?? ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false)).stopped(.scopeChanged)', 'throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.scopeChanged)'),
         ('re-enable-json-repack', 'vm', 'usesContinuation: false', 'usesContinuation: true'),
         ('couple-to-autoCompactEnabled', 'vm', 'ProviderTurnLimitPreferences().enabled,\n                  self.sessionId == learnedSession', 'self.autoCompactEnabled,\n                  self.sessionId == learnedSession'),
         ('drop-token-reduction-in-vm', 'vm', 'afterTokens < beforeTokens, measuredAfter < beforeMeasurement.measured', 'true'),
@@ -138,6 +173,13 @@ def build_harness():
     return out
 
 
+def validate_receipt(output):
+    # 8 existing checks + 2 ordinary + 3x4 stopped + 3 proactive + 3 tool follow-up.
+    receipts = [line for line in output.splitlines() if line.startswith('TURN_SUMMARY432_PASS')]
+    assert receipts == ['TURN_SUMMARY432_PASS checks=28'], receipts
+    return receipts[0]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--require-native', action='store_true')
@@ -163,7 +205,7 @@ def main():
             for ver in ('5', '6'):
                 subprocess.run([compiler, '-swift-version', ver, '-parse-as-library', str(sp), '-o', str(bp)], check=True, timeout=180)
                 run = subprocess.run([str(bp)], capture_output=True, text=True, check=True, timeout=120)
-                assert 'TURN_SUMMARY432_PASS' in run.stdout
+                res.setdefault('native_receipts', {})[ver] = validate_receipt(run.stdout)
         res['status'] = 'PASS'
         res['native'] = 'PASS'
         rc = 0

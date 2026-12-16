@@ -7,7 +7,7 @@ import hashlib, json
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'scripts/fixtures/batch432_openai.projection.json'
-SHA = '9a10f60a4c37c23fa73126f6ff463d23a97bdfe9c1aef4e6d9087e4606a3642e'
+SHA = '68ae46ac3a177cdea3911826447f261c9b3b4401eee9e60d13861bb420bf5da3'
 PARENT = 'dbc488a66cea8bfca5b98a98b65c8224cd69e4f5'
 PRIOR_SHA = 'af1b72a182e78d8e0808c42baa2e0c8cae61d94183583ee861307abd75c373f4'
 PATHS = {'src/ios/Providers/OpenAI/OpenAIProvider.swift', 'src/ios/Providers/OpenAI/OpenAIAgentProvider.swift'}

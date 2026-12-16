@@ -9793,7 +9793,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/batch432_openai.projection.json": {
-      "git_blob": "2016dc5a7c61b14da188c62bddb3bf7a3f0c172f",
+      "git_blob": "d623c7dd855c4e80319a56c0cd938a006ca3728e",
       "kind": "blob",
       "mode": "100644"
     },
@@ -10783,7 +10783,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/turn_summary432.swift": {
-      "git_blob": "0b4a38c050161846e875e8a69ef3659ab4bb7c4a",
+      "git_blob": "cd82b46b72a2ae0c171e11e1b9ac4e0cc2db174b",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11528,7 +11528,7 @@
       "mode": "100644"
     },
     "scripts/test_batch432_openai_projection.py": {
-      "git_blob": "5fc5218f0835eb33ad0cc00fe6a2f58f87cce140",
+      "git_blob": "d5d840657807023142c68324a13ec17dc7c6ebbf",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12783,7 +12783,7 @@
       "mode": "100644"
     },
     "scripts/test_turn_summary432.py": {
-      "git_blob": "b0c8f6a1ff711f4345e21a605a1bee71e5a7d0f6",
+      "git_blob": "9eff0f03d45bacbd6f1bf6901b42f607b8f69327",
       "kind": "blob",
       "mode": "100644"
     },
@@ -20323,7 +20323,7 @@
       "mode": "100644"
     },
     "src/ios/Providers/OpenAI/OpenAIAgentProvider.swift": {
-      "git_blob": "6f21e3d7ff724674d50b2c2960aa424da13a7360",
+      "git_blob": "0a4a0619506a334b3116ec85b925841b65ac21d6",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22573,6 +22573,6 @@
       "mode": "100644"
     }
   },
-  "parent": "dbc488a66cea8bfca5b98a98b65c8224cd69e4f5",
+  "parent": "9ed277cfce3917ac13fc5ca8bd5502719fd83333",
   "schema": 1
 }
