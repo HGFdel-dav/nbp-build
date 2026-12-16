@@ -6,6 +6,7 @@ func AppLocalized(_ text: String) -> String { text }
 /* ACTUAL_LLM_ERROR */
 /* ACTUAL_FAILURE */
 /* ACTUAL_BUDGET */
+/* ACTUAL_RECOVERY_SCOPE */
 struct ProviderTurnLimitRejection: Error {}
 struct ModelInfo: Sendable { let id: String; var displayName: String { id } }
 struct ModelEntry: Sendable {
@@ -243,6 +244,34 @@ final class LockedFlag: @unchecked Sendable {
         catch { check(error is CancellationError, "hanging Stop remains cancellation") }
         check(hangingProvider.terminated.get(), "parent Stop terminates actual stream consumer")
 
+        // Same primary refusal, different scopes. Recovery must preserve the
+        // original error, then an ordinary invocation may try its next entry.
+        do {
+            let scope = CandidateHarness()
+            scope.handler = { _, entry in
+                if entry.id == "a" { throw LLMError.rateLimited }
+                return "alternate"
+            }
+            check(!ProviderTurnRun.isRecoverySummary, "ordinary by default")
+            do {
+                _ = try await ProviderTurnRun.$isRecoverySummary.withValue(true) { @MainActor in
+                    try await scope.summarize("recovery", run: CompactSummaryRunState())
+                }
+                preconditionFailure("recovery tried a different entry")
+            } catch LLMError.rateLimited {
+                check(scope.attempts == ["a"] && scope.adopted.isEmpty, "rate limit kept; no switch")
+            }
+            check(!ProviderTurnRun.isRecoverySummary, "recovery flag restored after error")
+            let normal = try await scope.summarize("ordinary", run: CompactSummaryRunState())
+            check(normal == "alternate" && scope.attempts == ["a", "a", "b"] && scope.adopted == ["b"],
+                  "ordinary fallback remains available")
+            let success = CandidateHarness()
+            let primary = try await ProviderTurnRun.$isRecoverySummary.withValue(true) { @MainActor in
+                try await success.summarize("recovery success", run: CompactSummaryRunState())
+            }
+            check(primary == "small-summary" && success.attempts == ["a"], "primary recovery succeeds once")
+            check(!ProviderTurnRun.isRecoverySummary, "recovery flag restored after success")
+        }
         try await candidatesAndSplitting()
         let partials: [(String?, Bool, CompactSummaryFailure)] = [
             (nil, false, .incomplete), (nil, true, .incomplete),

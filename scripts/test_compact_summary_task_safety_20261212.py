@@ -34,6 +34,29 @@ def checks(c):
         'network_policy_unchanged': 'case .cancelled, .networkError:' in c and 'case .transientError:' in c and 'if error is CompactSummaryFailure { return false }' in c,
     }
 
+def recovery_scope(engine):
+    # The candidate chooser needs the real task-local flag only, not the full
+    # chat VM or run budget. Reuse its exact owner header, property and default.
+    from test_turn_retry_entry_20261212 import declaration
+    owner = declaration(engine, 'final class ProviderTurnRun:')
+    header = owner.splitlines()[0]
+    flag = '    @TaskLocal static var isRecoverySummary = false'
+    if header != 'final class ProviderTurnRun: @unchecked Sendable {' or owner.splitlines().count(flag) != 1:
+        raise AssertionError('review the changed production recovery scope')
+    return header + '\n' + next(line for line in owner.splitlines() if line == flag) + '\n}'
+
+
+def verify_summary_input(h, engine, candidate):
+    import re
+    definitions = re.findall(r'(?m)^(?:(?:public|private|internal|fileprivate|final)\s+)*(?:class|struct|enum|actor|typealias)\s+ProviderTurnRun\b', h)
+    if len(definitions) != 1 or h.count('\n' + recovery_scope(engine) + '\n') != 1:
+        raise AssertionError('missing/duplicate/changed ProviderTurnRun recovery scope')
+    if h.count('@TaskLocal static var isRecoverySummary') != 1 or h.count(candidate) != 1:
+        raise AssertionError('ambiguous task flag or altered production candidate selection')
+    if 'ProviderTurnRun.isRecoverySummary ? [primary] : compactFallbackCandidates(startingAt: primary, run: run)' not in candidate:
+        raise AssertionError('recovery must not fall back to other entries')
+
+
 def harness(c):
     e = E.read_text()
     failure = e[e.index('enum CompactSummaryFailure:'):e.index('// BEGIN COMPACT SUMMARY BUDGET')]
@@ -46,10 +69,15 @@ def harness(c):
     predicate = '    static func isSegmentRetryableError(' + section(c, '    static func isSegmentRetryableError(', '    // MARK: - [T-ios-compact-model-fallback]')
     candidate = '    private func generateCompactSummary(' + section(c, '    private func generateCompactSummary(', '    /// One compact attempt')
     replacements = {'FAILURE': failure, 'BUDGET': budget, 'SAFETY': safety, 'PROGRESS': progress, 'CONSUMER_TASK': consumer, 'SUMMARY_FINAL': final, 'SPLITTING': splitting, 'PREDICATE': predicate, 'CANDIDATE': candidate, 'LLM_ERROR': (ROOT/'src/ios/Providers/LLMError.swift').read_text()}
+    replacements['RECOVERY_SCOPE'] = recovery_scope(e)
     h = F.read_text()
     for key, value in replacements.items():
-        h = h.replace('/* ACTUAL_' + key + ' */', value)
+        marker = '/* ACTUAL_' + key + ' */'
+        if h.count(marker) != 1:
+            raise AssertionError('missing/duplicate summary insertion point: ' + key)
+        h = h.replace(marker, value, 1)
     assert '/* ACTUAL_' not in h
+    verify_summary_input(h, e, candidate)
     return h
 
 def main():

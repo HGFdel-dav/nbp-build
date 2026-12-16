@@ -104,6 +104,18 @@ func deferred(_ source: AsyncThrowingStream<AgentStreamEvent, Error>) -> AsyncTh
         check(ProviderRequestFailure.mayRetryBeforeFirstEvent(NSError(domain: NSURLErrorDomain, code: -1017)), "pre-event transport -1017")
         check(ProviderRequestFailure.mayRetryBeforeFirstEvent(LLMError.transientError(message: "busy", statusCode: 502)), "pre-event 502")
         check(!ProviderRequestFailure.mayRetryBeforeFirstEvent(LLMError.providerError(message: "code 2")), "unknown provider code 2 is not retry authorization")
+        // A diagnostic may see the underlying cause. A sender must still see
+        // the envelope and may not retry even an otherwise retryable error.
+        let wrappedBusy = ProviderChatAPINoReplayFailure(underlying: LLMError.transientError(message: "busy", statusCode: 502))
+        check(ProviderRequestFailure.kind(wrappedBusy) == "http_5xx", "wrapped 502 keeps classification")
+        check(!ProviderRequestFailure.mayRetryBeforeFirstEvent(wrappedBusy), "wrapped 502 cannot replay")
+        let wrappedRate = ProviderChatAPINoReplayFailure(underlying: LLMError.rateLimited)
+        check(ProviderRequestFailure.kind(wrappedRate) == "rate_limit", "wrapped 429 keeps classification")
+        check(!ProviderRequestFailure.mayRetryBeforeFirstEvent(wrappedRate), "wrapped 429 cannot replay")
+        let cause = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        let transport = ProviderChatAPINoReplayFailure(underlying: LLMError.networkError(underlying: cause))
+        check(ProviderRequestFailure.underlying(transport) === cause, "preserve original transport error")
+        check(!ProviderRequestFailure.mayRetryBeforeFirstEvent(transport), "wrapped timeout cannot replay")
         let first = AgentMessage(role: .user, parts: [.text("task")], dbMessageId: "u")
         let second = AgentMessage(role: .assistant, parts: [.toolUse(id: "c", name: "shell", input: ["a": 1, "b": 2])], dbMessageId: "a")
         let result = AgentMessage(role: .user, parts: [.toolResult(id: "c", name: "shell", content: "done", isError: false)], dbMessageId: "r")

@@ -9833,7 +9833,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/capacity_gate_20261214.swift": {
-      "git_blob": "386f27da3781ec4e37c231ca6b15253520093dc6",
+      "git_blob": "c209f88170d3967f25a6ad81f4d2ca6dc15513a8",
       "kind": "blob",
       "mode": "100644"
     },
@@ -9933,7 +9933,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/compact_summary_task_safety_20261212.swift": {
-      "git_blob": "0a99306c5a20a254bf80df17008186b4e7ff9cfc",
+      "git_blob": "bd0cac75f807d676d2e4be9b1e1ced8fadfdd475",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11553,7 +11553,7 @@
       "mode": "100644"
     },
     "scripts/test_capacity_gate_20261214.py": {
-      "git_blob": "48d074e487bcd1a0d694002387a51d1149825c87",
+      "git_blob": "f665f181dbf90f8857d48a94712e4b2136d78c08",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11693,7 +11693,7 @@
       "mode": "100644"
     },
     "scripts/test_compact_summary_task_safety_20261212.py": {
-      "git_blob": "8dc815ff04e4f2c1b16cdbfdc61bde13bb0ea8a8",
+      "git_blob": "12313a13269ce8096cf76ea40b5f0fb8d7848458",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22573,6 +22573,6 @@
       "mode": "100644"
     }
   },
-  "parent": "9ed277cfce3917ac13fc5ca8bd5502719fd83333",
+  "parent": "c91c8ee93ab384a202a37a4d1ac3045fabace089",
   "schema": 1
 }

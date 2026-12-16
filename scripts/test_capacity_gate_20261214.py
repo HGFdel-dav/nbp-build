@@ -43,6 +43,24 @@ class GateModel:
             if self.first!='pending': return False
             self.error=error; self.first='failed' if error else 'empty'; return True
 
+def verify_capacity_input(fixture, api, helper):
+    # The compiler receives this one file, not the whole application target.
+    # A placeholder type or a second declaration must not satisfy this check.
+    required = ('ProviderContextCapacityRejection', 'ProviderChatAPINoReplayFailure')
+    for name in required:
+        exact = declaration(api, 'struct ' + name + ':')
+        definitions = re.findall(r'(?m)^(?:(?:public|private|internal|fileprivate|final)\s+)*(?:class|struct|enum|actor|typealias)\s+' + name + r'\b', fixture)
+        if len(definitions) != 1 or fixture.count('\n' + exact + '\n') != 1:
+            raise AssertionError('capacity fixture missing/duplicate/changed declaration: ' + name)
+    if fixture.count(helper) != 1 or '/* PRODUCT_DECLARATIONS */' in fixture:
+        raise AssertionError('capacity fixture must include the exact production helper once')
+    if any(fixture.count(token) != 1 for token in (
+            'enum ProviderRequestFailure {', 'enum ProviderCapacityNumbers {',
+            'struct ProviderTurnLimitRejection:', 'final class ProviderTurnOpenGate:',
+            'final class ProviderTurnTaskBudget:', 'enum LLMError:')):
+        raise AssertionError('incomplete or duplicate capacity fixture dependencies')
+
+
 def build():
     engine=read('Providers/ProviderTurnCompaction.swift'); api=read('Providers/ProviderChatAPI.swift')
     helper=read('Providers/ProviderCapacityRecovery.swift'); vm=read('Agent/Chat/AIChatViewModel.swift')
@@ -116,8 +134,14 @@ def build():
     g=GateModel(); assert g.emit('tool-start') and not g.finish(cause) and g.buffer==['tool-start']
     types=read('Providers/AgentProvider.swift')
     declarations='\n'.join([declaration(types,s) for s in ['enum AgentContentPart:','struct AgentMessage:','enum AgentStreamEvent:','enum AgentBlockStart:','enum AgentStopReason:','struct ToolCallMetadata:']])
-    declarations+='\n'+read('Providers/LLMError.swift')+'\n'+declaration(engine,'struct ProviderTurnLimitRejection:')+'\n'+capacity+'\n'+budget+'\n'+gate+'\n'+helper
-    fixture=(ROOT/'scripts/fixtures/capacity_gate_20261214.swift').read_text().replace('/* PRODUCT_DECLARATIONS */',declarations)
+    no_replay=declaration(api,'struct ProviderChatAPINoReplayFailure:')
+    declarations+='\n'+'\n'.join([read('Providers/LLMError.swift'),declaration(engine,'struct ProviderTurnLimitRejection:'),capacity,no_replay,budget,gate,helper])
+    template=(ROOT/'scripts/fixtures/capacity_gate_20261214.swift').read_text()
+    if template.count('/* PRODUCT_DECLARATIONS */') != 1:
+        raise AssertionError('expected a single capacity insertion point')
+    fixture=template.replace('/* PRODUCT_DECLARATIONS */',declarations)
+    verify_capacity_input(fixture,api,helper)
+    checks['exact_capacity_fixture_dependencies']=True
     return checks,fixture,{'regex_cases':len(examples)+len(requests),'atomic_races':100,'first_result_negative_cases':2}
 
 def main():
@@ -141,6 +165,11 @@ def main():
                     (a.result.parent/('native-swift'+version+'-'+stage+'.log')).write_text(r.stdout+r.stderr)
                     if r.returncode:result['native']='FAIL';result['native_exit']=r.returncode;rc=1;break
                 if rc:break
+                # 431's verified 34 assertions plus six no-replay checks.
+                markers=[line for line in r.stdout.splitlines() if line.startswith('CAPACITY_GATE_NATIVE_PASS')]
+                if markers != ['CAPACITY_GATE_NATIVE_PASS assertions=40']:
+                    result['native']='FAIL';result['native_reason']='missing or incomplete Swift '+version+' receipt';rc=1;break
+                result.setdefault('native_receipts',{})[version]=markers[0]
             if not rc:result['native']='PASS_SWIFT5_SWIFT6'
     a.result.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
     print(json.dumps(result,ensure_ascii=False));return rc
