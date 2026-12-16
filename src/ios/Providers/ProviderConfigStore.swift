@@ -430,6 +430,7 @@ final class ProviderConfigStore: ObservableObject {
             Unmanaged.passUnretained(self).toOpaque(),
             { _, _, _, _, _ in
                 ProviderCredentialCache.shared.invalidateAll()
+                ProviderMultiKeyManager.shared.notePrimarySync()
                 // [T-ios-provider-row-keychain-in-body] The Providers-list row cache
                 // keys on `authRevision`, which a Keychain sync does NOT bump — clear
                 // it here too or the row would show stale credential state until its
@@ -3753,6 +3754,10 @@ enum ProviderKeychainHelper {
 
     static func saveAPIKey(_ key: String, instanceId: String, caller: String = #function) {
         let service = "com.openminis.app.provider.\(instanceId)"
+        // Invalidate before mutation and again on exit: a reader that overlaps
+        // a delete/add or an A -> B -> A must not retain the original lease.
+        ProviderMultiKeyManager.shared.invalidatePrimaryKey(for: instanceId)
+        defer { ProviderMultiKeyManager.shared.invalidatePrimaryKey(for: instanceId) }
         // Delete both legacy (non-sync) and synchronizable entries
         let deleteQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -3796,6 +3801,8 @@ enum ProviderKeychainHelper {
         case errSecSuccess:
             guard replaceExisting, loadAPIKey(instanceId: instanceId) != nil,
                   !Task.isCancelled else { return false }
+            ProviderMultiKeyManager.shared.invalidatePrimaryKey(for: instanceId)
+            defer { ProviderMultiKeyManager.shared.invalidatePrimaryKey(for: instanceId) }
             status = SecItemUpdate(query as CFDictionary,
                                    [kSecValueData as String: data] as CFDictionary)
         case errSecItemNotFound:
@@ -3808,6 +3815,8 @@ enum ProviderKeychainHelper {
             add[kSecValueData as String] = data
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
             // If another writer won this race, never update its item.
+            ProviderMultiKeyManager.shared.invalidatePrimaryKey(for: instanceId)
+            defer { ProviderMultiKeyManager.shared.invalidatePrimaryKey(for: instanceId) }
             status = SecItemAdd(add as CFDictionary, nil)
         default: return false
         }
@@ -3818,6 +3827,28 @@ enum ProviderKeychainHelper {
         stampAPIKeySavedAt(Date(), instanceId: instanceId)
         notifyAuthChanged(instanceId: instanceId)
         return true
+    }
+
+    // Metadata only. An unreadable record is not evidence of deletion.
+    static func primaryEditStamp(instanceId: String) -> String? {
+        for synced in [true, false] {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "com.openminis.app.provider.\(instanceId)",
+                kSecAttrAccount as String: account,
+                kSecAttrSynchronizable as String: synced,
+                kSecReturnAttributes as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+                kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail,
+            ]
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            if status == errSecItemNotFound { continue }
+            guard status == errSecSuccess, let attrs = result as? [String: Any],
+                  let modified = attrs[kSecAttrModificationDate as String] as? Date else { return nil }
+            return "\(synced):\(modified.timeIntervalSinceReferenceDate.bitPattern)"
+        }
+        return "absent"
     }
 
     static func loadAPIKey(instanceId: String, caller: String = #function) -> String? {
@@ -3884,6 +3915,10 @@ enum ProviderKeychainHelper {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
+        // Invalidate before mutation and again on exit: a reader that overlaps
+        // a delete/add or an A -> B -> A must not retain the original lease.
+        ProviderMultiKeyManager.shared.invalidatePrimaryKey(for: instanceId)
+        defer { ProviderMultiKeyManager.shared.invalidatePrimaryKey(for: instanceId) }
         let s1 = SecItemDelete(query as CFDictionary)
         var syncQuery = query
         syncQuery[kSecAttrSynchronizable as String] = true

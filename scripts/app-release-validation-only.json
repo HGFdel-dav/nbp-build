@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 431,
+  "build": 432,
   "publication_allowed": false,
-  "reason": "431 MCP prompt-fix candidate: build and verify only. No feed, release, or installation."
+  "reason": "432 batch non-JIT candidate: build and verify only. No feed, release, or installation."
 }

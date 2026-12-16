@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Offline source contracts + production-extracted Swift fixture for 432 turn summary recovery.
+No device, network, credentials or real model requests.
+Default runs source checks + mutant rejection; --require-native fails if swiftc is absent.
+"""
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+IOS = ROOT / 'src/ios'
+FIXTURE = ROOT / 'scripts/fixtures/turn_summary432.swift'
+
+
+def read(rel):
+    return (IOS / rel).read_text()
+
+
+def contracts(vm=None, comp=None, agent=None, raw=None, engine=None, cap=None):
+    vm = vm if vm is not None else read('Agent/Chat/AIChatViewModel.swift')
+    comp = comp if comp is not None else read('Agent/Chat/AIChatViewModel+Compaction.swift')
+    agent = agent if agent is not None else read('Providers/OpenAI/OpenAIAgentProvider.swift')
+    raw = raw if raw is not None else read('Providers/OpenAI/OpenAIProvider.swift')
+    engine = engine if engine is not None else read('Providers/ProviderTurnCompaction.swift')
+    cap = cap if cap is not None else read('Providers/ProviderCapacityRecovery.swift')
+
+    vm_run = vm.split('        let learnedRun = ProviderTurnRun(', 1)[1].split('        activeTurnRecoveryRun = learnedRun', 1)[0]
+    wrapper = agent.split('    func streamAgentMessageClamped(', 1)[1].split('    /// Request-only history continuation.', 1)[0]
+    raw_parse = raw.split('ProviderContextCapacityRejection.parse(', 1)[1].split('ProviderChatEndpointRejection.target(', 1)[0]
+    gen_summary = comp.split('    private func generateCompactSummary(', 1)[1].split('    /// One compact attempt', 1)[0]
+
+    return {
+        'main_loop_uses_summary_not_json_repacking': (
+            'usesContinuation: false' in vm_run
+            and 'historyTokens: { ContextSizeMeter.estimateTokens($0) }' in vm_run
+            and 'mayRetryTransient: { ProviderRequestFailure.mayRetryBeforeFirstEvent($0) }' in vm_run
+        ),
+        'independent_turn_limit_switch_only': (
+            'ProviderTurnLimitPreferences().enabled' in vm_run
+            and 'self.autoCompactEnabled' not in vm_run
+        ),
+        'summary_checks_safe_cut_tools_fingerprint_epoch_readback_tokens': all(tok in vm_run for tok in [
+            'self.compactionResumeToolsArePaired()',
+            'anchorIndex < taskIndex',
+            'ProviderTaskHistoryFingerprint.make(self.agentHistory[...])',
+            'ProviderMultiKeyManager.shared.primaryKeyEpoch(for: summaryInstanceId) == primaryEpoch',
+            'ChatStore.shared.getCompactMarker(id: marker.id)',
+            'persisted.sessionId == learnedSession',
+            'afterTokens < beforeTokens, measuredAfter < beforeMeasurement.measured',
+            'ProviderTurnRun.count(history) < before',
+        ]),
+        'summary_recovery_does_not_fallback_to_other_model': (
+            'let candidates = ProviderTurnRun.isRecoverySummary ? [primary] : compactFallbackCandidates(startingAt: primary, run: run)' in gen_summary
+        ),
+        'raw_classifies_turn_limit_even_when_switch_off': (
+            'if var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body)' in raw_parse
+            and 'rejection.httpStatus = statusCode' in raw_parse
+            and 'turnRun.enabled()' not in raw_parse
+        ),
+        'wrapper_guards_spent_recovery_and_token_reduction': (
+            'if run.hasSpentRecovery() {' in wrapper
+            and 'ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) && run.historyTokens(reduced) < run.historyTokens(history)' in wrapper
+            and wrapper.count('ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) && run.historyTokens(reduced) < run.historyTokens(history)') == 2
+        ),
+        'wrapper_enforces_complete_reply_or_paired_tools_and_owns_turn': all(tok in wrapper for tok in [
+            'exposed = true; emitted = true',
+            'run.noteStreamEvent()',
+            'let completeTools = toolEnd && !completed && !abnormalStop && toolStarts > 0 && toolStarts == toolCompletions',
+            'guard !abnormalStop, (completed && content) || completeTools else {',
+        ]),
+        'wrapper_bounded_same_provider_transient_retry_and_no_replay_envelope': all(tok in wrapper for tok in [
+            'if !exposed, run.mayRetryTransient(error),',
+            'let attempt = run.taskBudget.takeTransientRetry()',
+            'throw ProviderChatAPINoReplayFailure(underlying: error)',
+            'continuation.finish(throwing: ProviderChatAPINoReplayFailure(underlying: error))',
+        ]),
+        'summary_recovery_keeps_tool_ledger_active_across_streams': all(tok in engine for tok in [
+            'private var summaryRecoveryActive = false',
+            'rewritingStream = summaryRecoveryActive',
+            'if reduced != nil { markSummaryRecovery() }',
+        ]),
+        'capacity_diagnoses_429_and_unwraps_no_replay_without_unlocking_retry': (
+            'if let failure = error as? ProviderChatAPINoReplayFailure { return kind(failure.underlying) }' in cap
+            and 'case .rateLimited: return "rate_limit"' in cap
+            and 'error is ProviderChatAPINoReplayFailure { return false }' in cap
+            and 'if let failure = error as? ProviderChatAPINoReplayFailure { return underlying(failure.underlying) }' in cap
+        ),
+    }
+
+
+def mutants():
+    vm = read('Agent/Chat/AIChatViewModel.swift')
+    comp = read('Agent/Chat/AIChatViewModel+Compaction.swift')
+    agent = read('Providers/OpenAI/OpenAIAgentProvider.swift')
+    raw = read('Providers/OpenAI/OpenAIProvider.swift')
+    engine = read('Providers/ProviderTurnCompaction.swift')
+    cap = read('Providers/ProviderCapacityRecovery.swift')
+    cases = [
+        ('re-enable-json-repack', 'vm', 'usesContinuation: false', 'usesContinuation: true'),
+        ('couple-to-autoCompactEnabled', 'vm', 'ProviderTurnLimitPreferences().enabled,\n                  self.sessionId == learnedSession', 'self.autoCompactEnabled,\n                  self.sessionId == learnedSession'),
+        ('drop-token-reduction-in-vm', 'vm', 'afterTokens < beforeTokens, measuredAfter < beforeMeasurement.measured', 'true'),
+        ('allow-summary-model-fallback', 'comp', 'ProviderTurnRun.isRecoverySummary ? [primary] : compactFallbackCandidates(startingAt: primary, run: run)', 'compactFallbackCandidates(startingAt: primary, run: run)'),
+        ('hide-turn-limit-when-switch-off', 'raw', 'if var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {', 'if let turnRun = ProviderTurnRun.current, await turnRun.enabled(), var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {'),
+        ('drop-preflight-token-guard', 'agent', 'guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) && run.historyTokens(reduced) < run.historyTokens(history) else { throw preflight.stopped(.notReduced) }', 'guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) else { throw preflight.stopped(.notReduced) }'),
+        ('allow-outer-replay-after-summary', 'agent', '                            throw ProviderChatAPINoReplayFailure(underlying: error)', '                            throw error'),
+        ('drop-tool-ledger-across-streams', 'engine', 'rewritingStream = summaryRecoveryActive', 'rewritingStream = false'),
+        ('unlock-no-replay-retry', 'cap', 'if error is CancellationError || error is ProviderContextCapacityRejection || error is ProviderChatAPINoReplayFailure { return false }', 'if error is CancellationError || error is ProviderContextCapacityRejection { return false }'),
+    ]
+    base = dict(vm=vm, comp=comp, agent=agent, raw=raw, engine=engine, cap=cap)
+    rejected = {}
+    for name, key, old, new in cases:
+        assert base[key].count(old) == 1, f'unique anchor required: {name}'
+        mod = dict(base)
+        mod[key] = base[key].replace(old, new, 1)
+        rejected[name] = not all(contracts(**mod).values())
+    assert all(rejected.values()), rejected
+    return rejected
+
+
+def build_harness():
+    from test_turn_compaction_20261127 import harness as base_harness
+    # Extract verbatim production engine, wrapper and ProviderRequestFailure.
+    engine = read('Providers/ProviderTurnCompaction.swift')
+    agent = read('Providers/OpenAI/OpenAIAgentProvider.swift')
+    cap = read('Providers/ProviderCapacityRecovery.swift')
+    from test_turn_continuation_runtime_20261212 import wrapper_errors
+    from test_turn_retry_entry_20261212 import declaration
+    eng_part = engine.split('@MainActor\nenum ProviderTurnCompaction', 1)[0]
+    eng_part = eng_part.replace('static let shared = ProviderTurnHistory()',
+                                'static let shared = ProviderTurnHistory(defaults: UserDefaults(suiteName: "TurnSummary432.isolated")!)')
+    eng_part += '\nfinal class ProviderTurnOpenGate' + engine.split('final class ProviderTurnOpenGate', 1)[1]
+    eng_part += wrapper_errors(capacity=True)
+    eng_part += '\n' + declaration(cap, 'enum ProviderRequestFailure {') + '\n'
+    wrapper = '    func streamAgentMessageClamped(' + agent.split('    func streamAgentMessageClamped(', 1)[1].split('    /// Request-only history continuation.', 1)[0]
+    fixture = FIXTURE.read_text()
+    assert fixture.count('/* ACTUAL_ENGINE */') == 1 and fixture.count('/* ACTUAL_WRAPPER */') == 1
+    out = fixture.replace('/* ACTUAL_ENGINE */', eng_part).replace('/* ACTUAL_WRAPPER */', wrapper)
+    assert '/* ACTUAL_' not in out
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--require-native', action='store_true')
+    p.add_argument('--result', type=Path)
+    args = p.parse_args()
+    c = contracts()
+    assert all(c.values()), [k for k, v in c.items() if not v]
+    m = mutants()
+    src = build_harness()
+    res = {
+        'status': 'SOURCE_PASS',
+        'native': 'NOTRUN',
+        'source_contracts': c,
+        'source_mutants_rejected': m,
+        'harness_sha256': hashlib.sha256(src.encode()).hexdigest(),
+        'harness_bytes': len(src.encode()),
+    }
+    compiler = shutil.which('swiftc')
+    if compiler:
+        with tempfile.TemporaryDirectory(prefix='turn-summary-432-') as td:
+            sp = Path(td) / 'main.swift'; bp = Path(td) / 'run'
+            sp.write_text(src)
+            for ver in ('5', '6'):
+                subprocess.run([compiler, '-swift-version', ver, '-parse-as-library', str(sp), '-o', str(bp)], check=True, timeout=180)
+                run = subprocess.run([str(bp)], capture_output=True, text=True, check=True, timeout=120)
+                assert 'TURN_SUMMARY432_PASS' in run.stdout
+        res['status'] = 'PASS'
+        res['native'] = 'PASS'
+        rc = 0
+    else:
+        res['reason'] = 'swiftc unavailable; source contracts only, not Swift runtime proof'
+        rc = 77 if (args.require_native or os.environ.get('V64R_REQUIRE_SWIFT') == '1') else 0
+    if args.result:
+        args.result.parent.mkdir(parents=True, exist_ok=True)
+        args.result.write_text(json.dumps(res, indent=2) + '\n')
+    print(json.dumps({'status': res['status'], 'native': res['native'], 'contracts': len(c), 'mutants': len(m)}, sort_keys=True))
+    return rc
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

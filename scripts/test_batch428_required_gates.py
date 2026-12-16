@@ -22,17 +22,37 @@ COMMANDS=[
  'python3 scripts/test_browser_tab_profile_20261215.py --require-native --result ci-evidence/batch428/browser-tab-native.json',
 ]
 BLOCK=MARK+'\nmkdir -p ci-evidence/batch428\n'+'\n'.join(COMMANDS)+'\n'
+MARK432='# Mandatory batch432 merged gates: old batch427/428 gates above remain unchanged.'
+COMMANDS432=[
+ 'python3 scripts/test_batch432_openai_projection.py',
+ 'python3 scripts/test_tool_preview432.py --require-native',
+ 'V64R_REQUIRE_SWIFT=1 python3 scripts/test_tool_call_folding_160651.py',
+ 'python3 scripts/test_stop_tool_fold_cleanup431.py',
+ 'python3 scripts/test_model_entry_request_scope_20261216.py --require-native --result ci-evidence/batch432/model-entry-scope.json',
+ 'python3 scripts/test_turn_summary432.py --require-native --result ci-evidence/batch432/turn-summary432.json',
+ 'python3 scripts/test_browser_finish_20261216.py',
+ 'python3 scripts/test_minisight_crash431.py',
+ 'python3 scripts/test_git_memory431.py',
+]
+BLOCK432=MARK432+'\nmkdir -p ci-evidence/batch432\n'+'\n'.join(COMMANDS432)+'\n'
 def gate(text):
  w=yaml.load(text,Loader=yaml.BaseLoader)
  return next(x['run'] for x in w['jobs']['build']['steps'] if x.get('id')=='source_gate')
 def without428(body):
+ if BLOCK432 in body:
+  assert body.count(BLOCK432)==1,'changed or missing required432 block'
+  assert body.index(BLOCK432)<body.index('if [ "$source_mode" != "full" ]; then'),'432 gate only one mode'
+  body=body.replace(BLOCK432,'',1)
  assert body.count(BLOCK)==1,'changed or missing required428 block'
  assert body.index(BLOCK)<body.index('if [ "$source_mode" != "full" ]; then'),'428 gate only one mode'
  return body.replace(BLOCK,'',1)
 def verify(text):
  body=gate(text);without428(body)
  assert body.startswith('set -euo pipefail\n')
- for command in COMMANDS:assert body.count(command)==1 and (ROOT/command.split()[1]).is_file(),command
+ for command in COMMANDS+COMMANDS432:
+  assert body.count(command)==1,command
+  tokens=[t for t in command.split() if not '=' in t]
+  assert (ROOT/tokens[1]).is_file(),command
  return body
 class Gates(unittest.TestCase):
  def test_required_in_every_mode(self):verify(WF.read_text())

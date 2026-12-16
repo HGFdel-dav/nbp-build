@@ -43,7 +43,7 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
         case skipped = "压缩未执行（正在压缩或选区不可用）"
         case cancelled = "压缩已取消"
         case commitFailed = "摘要生成后未能安全保存或应用"
-        case notReduced = "压缩后有效回复数未减少，未重发"
+        case notReduced = "摘要后有效历史 token 或回复数未减少，未重发"
         case scopeChanged = "压缩期间会话或供应商配置已变化，未重发"
         case retryRejected = "压缩后重发仍被服务商轮数限制拒绝"
         case retryFailed = "整理后的请求失败"
@@ -96,7 +96,7 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
     }
     var errorDescription: String? {
         let detail = httpStatus.map { "（HTTP \($0)）" } ?? causeCode.map { "（错误码 \($0)）" } ?? ""
-        let prefix = confirmedServerRejection ? "服务商明确拒绝：会话回复轮数已达上限。" : "自动恢复已停止："
+        let prefix = confirmedServerRejection ? "服务商明确拒绝：会话回复轮数已达上限。轮数与上下文占用率分开计算。" : "自动恢复已停止："
         return "\(prefix)\(stop.rawValue)\(detail)，已停止；不会反复压缩或轮换 Key。"
     }
     static func parse(status: Int, body: String) -> Self? {
@@ -143,7 +143,7 @@ final class CompactLifecycleTrace: @unchecked Sendable {
     private var sequence = 0, segments = 0, networks = 0, lateNetworkEvents = 0
     private var origin = "unknown"
     private static let stages: Set<String> = ["begin", "rejected", "compact_begin", "compact_end", "segment_begin", "segment_end", "split", "candidate", "summary_begin", "summary_end", "network_start", "network_headers", "network_first_event", "network_end", "network_cancel", "commit_begin", "commit_end", "rollback", "history", "retry_begin", "rewrite_begin", "rewrite_end", "retry_headers", "retry_error", "verification", "cancel", "end"]
-    private static let numeric: Set<String> = ["network", "segment", "depth", "count", "left", "right", "chars", "bytes", "http", "events", "text_events", "text_chars", "reasoning_events", "usage_events", "unknown_events", "malformed_events", "error_code", "elapsed_ms", "before", "after", "recorded", "persisted", "readback", "cancelled", "candidate", "candidates", "limit", "output_tokens", "retry"]
+    private static let numeric: Set<String> = ["network", "segment", "depth", "count", "left", "right", "chars", "bytes", "http", "events", "text_events", "text_chars", "reasoning_events", "usage_events", "unknown_events", "malformed_events", "error_code", "elapsed_ms", "before", "after", "before_tokens", "after_tokens", "recorded", "persisted", "readback", "cancelled", "candidate", "candidates", "limit", "output_tokens", "retry"]
     private static let hashes: Set<String> = ["provider_hash", "model_hash", "host_hash", "request_hash", "error_domain_hash", "marker_hash", "parent_hash"]
     private static let labels: Set<String> = ["trigger", "purpose", "route", "finish", "outcome", "cancel_origin", "reason", "stage"]
     private static let words: Set<String> = ["unknown", "none", "manual", "before_send", "capacity", "turn_limit", "learned_limit", "summary", "compact_summary", "tool_calls", "recovery", "chat_completions", "responses", "other", "success", "failed", "skipped", "cancelled", "summary_saved", "restored", "not_restored", "not_attempted", "unavailable", "summary_failed", "not_reduced", "scope_changed", "empty_summary", "invalid_response", "incomplete_stream", "size", "retry_rejected", "retry_failed", "retry_incomplete", "user_stop", "model_switch", "first_output_timeout", "summary_stall", "summary_overall", "scope_invalidated", "parent_cancel", "network_cancel", "cancel", "eof", "done", "completed", "incomplete", "length", "stop", "content_filter", "refusal", "error", "timeout", "configuration_changed", "commit_failed", "rollback_failed", "output_limit", "output_retry",
@@ -511,6 +511,10 @@ final class ProviderTurnRun: @unchecked Sendable {
     @TaskLocal static var isRecoverySummary = false
     @TaskLocal static var continuationRequest: ProviderTurnContinuationRequest?
     let compact: @MainActor (String?) async -> [AgentMessage]?
+    // The UI supplies the production context meter; legacy callers without a
+    // token meter retain their row guard, never grant the main loop a bypass.
+    let historyTokens: @Sendable ([AgentMessage]) -> Int
+    let mayRetryTransient: @Sendable (Error) -> Bool
     let enabled: @MainActor () -> Bool
     /// Still owns the in-flight answer: same run/session, not stopped.
     /// Deliberately excludes a queued model switch or the feature toggle:
@@ -552,6 +556,14 @@ final class ProviderTurnRun: @unchecked Sendable {
     // Per stream, unlike the recovery budget which lives for the whole agent run.
     // Set before starting a rewrite, including verified proactive continuation.
     private var rewritingStream = false
+    private var summaryRecoveryActive = false
+    func markSummaryRecovery() {
+        lock.lock(); defer { lock.unlock() }
+        summaryRecoveryActive = true; rewritingStream = true
+    }
+    func hasSummaryRecovery() -> Bool {
+        lock.lock(); defer { lock.unlock() }; return summaryRecoveryActive
+    }
     private var streamEvents = false
     func noteStreamEvent() {
         lock.lock(); defer { lock.unlock() }; streamEvents = true
@@ -561,7 +573,7 @@ final class ProviderTurnRun: @unchecked Sendable {
     }
     func beginStream() {
         lock.lock(); defer { lock.unlock() }
-        rewritingStream = false
+        rewritingStream = summaryRecoveryActive
         streamEvents = false
         currentTrace = nil
     }
@@ -617,15 +629,20 @@ final class ProviderTurnRun: @unchecked Sendable {
     func performCompaction(_ entryId: String?) async -> [AgentMessage]? {
         lifecycle()?.event("begin", ["trigger":"learned_limit"])
         setCompacting(true); defer { setCompacting(false) }
-        return await compact(entryId)
+        let reduced = await compact(entryId)
+        if reduced != nil { markSummaryRecovery() }
+        return reduced
     }
     init(session: String? = nil, usesContinuation: Bool = false,
          taskBudget: ProviderTurnTaskBudget = ProviderTurnTaskBudget(),
+         historyTokens: @escaping @Sendable ([AgentMessage]) -> Int = { ProviderTurnRun.count($0) },
+         mayRetryTransient: @escaping @Sendable (Error) -> Bool = { _ in false },
          notice: @escaping @MainActor (String, Int, Int) -> Void = { _, _, _ in },
          enabled: @escaping @MainActor () -> Bool,
          ownsTurn: (@MainActor () -> Bool)? = nil,
          compact: @escaping @MainActor (String?) async -> [AgentMessage]?) {
-        self.taskBudget = taskBudget
+        self.taskBudget = taskBudget; self.historyTokens = historyTokens
+        self.mayRetryTransient = mayRetryTransient
         self.sessionForTrace = session; self.enabled = enabled; self.compact = compact
         // Default keeps older callers exactly as strict as before.
         self.ownsTurn = ownsTurn ?? enabled
@@ -678,16 +695,18 @@ enum ProviderTurnCompaction {
         guard [.openAI,.openAIResponses].contains(instance.providerType), instance.credentialType == .apiKey,
               provider.perRequestHeaders == nil, case .apiKey(let key) = provider.authMode,
               let seed = ProviderChatAPI.configuration(instance: instance, provider: provider) else { return }
-        let authRevision = ProviderConfigStore.shared.authRevision
+        // Check-in/other provider edits also bump the store's UI cache counter.
+        // Fence the actual instance instead, retaining asynchronous membership checks.
+        let primaryEpoch = ProviderMultiKeyManager.shared.primaryKeyEpoch(for: instance.id)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let overrides = entry.flatMap { try? encoder.encode($0.overrides) } ?? Data()
         let scopedSeed = ProviderChatAPI.fingerprint(seed + String(decoding: overrides, as: UTF8.self))
         let scopeVeto: @MainActor () -> String? = {
-            if ProviderConfigStore.shared.authRevision != authRevision { return "auth_revision" }
+            if ProviderMultiKeyManager.shared.primaryKeyEpoch(for: instance.id) != primaryEpoch { return "primary_key_changed" }
             guard let current = ProviderConfigStore.shared.instance(for: instance.id) else { return "instance_removed" }
             if !current.isEnabled { return "instance_disabled" }
             if ProviderChatAPI.instanceConfiguration(current) != ProviderChatAPI.instanceConfiguration(instance) { return "instance_configuration" }
-            if let entry, ProviderConfigStore.shared.entry(for: entry.id) != entry { return "entry_configuration" }
+            if let entry, !entry.hasSameRequestConfiguration(as: ProviderConfigStore.shared.entry(for: entry.id)) { return "entry_configuration" }
             return nil
         }
         let matches: @MainActor () -> Bool = {

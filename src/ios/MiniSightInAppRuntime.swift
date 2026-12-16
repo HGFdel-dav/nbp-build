@@ -116,10 +116,11 @@ struct MiniSightInAppRuntime: View {
             if active { activity.refresh() } else { recorder.stopIfNeeded() }
         }
         .onChange(of: renderer) { _ in updateOwnershipMarker() }
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-            traceReceivedSettings()
-            music.setVisible(visible)
-        }
+        // Only pet settings belong to this view. Unrelated background writes
+        // must not synchronously call into SwiftUI or music state.
+        .onChange(of: settingsRevision) { _ in traceReceivedSettings() }
+        .onChange(of: lyricsPreference) { _ in music.setVisible(visible) }
+        .onChange(of: motionPreference) { _ in music.setVisible(visible) }
         .onDisappear {
             music.setVisible(false)
         }
@@ -146,7 +147,8 @@ struct MiniSightInAppRuntime: View {
         .onChange(of: lockStore.appIsLocked) { locked in
             if locked { MiniSightChatPanel.existing()?.close() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: MiniSightAssetCatalog.didChange)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: MiniSightAssetCatalog.didChange)
+            .receive(on: DispatchQueue.main)) { _ in
             // Refresh the whole checked selection, not a mix of old/new layout.
             refreshPetResources(force: true)
         }
@@ -195,6 +197,9 @@ struct MiniSightInAppRuntime: View {
         }
     }
 
+    @AppStorage(MiniSightSettingKey.shownRevision) private var settingsRevision = ""
+    @AppStorage(MiniSightSettingKey.lyricsEnabled) private var lyricsPreference = false
+    @AppStorage(MiniSightSettingKey.musicMotion) private var motionPreference = false
     @State private var lastSettingsRevision = ""
 
     private func traceReceivedSettings() {

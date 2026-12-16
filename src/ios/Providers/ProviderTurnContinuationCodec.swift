@@ -159,7 +159,9 @@ enum ProviderTurnContinuationCodec {
             }
         }
         let record: [String: Any] = ["format": recordFormat, "records": rows]
-        let payload = try encoded(record, maximum: maximumRecordBytes)
+        // The record becomes a JSON string in the outer request. Avoid an extra
+        // escaped backslash per slash in paths/URLs, without rewriting any item.
+        let payload = try encoded(record, maximum: maximumRecordBytes, innerRecord: true)
         guard let json = String(data: payload, encoding: .utf8) else { throw Failure.invalidJSON }
         let carrier: [String: Any] = ["type": "message", "role": "user", "content": [
             ["type": "input_text", "text": recordIntroduction + json]
@@ -359,12 +361,14 @@ enum ProviderTurnContinuationCodec {
         } else { throw Failure.invalidJSON }
     }
 
-    private static func encoded(_ value: Any, maximum: Int) throws -> Data {
+    private static func encoded(_ value: Any, maximum: Int, innerRecord: Bool = false) throws -> Data {
         var nodes = 0, bytes = 0
         try validateJSON(value, depth: 0, nodes: &nodes, bytes: &bytes, maximum: maximum)
         guard JSONSerialization.isValidJSONObject(value) else { throw Failure.invalidJSON }
         do {
-            let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed])
+            var options: JSONSerialization.WritingOptions = [.sortedKeys, .fragmentsAllowed]
+            if innerRecord { options.insert(.withoutEscapingSlashes) }
+            let data = try JSONSerialization.data(withJSONObject: value, options: options)
             guard data.count <= maximum else { throw Failure.budgetExceeded }
             // Reject numeric conversions that cannot be recovered exactly at the JSON boundary.
             let decoded = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])

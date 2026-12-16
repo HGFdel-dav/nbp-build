@@ -661,13 +661,13 @@ final class OpenAIProvider: LLMProvider {
         if let context = turnCompactionContext, !(await context.validate()) { return false }
         if let id = providerInstanceId, let expected = responsesCompatibilityConfiguration {
             guard case .apiKey(let key) = authMode else { return false }
-            let revision = await MainActor.run { ProviderConfigStore.shared.authRevision }
             let manager = ProviderMultiKeyManager.shared
+            let primaryEpoch = manager.primaryKeyEpoch(for: id)
             guard let credentials = await manager.currentCredentialSnapshotAsync(for: id),
                   credentials.keys.contains(key.trimmingCharacters(in: .whitespacesAndNewlines)),
                   manager.isCurrentCredentialSnapshot(credentials, for: id) else { return false }
             let valid = await MainActor.run {
-                guard ProviderConfigStore.shared.authRevision == revision,
+                guard manager.primaryKeyEpoch(for: id) == primaryEpoch,
                       let current = ProviderConfigStore.shared.instance(for: id),
                       current.isEnabled, current.codexClientMask else { return false }
                 return ProviderChatAPI.instanceConfiguration(current) == expected
@@ -1819,9 +1819,12 @@ final class OpenAIProvider: LLMProvider {
                     throw rejection
                 }
             }
-            if turnCompactionContext != nil, let turnRun = ProviderTurnRun.current, await turnRun.enabled(),
-               var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {
+            // Classification is evidence, not permission to act. Keep this exact
+            // structured rejection even with the independent recovery switch off;
+            // only the agent wrapper may authorize a summary/retry.
+            if var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {
                 rejection.responses = isResponsesAPI
+                rejection.httpStatus = statusCode
                 throw rejection
             }
             if chatAPIContext != nil,

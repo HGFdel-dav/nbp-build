@@ -175,6 +175,17 @@ jobs:
           python3 scripts/test_backup_tool_details_20261214.py --require-native --result ci-evidence/batch428/backup-tools-native.json
           python3 scripts/test_browser_window_20261215.py --native
           python3 scripts/test_browser_tab_profile_20261215.py --require-native --result ci-evidence/batch428/browser-tab-native.json
+          # Mandatory batch432 merged gates: old batch427/428 gates above remain unchanged.
+          mkdir -p ci-evidence/batch432
+          python3 scripts/test_batch432_openai_projection.py
+          python3 scripts/test_tool_preview432.py --require-native
+          V64R_REQUIRE_SWIFT=1 python3 scripts/test_tool_call_folding_160651.py
+          python3 scripts/test_stop_tool_fold_cleanup431.py
+          python3 scripts/test_model_entry_request_scope_20261216.py --require-native --result ci-evidence/batch432/model-entry-scope.json
+          python3 scripts/test_turn_summary432.py --require-native --result ci-evidence/batch432/turn-summary432.json
+          python3 scripts/test_browser_finish_20261216.py
+          python3 scripts/test_minisight_crash431.py
+          python3 scripts/test_git_memory431.py
           if [ "$source_mode" != "full" ]; then
             python3 scripts/ci_select_tests.py --mode "$CI_TEST_MODE" --base "$CI_DIFF_BASE" --run
           else

@@ -436,6 +436,64 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
     // Synchronous request-identity epoch, separate from persisted dirty
     // versions (which also track counters/cooldowns and may be cleared).
     private var credentialRevisions: [String: UUID] = [:]
+    // Auth UI refreshes (including check-in) are not primary key writes.
+    private var primaryKeyEpochs: [String: UUID] = [:]
+    private var primaryStamps: [String: String] = [:]
+    private var syncGeneration = UUID()
+    private var checkedGeneration: [String: UUID] = [:]
+    private var primarySyncScheduled = false
+
+    func primaryKeyEpoch(for instanceId: String) -> UUID {
+        lock.lock(); defer { lock.unlock() }
+        if let current = primaryKeyEpochs[instanceId] { return current }
+        let initial = UUID()
+        primaryKeyEpochs[instanceId] = initial
+        return initial
+    }
+
+    func invalidatePrimaryKey(for instanceId: String) {
+        lock.lock(); defer { lock.unlock() }
+        primaryStamps.removeValue(forKey: instanceId)
+        checkedGeneration.removeValue(forKey: instanceId)
+        primaryKeyEpochs[instanceId] = UUID()
+        credentialRevisions[instanceId] = UUID()
+    }
+    // The notification identifies no provider. Coalesce bursts and compare
+    // metadata only for previously checked instances, outside the memory lock.
+    func notePrimarySync() {
+        lock.lock()
+        syncGeneration = UUID()
+        let schedule = !primarySyncScheduled
+        primarySyncScheduled = true
+        lock.unlock()
+        guard schedule else { return }
+        DispatchQueue.global(qos: .utility).async { [self] in
+            lock.lock()
+            let ids = Array(primaryStamps.keys)
+            primarySyncScheduled = false
+            lock.unlock()
+            for id in ids { refreshPrimaryStamp(for: id) }
+        }
+    }
+
+    private func refreshPrimaryStamp(for instanceId: String) {
+        lock.lock()
+        let generation = syncGeneration
+        let epoch = primaryKeyEpochs[instanceId]
+        let needsRead = checkedGeneration[instanceId] != generation
+        lock.unlock()
+        guard needsRead, let stamp = ProviderKeychainHelper.primaryEditStamp(instanceId: instanceId) else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard generation == syncGeneration, primaryKeyEpochs[instanceId] == epoch,
+              checkedGeneration[instanceId] != generation else { return }
+        if let old = primaryStamps[instanceId], old != stamp {
+            primaryKeyEpochs[instanceId] = UUID()
+            credentialRevisions[instanceId] = UUID()
+        }
+        primaryStamps[instanceId] = stamp
+        checkedGeneration[instanceId] = generation
+    }
+
     private var mainSnapshots: [String: MainState] = [:]
     private var cursorSnapshots: [String: Int] = [:]
     private var enabledSnapshots: [String: Bool] = [:]
@@ -729,8 +787,11 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
     }
 
     private func currentCredentialSnapshot(for instanceId: String) -> CredentialSnapshot? {
+        refreshPrimaryStamp(for: instanceId)
         let revision = credentialRevision(for: instanceId)
         let keys = currentCredentialKeys(for: instanceId)
+        // An external edit may have arrived during the membership read.
+        refreshPrimaryStamp(for: instanceId)
         let snapshot = CredentialSnapshot(instanceId: instanceId, keys: keys, revision: revision)
         // A change during the storage read invalidates even A -> B -> A.
         return isCurrentCredentialSnapshot(snapshot, for: instanceId) ? snapshot : nil

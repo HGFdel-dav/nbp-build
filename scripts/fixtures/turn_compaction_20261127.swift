@@ -70,7 +70,7 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             case .empty: continuation.yield(.done(.endTurn)); continuation.finish()
             case .thinking:
                 continuation.yield(.thinkingDelta("thought")); continuation.yield(.done(.endTurn)); continuation.finish()
-            case .tool: continuation.yield(.contentBlockStart(.toolUse(id: "t", name: "fake"))); continuation.yield(.done(.toolUse)); continuation.finish()
+            case .tool: continuation.yield(.contentBlockStart(.toolUse(id: "t", name: "fake"))); continuation.yield(.toolCallComplete); continuation.yield(.done(.toolUse)); continuation.finish()
             case .truncated: continuation.yield(.textDelta("partial")); continuation.yield(.done(.maxTokens)); continuation.yield(.done(.endTurn)); continuation.finish()
             case .preludeReject:
                 continuation.yield(.thinkingDelta("")); continuation.finish(throwing: ProviderTurnLimitRejection(limit: 100))

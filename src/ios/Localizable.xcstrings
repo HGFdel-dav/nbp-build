@@ -1,6 +1,12 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%lld cancelled" : {"extractionState": "manual", "localizations": {"ar": {"stringUnit": {"state": "translated", "value": "تم إلغاء %lld"}}, "cs": {"stringUnit": {"state": "translated", "value": "Zrušeno: %lld"}}, "de": {"stringUnit": {"state": "translated", "value": "%lld abgebrochen"}}, "en": {"stringUnit": {"state": "translated", "value": "%lld cancelled"}}, "es": {"stringUnit": {"state": "translated", "value": "%lld cancelada(s)"}}, "fa": {"stringUnit": {"state": "translated", "value": "%lld لغو شد"}}, "fil": {"stringUnit": {"state": "translated", "value": "%lld ang kinansela"}}, "fr": {"stringUnit": {"state": "translated", "value": "%lld annulé(s)"}}, "hr": {"stringUnit": {"state": "translated", "value": "otkazano: %lld"}}, "hu": {"stringUnit": {"state": "translated", "value": "%lld megszakítva"}}, "id": {"stringUnit": {"state": "translated", "value": "%lld dibatalkan"}}, "it": {"stringUnit": {"state": "translated", "value": "%lld annullate"}}, "ja": {"stringUnit": {"state": "translated", "value": "%lld 件キャンセル"}}, "ko": {"stringUnit": {"state": "translated", "value": "%lld개 취소됨"}}, "ms": {"stringUnit": {"state": "translated", "value": "%lld dibatalkan"}}, "nl": {"stringUnit": {"state": "translated", "value": "%lld geannuleerd"}}, "pl": {"stringUnit": {"state": "translated", "value": "anulowane: %lld"}}, "pt-BR": {"stringUnit": {"state": "translated", "value": "%lld cancelada(s)"}}, "ro": {"stringUnit": {"state": "translated", "value": "anulate: %lld"}}, "ru": {"stringUnit": {"state": "translated", "value": "отменено: %lld"}}, "th": {"stringUnit": {"state": "translated", "value": "ยกเลิก %lld รายการ"}}, "tr": {"stringUnit": {"state": "translated", "value": "%lld iptal edildi"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "%lld 个已取消"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "%lld 個已取消"}}}},
+    "%lld failed" : {"extractionState": "manual", "localizations": {"ar": {"stringUnit": {"state": "translated", "value": "فشل %lld"}}, "cs": {"stringUnit": {"state": "translated", "value": "Selhalo: %lld"}}, "de": {"stringUnit": {"state": "translated", "value": "%lld fehlgeschlagen"}}, "en": {"stringUnit": {"state": "translated", "value": "%lld failed"}}, "es": {"stringUnit": {"state": "translated", "value": "%lld con error"}}, "fa": {"stringUnit": {"state": "translated", "value": "%lld ناموفق"}}, "fil": {"stringUnit": {"state": "translated", "value": "%lld ang pumalya"}}, "fr": {"stringUnit": {"state": "translated", "value": "%lld en échec"}}, "hr": {"stringUnit": {"state": "translated", "value": "neuspjelo: %lld"}}, "hu": {"stringUnit": {"state": "translated", "value": "%lld sikertelen"}}, "id": {"stringUnit": {"state": "translated", "value": "%lld gagal"}}, "it": {"stringUnit": {"state": "translated", "value": "%lld non riuscite"}}, "ja": {"stringUnit": {"state": "translated", "value": "%lld 件失敗"}}, "ko": {"stringUnit": {"state": "translated", "value": "%lld개 실패"}}, "ms": {"stringUnit": {"state": "translated", "value": "%lld gagal"}}, "nl": {"stringUnit": {"state": "translated", "value": "%lld mislukt"}}, "pl": {"stringUnit": {"state": "translated", "value": "nieudane: %lld"}}, "pt-BR": {"stringUnit": {"state": "translated", "value": "%lld com falha"}}, "ro": {"stringUnit": {"state": "translated", "value": "eșuate: %lld"}}, "ru": {"stringUnit": {"state": "translated", "value": "с ошибкой: %lld"}}, "th": {"stringUnit": {"state": "translated", "value": "ล้มเหลว %lld รายการ"}}, "tr": {"stringUnit": {"state": "translated", "value": "%lld başarısız"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "%lld 个失败"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "%lld 個失敗"}}}},
+    "Fold Consecutive Tool Calls" : {"extractionState": "manual", "localizations": {"ar": {"stringUnit": {"state": "translated", "value": "طي استدعاءات الأدوات المتتالية"}}, "cs": {"stringUnit": {"state": "translated", "value": "Sbalit po sobě jdoucí volání nástrojů"}}, "de": {"stringUnit": {"state": "translated", "value": "Aufeinanderfolgende Tool-Aufrufe zusammenfassen"}}, "en": {"stringUnit": {"state": "translated", "value": "Fold Consecutive Tool Calls"}}, "es": {"stringUnit": {"state": "translated", "value": "Agrupar llamadas a herramientas consecutivas"}}, "fa": {"stringUnit": {"state": "translated", "value": "جمع کردن فراخوانی‌های پیاپی ابزار"}}, "fil": {"stringUnit": {"state": "translated", "value": "Pagsamahin ang magkakasunod na tool call"}}, "fr": {"stringUnit": {"state": "translated", "value": "Regrouper les appels d’outils consécutifs"}}, "hr": {"stringUnit": {"state": "translated", "value": "Sažmi uzastopne pozive alata"}}, "hu": {"stringUnit": {"state": "translated", "value": "Egymást követő eszközhívások összecsukása"}}, "id": {"stringUnit": {"state": "translated", "value": "Ringkas panggilan alat berturut-turut"}}, "it": {"stringUnit": {"state": "translated", "value": "Comprimi chiamate a strumenti consecutive"}}, "ja": {"stringUnit": {"state": "translated", "value": "連続したツール呼び出しをまとめる"}}, "ko": {"stringUnit": {"state": "translated", "value": "연속된 도구 호출 접기"}}, "ms": {"stringUnit": {"state": "translated", "value": "Lipat panggilan alat berturut-turut"}}, "nl": {"stringUnit": {"state": "translated", "value": "Opeenvolgende toolaanroepen samenvouwen"}}, "pl": {"stringUnit": {"state": "translated", "value": "Zwijaj kolejne wywołania narzędzi"}}, "pt-BR": {"stringUnit": {"state": "translated", "value": "Agrupar chamadas de ferramentas consecutivas"}}, "ro": {"stringUnit": {"state": "translated", "value": "Restrânge apelurile consecutive de instrumente"}}, "ru": {"stringUnit": {"state": "translated", "value": "Сворачивать подряд идущие вызовы инструментов"}}, "th": {"stringUnit": {"state": "translated", "value": "ยุบการเรียกใช้เครื่องมือที่ต่อเนื่องกัน"}}, "tr": {"stringUnit": {"state": "translated", "value": "Art arda araç çağrılarını daralt"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "折叠连续的工具调用"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "摺疊連續的工具呼叫"}}}},
+    "Hides the tool calls" : {"extractionState": "manual", "localizations": {"ar": {"stringUnit": {"state": "translated", "value": "يُخفي استدعاءات الأدوات"}}, "cs": {"stringUnit": {"state": "translated", "value": "Skryje volání nástrojů"}}, "de": {"stringUnit": {"state": "translated", "value": "Blendet die Tool-Aufrufe aus"}}, "en": {"stringUnit": {"state": "translated", "value": "Hides the tool calls"}}, "es": {"stringUnit": {"state": "translated", "value": "Oculta las llamadas a herramientas"}}, "fa": {"stringUnit": {"state": "translated", "value": "فراخوانی‌های ابزار را پنهان می‌کند"}}, "fil": {"stringUnit": {"state": "translated", "value": "Itinatago ang mga tool call"}}, "fr": {"stringUnit": {"state": "translated", "value": "Masque les appels d’outils"}}, "hr": {"stringUnit": {"state": "translated", "value": "Skriva pozive alata"}}, "hu": {"stringUnit": {"state": "translated", "value": "Elrejti az eszközhívásokat"}}, "id": {"stringUnit": {"state": "translated", "value": "Menyembunyikan panggilan alat"}}, "it": {"stringUnit": {"state": "translated", "value": "Nasconde le chiamate a strumenti"}}, "ja": {"stringUnit": {"state": "translated", "value": "ツール呼び出しを隠します"}}, "ko": {"stringUnit": {"state": "translated", "value": "도구 호출을 숨깁니다"}}, "ms": {"stringUnit": {"state": "translated", "value": "Menyembunyikan panggilan alat"}}, "nl": {"stringUnit": {"state": "translated", "value": "Verbergt de toolaanroepen"}}, "pl": {"stringUnit": {"state": "translated", "value": "Ukrywa wywołania narzędzi"}}, "pt-BR": {"stringUnit": {"state": "translated", "value": "Oculta as chamadas de ferramentas"}}, "ro": {"stringUnit": {"state": "translated", "value": "Ascunde apelurile de instrumente"}}, "ru": {"stringUnit": {"state": "translated", "value": "Скрывает вызовы инструментов"}}, "th": {"stringUnit": {"state": "translated", "value": "ซ่อนการเรียกใช้เครื่องมือ"}}, "tr": {"stringUnit": {"state": "translated", "value": "Araç çağrılarını gizler"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "收起工具调用"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "收合工具呼叫"}}}},
+    "Ran %lld tools" : {"extractionState": "manual", "localizations": {"ar": {"stringUnit": {"state": "translated", "value": "تم تشغيل %lld أداة"}}, "cs": {"stringUnit": {"state": "translated", "value": "Spuštěné nástroje: %lld"}}, "de": {"stringUnit": {"state": "translated", "value": "%lld Tools ausgeführt"}}, "en": {"stringUnit": {"state": "translated", "value": "Ran %lld tools"}}, "es": {"stringUnit": {"state": "translated", "value": "Se ejecutaron %lld herramientas"}}, "fa": {"stringUnit": {"state": "translated", "value": "%lld ابزار اجرا شد"}}, "fil": {"stringUnit": {"state": "translated", "value": "Nagpatakbo ng %lld tool"}}, "fr": {"stringUnit": {"state": "translated", "value": "%lld outils exécutés"}}, "hr": {"stringUnit": {"state": "translated", "value": "Pokrenuto alata: %lld"}}, "hu": {"stringUnit": {"state": "translated", "value": "%lld eszköz futtatva"}}, "id": {"stringUnit": {"state": "translated", "value": "Menjalankan %lld alat"}}, "it": {"stringUnit": {"state": "translated", "value": "%lld strumenti eseguiti"}}, "ja": {"stringUnit": {"state": "translated", "value": "%lld 個のツールを実行"}}, "ko": {"stringUnit": {"state": "translated", "value": "도구 %lld개 실행"}}, "ms": {"stringUnit": {"state": "translated", "value": "Menjalankan %lld alat"}}, "nl": {"stringUnit": {"state": "translated", "value": "%lld tools uitgevoerd"}}, "pl": {"stringUnit": {"state": "translated", "value": "Uruchomione narzędzia: %lld"}}, "pt-BR": {"stringUnit": {"state": "translated", "value": "%lld ferramentas executadas"}}, "ro": {"stringUnit": {"state": "translated", "value": "Instrumente rulate: %lld"}}, "ru": {"stringUnit": {"state": "translated", "value": "Выполнено инструментов: %lld"}}, "th": {"stringUnit": {"state": "translated", "value": "เรียกใช้เครื่องมือ %lld รายการ"}}, "tr": {"stringUnit": {"state": "translated", "value": "%lld araç çalıştırıldı"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "已执行 %lld 个工具"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "已執行 %lld 個工具"}}}},
+    "Shows each tool call" : {"extractionState": "manual", "localizations": {"ar": {"stringUnit": {"state": "translated", "value": "يعرض كل استدعاء للأدوات"}}, "cs": {"stringUnit": {"state": "translated", "value": "Zobrazí každé volání nástroje"}}, "de": {"stringUnit": {"state": "translated", "value": "Zeigt jeden Tool-Aufruf"}}, "en": {"stringUnit": {"state": "translated", "value": "Shows each tool call"}}, "es": {"stringUnit": {"state": "translated", "value": "Muestra cada llamada a herramienta"}}, "fa": {"stringUnit": {"state": "translated", "value": "هر فراخوانی ابزار را نشان می‌دهد"}}, "fil": {"stringUnit": {"state": "translated", "value": "Ipinapakita ang bawat tool call"}}, "fr": {"stringUnit": {"state": "translated", "value": "Affiche chaque appel d’outil"}}, "hr": {"stringUnit": {"state": "translated", "value": "Prikazuje svaki poziv alata"}}, "hu": {"stringUnit": {"state": "translated", "value": "Megjeleníti az egyes eszközhívásokat"}}, "id": {"stringUnit": {"state": "translated", "value": "Menampilkan setiap panggilan alat"}}, "it": {"stringUnit": {"state": "translated", "value": "Mostra ogni chiamata a strumento"}}, "ja": {"stringUnit": {"state": "translated", "value": "各ツール呼び出しを表示します"}}, "ko": {"stringUnit": {"state": "translated", "value": "각 도구 호출을 표시합니다"}}, "ms": {"stringUnit": {"state": "translated", "value": "Memaparkan setiap panggilan alat"}}, "nl": {"stringUnit": {"state": "translated", "value": "Toont elke toolaanroep"}}, "pl": {"stringUnit": {"state": "translated", "value": "Pokazuje każde wywołanie narzędzia"}}, "pt-BR": {"stringUnit": {"state": "translated", "value": "Mostra cada chamada de ferramenta"}}, "ro": {"stringUnit": {"state": "translated", "value": "Afișează fiecare apel de instrument"}}, "ru": {"stringUnit": {"state": "translated", "value": "Показывает каждый вызов инструмента"}}, "th": {"stringUnit": {"state": "translated", "value": "แสดงการเรียกใช้เครื่องมือแต่ละครั้ง"}}, "tr": {"stringUnit": {"state": "translated", "value": "Her araç çağrısını gösterir"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "显示每次工具调用"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "顯示每次工具呼叫"}}}},
     "This restore used the backup-key policy. See the counts above for writes, unchanged keys and failures." : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "This restore used the backup-key policy. See the counts above for writes, unchanged keys and failures." } }, "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "本次按使用备份密钥的规则处理。写入、未变更及失败数量请看上方结果。" } } } },
     "This restore kept local API keys. Only missing keys were eligible to be added; see the counts above." : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "This restore kept local API keys. Only missing keys were eligible to be added; see the counts above." } }, "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "本次选择保留本机 API 密钥，只尝试补齐缺少的密钥。具体写入结果请看上方数量。" } } } },
     "Some API keys could not be validated, saved or read back. Those writes were not counted as restored." : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Some API keys could not be validated, saved or read back. Those writes were not counted as restored." } }, "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "部分 API 密钥未能通过校验、保存或读回，这些没有计为恢复成功。" } } } },
@@ -256912,6 +256918,350 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "工具活動"
+          }
+        }
+      }
+    },
+    "Move Preview to Right" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move Preview to Right"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浮窗移到右边"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浮窗移到右邊"
+          }
+        }
+      }
+    },
+    "Move Preview to Left" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move Preview to Left"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浮窗移到左边"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浮窗移到左邊"
+          }
+        }
+      }
+    },
+    "Close Preview Window" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إغلاق نافذة المعاينة"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zavřít okno náhledu"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorschaufenster schließen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close Preview Window"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cerrar ventana de vista previa"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "بستن پنجرهٔ پیش‌نمایش"
+          }
+        },
+        "fil" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Isara ang preview window"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer la fenêtre d’aperçu"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zatvori prozor pregleda"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Előnézeti ablak bezárása"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tutup jendela pratinjau"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chiudi finestra di anteprima"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プレビューウィンドウを閉じる"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "미리보기 창 닫기"
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tutup tetingkap pratonton"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voorvertoningsvenster sluiten"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zamknij okno podglądu"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fechar janela de pré-visualização"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Închide fereastra de previzualizare"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закрыть окно предпросмотра"
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ปิดหน้าต่างแสดงตัวอย่าง"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Önizleme penceresini kapat"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭预览小窗"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉預覽小窗"
+          }
+        }
+      }
+    },
+    "Preview window closed. You can turn it back on in Settings > Appearance." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم إغلاق نافذة المعاينة. يمكنك إعادة تشغيلها من الإعدادات > المظهر."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Okno náhledu zavřeno. Znovu ho zapneš v Nastavení > Vzhled."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorschaufenster geschlossen. Du kannst es unter Einstellungen > Erscheinungsbild wieder einschalten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preview window closed. You can turn it back on in Settings > Appearance."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventana de vista previa cerrada. Puedes volver a activarla en Ajustes > Apariencia."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "پنجرهٔ پیش‌نمایش بسته شد. می‌توانید آن را در تنظیمات > ظاهر دوباره روشن کنید."
+          }
+        },
+        "fil" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Isinara ang preview window. Maaari mo itong buksan muli sa Settings > Hitsura."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fenêtre d’aperçu fermée. Vous pouvez la réactiver dans Réglages > Apparence."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prozor pregleda je zatvoren. Možete ga ponovno uključiti u Postavke > Izgled."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Előnézeti ablak bezárva. A Beállítások > Megjelenés alatt visszakapcsolhatod."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jendela pratinjau ditutup. Anda dapat mengaktifkannya lagi di Pengaturan > Tampilan."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Finestra di anteprima chiusa. Puoi riattivarla in Impostazioni > Aspetto."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プレビューウィンドウを閉じました。設定 > 外観 で再びオンにできます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "미리보기 창을 닫았습니다. 설정 > 외관에서 다시 켤 수 있습니다."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tetingkap pratonton ditutup. Anda boleh menghidupkannya semula dalam Tetapan > Paparan."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voorvertoningsvenster gesloten. Je kunt het weer inschakelen in Instellingen > Weergave."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Okno podglądu zamknięte. Możesz je ponownie włączyć w Ustawienia > Wygląd."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Janela de pré-visualização fechada. Você pode reativá-la em Ajustes > Aparência."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fereastra de previzualizare a fost închisă. O puteți reactiva din Configurări > Aspect."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Окно предпросмотра закрыто. Включить его снова можно в разделе Настройки > Внешний вид."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ปิดหน้าต่างแสดงตัวอย่างแล้ว เปิดใหม่ได้ที่ การตั้งค่า > ลักษณะที่ปรากฏ"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Önizleme penceresi kapatıldı. Ayarlar > Görünüm bölümünden yeniden açabilirsiniz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已关闭预览小窗，可在 设置 > 外观 中重新开启。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已關閉預覽小窗，可在 設定 > 外觀 中重新開啟。"
           }
         }
       }

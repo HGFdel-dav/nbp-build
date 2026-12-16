@@ -80,9 +80,12 @@ def ui_guard():
     assert 'bindTurnContinuationAnchor(raw, snapshot: continuationAnchor)' in p
     assert 'restoreTurnContinuationReceipts(rawMessages: dbMessages)' in p and 'restoreTurnContinuationReceipts(rawMessages: rawMessages)' in p
     assert 'block.sourceSortOrder = raw.sortOrder' in p
-    assert v3.count('let blocks = message.displayBlocks') == 2
+    assert v3.count('let blocks = message.displayBlocks') == 1 and 'let displayed = message.displayBlocks' in v3
     assert 'message.displayBlocks.first(where:' in v3 and 'msg(mid)?.displayBlocks.first(where:' in v3
-    assert 'ToolCallRunPolicy.runEnd(blocks: m.displayBlocks' in v3
+    assert 'ToolFoldPlanner.foldedRuns(in: Array(displayed.prefix(prefixEnd))' in v3
+    assert 'message.turnContinuationBlock != nil && message.turnContinuationAfterBlockCount < horizon' in v3
+    planner = (IOS / 'Agent/MessageList/MessageListInfrastructure.swift').read_text()
+    assert 'case .info, .delegateTool, .questionCard:' in planner and 'return .barrier' in planner
     assert 'if data.block.turnContinuation != nil' in v3 and 'TurnContinuationNoticeDetailView(block: data.block, latestSummary: currentNoticeSummary())' in v3
     assert 'ForEach(message.displayBlocks)' in views and 'message.role != .assistant, let notice' in views
     assert 'if block.turnContinuation != nil' in card and 'detailBlock = block' in card

@@ -236,8 +236,13 @@ struct ModelEntry: Identifiable, Codable, Hashable {
             contextWindow: overrides.contextWindow ?? baseModel.contextWindow,
             maxOutputTokens: overrides.maxOutputTokens ?? baseModel.maxOutputTokens,
             supportsReasoning: overrides.supportsReasoning ?? baseModel.supportsReasoning,
-            interleavedReasoningField: baseModel.interleavedReasoningField
+            interleavedReasoningField: baseModel.interleavedReasoningField,
+            reasoningEffortValues: baseModel.reasoningEffortValues,
+            declaresNoEffortTiers: baseModel.declaresNoEffortTiers
         )
+        // A presentation-only override must not drop request-affecting catalog
+        // declarations merely by taking this rebuild path instead of the fast path.
+        rebuilt.effortDeclarationIsAuthoritative = baseModel.effortDeclarationIsAuthoritative
         // Not an init parameter, so the rebuild would drop it and a renamed or
         // re-moded OpenRouter entry would fall back to the audio-bit rule.
         // [T-openrouter-voice-catalog]
@@ -336,6 +341,57 @@ struct ModelEntry: Identifiable, Codable, Hashable {
 }
 
 extension ModelEntry {
+    /// Request-lifetime equivalence, NOT persistence/sync/UI equality.
+    ///
+    /// A catalog refresh may replace uuid, names and edit/absence timestamps
+    /// without changing this request. Compare the effective model (so masked
+    /// base metadata is irrelevant), retaining every wire/decoder/budget input:
+    /// context/output limits, thinking declarations, modalities and overrides.
+    /// `provider` is also a capability-lookup key, not just a label; compare its
+    /// resolved capabilities and voice eligibility rather than ignoring its effect.
+    ///
+    /// Fail closed on deletion, identity or safety/lifecycle changes. `isCustom`
+    /// controls absence/deletion rules, so retain it even though it is not sent.
+    /// Absence timestamps themselves are bookkeeping; availability transitions
+    /// in EITHER direction still invalidate the captured request configuration.
+    /// Header/body optionals deliberately keep nil distinct from empty, and no
+    /// header filtering or default inference weakens these user-setting fences.
+    /// When adding a stored model/override field, audit this comparison as well.
+    func hasSameRequestConfiguration(as current: ModelEntry?) -> Bool {
+        guard let current,
+              providerInstanceId == current.providerInstanceId,
+              baseModel.id == current.baseModel.id,
+              isCustom == current.isCustom,
+              isHidden == current.isHidden,
+              isUnavailableFromProvider == current.isUnavailableFromProvider else { return false }
+        let capturedModel = model
+        let currentModel = current.model
+        // The automatic-format gate uses nil -> textOnly, not capabilities.
+        // Retain that gate's answer as well as the effective capability set.
+        let capturedFormatModality = capturedModel.modalityOverride ?? .textOnly
+        let currentFormatModality = currentModel.modalityOverride ?? .textOnly
+        let capturedAllowsChat = capturedFormatModality.contains(.textInput) && capturedFormatModality.contains(.textOutput)
+        let currentAllowsChat = currentFormatModality.contains(.textInput) && currentFormatModality.contains(.textOutput)
+        return capturedModel.contextWindowTokens == currentModel.contextWindowTokens
+            && capturedModel.maxOutputTokens == currentModel.maxOutputTokens
+            && capturedModel.supportsReasoning == currentModel.supportsReasoning
+            && capturedModel.interleavedReasoningField == currentModel.interleavedReasoningField
+            // Order/duplicates do not affect membership or clampEffort. Keep
+            // exact spelling and nil vs []: the OFF path distinguishes them.
+            && capturedModel.reasoningEffortValues.map { Set($0) } == currentModel.reasoningEffortValues.map { Set($0) }
+            && capturedModel.declaresNoEffortTiers == currentModel.declaresNoEffortTiers
+            && capturedModel.effortDeclarationIsAuthoritative == currentModel.effortDeclarationIsAuthoritative
+            && effectiveMaxThinkingLevel == current.effectiveMaxThinkingLevel
+            && capturedModel.capabilities == currentModel.capabilities
+            && capturedAllowsChat == currentAllowsChat
+            && capturedModel.isVoiceInputCandidate == currentModel.isVoiceInputCandidate
+            && capturedModel.isVoiceOutputCandidate == currentModel.isVoiceOutputCandidate
+            && overrides.temperature == current.overrides.temperature
+            && overrides.topP == current.overrides.topP
+            && overrides.customHeaders == current.overrides.customHeaders
+            && overrides.extraBodyParams == current.overrides.extraBodyParams
+    }
+
     var effectiveMaxThinkingLevel: ThinkingLevel {
         overrides.maxThinkingLevel ?? model.catalogMaxThinkingLevel
     }

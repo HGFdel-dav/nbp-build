@@ -1,138 +1,138 @@
 #!/usr/bin/env python3
-"""Source-contract tests for [T-115-collapse-tools]: folding consecutive
-settled tool blocks into one "Ran N tools" row (App Store 1.15).
-
-Purely static checks against the work tree (no device, no config changes).
-The real Swift policy (ToolCallRunPolicy) is asserted by regex/source shape
-here; CI runs the suite with V64R_REQUIRE_SWIFT=1. Typecheck is not a device
-UI test.
+"""Official upstream (OpenMinis 91901db / ios-v1.17-beta-build16) tool folding
+port checks. Source checks run locally; Swift tests run on macOS CI with the
+extracted upstream ToolFoldPlanner and ToolFoldKey blocks. No fake Swift.
 """
-import re
+import json
+import os
+import shutil
 import subprocess
+import tempfile
 import unittest
-
 from pathlib import Path
 
-ROOT = Path('/var/minis/shared/OpenMinis-160649')
+ROOT = Path(__file__).resolve().parents[1]
 INFRA = ROOT / 'src/ios/Agent/MessageList/MessageListInfrastructure.swift'
 LIST = ROOT / 'src/ios/Agent/MessageList/CollectionViewMessageListV3.swift'
+VM = ROOT / 'src/ios/Agent/Chat/AIChatViewModel.swift'
+APP = ROOT / 'src/ios/MinisApp.swift'
 CONTENT = ROOT / 'src/ios/Views/ContentView.swift'
-SETTING_KEY = 'appearance.collapseConsecutiveTools'
+CATALOG = ROOT / 'src/ios/Localizable.xcstrings'
+OFFICIAL_TESTS = ROOT / 'scripts/fixtures/official_tool_fold_tests_91901db.swift'
 
 
-class ToolCallFoldingSource(unittest.TestCase):
-    """[T-115-collapse-tools] Source-wiring contracts for tool folding."""
-
+class OfficialToolFoldingSource(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.infra = INFRA.read_text()
         cls.list = LIST.read_text()
+        cls.vm = VM.read_text()
+        cls.app = APP.read_text()
         cls.content = CONTENT.read_text()
 
-    def test_message_list_item_has_group_case(self):
-        self.assertIn('case toolCallGroup(UUID, UUID)', self.infra)
-        # Identity is (messageId, firstBlockId) — stable while the run grows.
-        self.assertIn('(messageId, firstBlockId)', self.infra)
+    def test_upstream_planner_and_keys_present(self):
+        self.assertIn('enum ToolFoldPlanner {', self.infra)
+        self.assertIn('// END ToolFoldPlanner', self.infra)
+        self.assertIn('// BEGIN ToolFoldKey', self.infra)
+        self.assertIn('// END ToolFoldKey', self.infra)
+        self.assertIn('static let minimumToolCount = 2', self.infra)
+        self.assertIn('static let settingsKey = "chat.foldConsecutiveTools"', self.infra)
+        self.assertIn('static let defaultValue = true', self.infra)
+        self.assertIn('static let separatorMinimumLines = 2', self.infra)
+        self.assertIn('case .info, .delegateTool, .questionCard:', self.infra)
+        self.assertIn('return .barrier', self.infra)
+        self.assertNotIn('enum ToolCallRunPolicy', self.infra + self.list)
+        self.assertNotIn('struct ToolCallGroupRowView', self.list)
 
-    def test_group_key_and_is_tool_kind(self):
-        self.assertIn('struct ToolGroupKey: Hashable', self.infra)
-        self.assertIn('let messageId: UUID', self.infra)
-        self.assertIn('let firstBlockId: UUID', self.infra)
-        self.assertIn('var isToolKind: Bool', self.infra)
-        for kind in ['shellTool', 'fileReadTool', 'fileWriteTool', 'fileEditTool',
-                     'browserTool', 'readImageTool', 'memoryTool', 'delegateTool']:
-            # Multi-case lines read `case .shellTool, .fileReadTool, ...` — assert
-            # the bare token so comma-joined cases match too.
-            self.assertIn('.' + kind, self.infra,
-                          f'isToolKind must list {kind} as a tool')
-        for kind in ['.text', '.thinking', '.info']:
-            self.assertIn(kind, self.infra)
+    def test_official_row_and_height_wiring(self):
+        self.assertIn('struct ToolGroupRowView: View {', self.list)
+        self.assertIn('static let rowHeight: CGFloat = 28', self.list)
+        self.assertIn('Image(systemName: "chevron.right")', self.list)
+        self.assertIn('.rotationEffect(.degrees(isExpanded ? 90 : 0))', self.list)
+        self.assertIn('AppLocalizedFormat("Ran %lld tools", Int64(toolCount))', self.list)
+        self.assertIn('AppLocalizedFormat("%lld failed", Int64(failedCount))', self.list)
+        self.assertIn('AppLocalizedFormat("%lld cancelled", Int64(cancelledCount))', self.list)
+        self.assertIn('Text(failedText).foregroundStyle(.red)', self.list)
+        self.assertIn('NotificationCenter.default.post(name: .toolGroupToggled, object: firstBlockId)', self.list)
+        self.assertIn('struct BridgedToolGroupV3: View {', self.list)
+        self.assertEqual(self.list.count('ToolGroupRowView.rowHeight'), 2)
+        self.assertIn('case .toolCallGroup(let mid, _): return mid', self.list)
+        self.assertIn('case .toolCallGroup(let mid, _): return mid == messageId', self.list)
 
-    def test_run_policy_live_excludes_running_streaming(self):
-        self.assertIn('enum ToolCallRunPolicy', self.infra)
-        self.assertIn('static func isLive(_ block: AssistantBlock)', self.infra)
-        # Live blocks must never be folded — user keeps per-tool feedback.
-        self.assertIn('case .running, .streaming: return true', self.infra)
-
-    def test_run_end_and_total_duration(self):
-        self.assertIn('static func runEnd(blocks: [AssistantBlock], start: Int) -> Int', self.infra)
-        self.assertIn('static func totalDuration(blocks: [AssistantBlock], range: Range<Int>)', self.infra)
-        self.assertIn('$1.toolDuration ?? 0', self.infra)
-
-    def test_snapshot_builder_folds_runs(self):
-        # The grouping code lives in the assistant branch of the item builder.
-        self.assertIn('let collapseTools = UserDefaults.standard.bool(forKey:', self.list)
-        self.assertIn(SETTING_KEY, self.list)
-        self.assertIn('!ToolCallRunPolicy.isLive(block)', self.list)
-        self.assertIn('runEnd - bi >= 2', self.list)
-        self.assertIn('.toolCallGroup(message.id, blocks[bi].id)', self.list)
-        # Expansion state must gate the fold.
-        self.assertIn('expandedToolGroups.contains', self.list)
-        # Unfolded fallthrough stays the ordinary single-block item.
-        self.assertIn('newItems.append(.assistantBlock(message.id, block.id))', self.list)
-
-    def test_cell_registration_and_configure(self):
-        self.assertIn('private final class ToolCallGroupCellV3: SelfSizingCell', self.list)
-        self.assertIn('CellRegistration<ToolCallGroupCellV3, MessageListItem>', self.list)
-        self.assertIn('case .toolCallGroup:', self.list)
-        self.assertIn('ToolCallGroupRowView(', self.list)
-        self.assertIn('toggleToolGroup(messageId:', self.list)
-        self.assertIn('expandedToolGroups.insert(key)', self.list)
-        self.assertIn('applySnapshot(messages: msgs, caller: "toolGroupToggle")', self.list)
-
-    def test_height_estimates_fixed(self):
-        # Fixed-height row: exact 46pt estimate everywhere; no markdown path.
-        self.assertIn('layout.setEstimatedHeight(46, at: i)', self.list)
-        self.assertIn('return 46', self.list)
-
-    def test_all_exhaustive_switches_have_group_arm(self):
-        # Compile-completeness: every switch on MessageListItem must handle the
-        # new case (no default anywhere in these three helpers).
-        self.assertIn('case .toolCallGroup(let mid, _): return mid', self.list)  # messageId(of:)
-        self.assertIn('case .toolCallGroup(let mid, _): return mid == messageId', self.list)  # belongsTo
-        self.assertIn('"g#\\(n)#\\(ToolCallRunPolicy.totalDuration', self.list)  # stableCellTag
-        self.assertIn('"g:\\(mid.uuidString):\\(fid.uuidString):\\(Swift.max', self.list)  # contentKey
-
-    def test_setting_defaults_off_and_posts_resnapshot(self):
-        self.assertIn('private var collapseConsecutiveToolCalls: Bool = false', self.content)
-        self.assertIn('Toggle(AppLocalized("Collapse Consecutive Tool Calls")', self.content)
-        # Applying the setting must refresh the CURRENT chat immediately.
-        self.assertIn('name: .messageListNeedsResnapshot', self.content)
-        self.assertIn('.onChange(of: collapseConsecutiveToolCalls)', self.content)
-
-    def test_folding_never_reaches_model(self):
-        # The fold must be a pure rendering concern: no mutation of messages /
-        # blocks / persistence anywhere in the new code paths.
-        self.assertNotIn('removeAll { $0.kind', self.list)
-        for forbidden in ['message.blocks.remove', 'agentHistory', 'ChatStore.shared']:
-            # The snapshot builder section must not reference persistence.
-            seg = self.list[self.list.index('var bi = 0'):self.list.index('newItems.append(.assistantBlock(message.id, block.id))')]
+    def test_request_end_browse_hold_and_keep_row_when_expanded(self):
+        self.assertIn('var toolFoldRunningMessageId: UUID?', self.vm)
+        self.assertIn('var toolFoldSeparators: [UUID: Set<UUID>] = [:]', self.vm)
+        self.assertIn('var toolFoldResumedFloor: [UUID: Int] = [:]', self.vm)
+        self.assertIn('let toolFoldSeparatorSignal = PassthroughSubject<UUID, Never>()', self.vm)
+        self.assertIn('noteToolFoldRequestStarting(messageId: runMsgId)', self.vm)
+        self.assertIn('noteToolFoldRequestEnded(messageId: runMsgId, startBlockIds: foldRequestStartBlockIds)', self.vm)
+        self.assertIn('ToolFoldPlanner.holdsBack(browsing: browsing,', self.list)
+        self.assertIn('resnapshotIfToolFoldsChanged(caller: "toolFold-turnEnd")', self.list)
+        self.assertIn('resnapshotIfToolFoldsChanged(caller: "toolFold-requestEnd")', self.list)
+        self.assertIn('resnapshotIfToolFoldsChanged(caller: "toolFold-backToBottom")', self.list)
+        self.assertIn('newItems.append(.toolCallGroup(message.id, run.firstBlockId))', self.list)
+        self.assertIn('if expandedToolGroups.contains(run.key) {', self.list)
+        self.assertIn('newItems.append(contentsOf: run.memberIds.map { .assistantBlock(message.id, $0) })', self.list)
+        self.assertIn('toggleToolGroup(firstBlockId: firstBlockId)', self.list)
+        cleanup = self.vm.split('private func handleUserCancelledCleanup() {', 1)[1].split('\n    }', 1)[0]
+        self.assertIn('defer {', cleanup)
+        self.assertLess(cleanup.index('toolFoldCleanupSignal.send((stoppedSession, last.id))'), cleanup.index('block.toolStatus = .cancelled'))
+        self.assertIn('toolFoldCleanupSignal.send((foldLoopSession, runMsgId))', self.vm)
+        self.assertIn('self.vm === vm, vm.sessionId == stopped.0', self.list)
+        self.assertIn('resnapshotIfToolFoldsChanged(caller: "toolFold-cancelCleanup")', self.list)
+        # Rendering-only: snapshot builder must not mutate message blocks or persistence.
+        seg = self.list[self.list.index('let blocks = message.displayBlocks'):self.list.index('// Only emit a footer cell')]
+        for forbidden in ('message.blocks.remove', 'agentHistory', 'ChatStore.shared'):
             self.assertNotIn(forbidden, seg)
 
+    def test_default_on_migration_and_localizations(self):
+        self.assertIn('UserDefaults.standard.register(defaults: [ToolFoldPlanner.settingsKey: ToolFoldPlanner.defaultValue])', self.app)
+        self.assertIn('appearance.collapseConsecutiveTools', self.app)
+        self.assertIn('@AppStorage(ToolFoldPlanner.settingsKey) private var collapseConsecutiveToolCalls: Bool = ToolFoldPlanner.defaultValue', self.content)
+        self.assertIn('Toggle(AppLocalized("Fold Consecutive Tool Calls"), isOn: $collapseConsecutiveToolCalls)', self.content)
+        self.assertIn('name: .messageListNeedsResnapshot', self.content)
+        self.assertIn('.onChange(of: collapseConsecutiveToolCalls)', self.content)
+        expected = {
+            'Ran %lld tools': '已执行 %lld 个工具',
+            '%lld failed': '%lld 个失败',
+            '%lld cancelled': '%lld 个已取消',
+            'Fold Consecutive Tool Calls': '折叠连续的工具调用',
+            'Shows each tool call': '显示每次工具调用',
+            'Hides the tool calls': '收起工具调用',
+        }
+        found = {}
+        with CATALOG.open() as f:
+            for line in f:
+                for key in expected:
+                    marker = '    "' + key + '" : '
+                    if line.startswith(marker):
+                        obj = json.loads(line[len(marker):].rstrip().rstrip(','))
+                        found[key] = obj['localizations']['zh-Hans']['stringUnit']['value']
+        self.assertEqual(found, expected)
 
-class ToolCallFoldingRealSwift(unittest.TestCase):
-    """Optional real-Swift execution of ToolCallRunPolicy (skipped locally)."""
 
-    def test_policy_executes(self):
-        import shutil
-        if not shutil.which('swiftc'):
+class OfficialToolFoldingRealSwift(unittest.TestCase):
+    def test_upstream_planner_matrix_in_swift(self):
+        swift = shutil.which('swiftc')
+        if not swift:
+            if os.environ.get('V64R_REQUIRE_SWIFT') == '1':
+                self.fail('V64R_REQUIRE_SWIFT=1 set, but swiftc unavailable')
             self.skipTest('swiftc unavailable; CI runs V64R_REQUIRE_SWIFT=1')
-        src = '''
-import Foundation
-@main struct Run {
-    static func main() {
-        // No AssistantBlock available outside the app; the POLICY is asserted
-        // structurally in Python tests. This placeholder exists so CI can
-        // prove a toolchain ran.
-        print("toolcall-policy-ok")
-    }
-}
-'''
-        p = subprocess.run(['swiftc', '-o', '/tmp/tcpolicy', '-'], input=src,
-                           text=True, capture_output=True, cwd=ROOT)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        r = subprocess.run(['/tmp/tcpolicy'], capture_output=True, text=True)
-        self.assertIn('toolcall-policy-ok', r.stdout)
+        infra = INFRA.read_text()
+        planner = infra[infra.index('enum ToolFoldPlanner {'):infra.index('// END ToolFoldPlanner')]
+        key_block = infra[infra.index('// BEGIN ToolFoldKey'):infra.index('// END ToolFoldKey')]
+        harness = 'import Foundation\n' + planner + '\n' + key_block + '\n' + OFFICIAL_TESTS.read_text()
+        with tempfile.TemporaryDirectory(prefix='toolfold-official-') as tmp:
+            src = Path(tmp) / 'main.swift'
+            exe = Path(tmp) / 'toolfold'
+            src.write_text(harness)
+            for version in ('5', '6'):
+                built = subprocess.run([swift, '-swift-version', version, str(src), '-o', str(exe)],
+                                       capture_output=True, text=True, timeout=120)
+                self.assertEqual(built.returncode, 0, built.stderr)
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                self.assertIn('OFFICIAL_TOOL_FOLD_PLANNER_PASS', ran.stdout)
 
 
 if __name__ == '__main__':

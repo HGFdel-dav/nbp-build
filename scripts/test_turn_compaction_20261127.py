@@ -26,7 +26,7 @@ checks = {
  'request budget once per run not per key': 'let learnedRun = ProviderTurnRun(' in VM and 'ProviderTurnRun.$current.withValue(learnedRun)' in VM and 'guard !recoverySpent else' in ENGINE,
  'original tool results/current task retained': all(t in VM for t in ['budgetCompactionTarget(before: budgetProtectedRawId)','explicitRawAnchor: target.rawId','Self.limitedMessages(self.applyRequestImageBudget(history), entryId: entryId)']),
  'recursive summary disabled': 'ProviderTurnRun.$current.withValue(nil)' in VM,
- 'cancel binding run fences': all(t in VM for t in ['self.sessionId == learnedSession','self.learnedTurnRunToken == learnedRunToken','!self.pendingModelSwitch','== learnedBinding']),
+ 'cancel binding run fences': all(t in VM for t in ['self.sessionId == learnedSession','self.learnedTurnRunToken == learnedRunToken','!self.pendingModelSwitch','== self.turnExpectedBinding']),
  'late marker rollback exact id': 'deleteCompactMarker(id: marker.id)' in COMPACT and 'guard removed else' in COMPACT,
  'original token budget/switch files not edited': '100_000_000' in (P/'Agent/Chat/ContextPolicy.swift').read_text(),
  'project registration': all((P/'Minis.xcodeproj/project.pbxproj').read_text().count(t)==1 for t in ['CB83F001 /* ProviderTurnCompaction.swift in Sources */ =','CB83F002 /* ProviderTurnCompaction.swift */ =','CB83F002 /* ProviderTurnCompaction.swift */,','CB83F001 /* ProviderTurnCompaction.swift in Sources */,']),
@@ -68,7 +68,7 @@ def preflight_contracts(wrapper):
     summary = 'let reduced = await run.performCompaction(context.entryId)'
     valid = 'guard await context.validate(), await run.enabled() else { throw preflight.stopped(.scopeChanged) }'
     nil_stop = 'guard let reduced else { throw run.compactionFailure(preflight) }'
-    reduced_stop = 'guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) else { throw preflight.stopped(.notReduced) }'
+    reduced_stop = 'guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) && run.historyTokens(reduced) < run.historyTokens(history) else { throw preflight.stopped(.notReduced) }'
     def ordered(*tokens):
         return all(t in preflight for t in tokens) and [preflight.index(t) for t in tokens] == sorted(preflight.index(t) for t in tokens)
     return {
@@ -87,7 +87,7 @@ def harness():
     engine = engine.replace('static let shared = ProviderTurnHistory()', 'static let shared = ProviderTurnHistory(defaults: UserDefaults(suiteName: "TurnFixture.isolated")!)')
     engine += '\nfinal class ProviderTurnOpenGate' + ENGINE.split('final class ProviderTurnOpenGate',1)[1]
     from test_turn_continuation_runtime_20261212 import wrapper_errors
-    engine += wrapper_errors(capacity=False)
+    engine += wrapper_errors(capacity=True)
     wrapper = '    func streamAgentMessageClamped(' + WRAPPER
     fixture = (ROOT/'scripts/fixtures/turn_compaction_20261127.swift').read_text()
     return engine + '\n' + fixture.replace('/* ACTUAL_WRAPPER */', wrapper)

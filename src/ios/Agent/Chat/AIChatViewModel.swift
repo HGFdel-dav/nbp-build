@@ -1173,6 +1173,28 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     @Published var fallbackTrigger: Int = 0
     /// Signal to trigger scroll-to-bottom in views (not @Published to avoid full view diff).
     let scrollToBottomSignal = PassthroughSubject<Void, Never>()
+    var toolFoldRunningMessageId: UUID?
+    /// [T-fold-at-request-end] For the running message: the last block of
+    /// every request (one LLM call) whose reply was long enough to fold the
+    /// tool runs before it (`ToolFoldPlanner.isFoldSeparator`), plus the last
+    /// block it already held when this loop started writing into it (a resumed
+    /// or retried turn: that content is finished, and was planned whole). The
+    /// list folds the message up to the latest of these
+    /// (`ToolFoldPlanner.foldHorizon`). Kept here rather than in the list so a
+    /// re-created chat view still knows them. Cleared when a loop starts/ends.
+    var toolFoldSeparators: [UUID: Set<UUID>] = [:]
+    /// [FIX-261030-11] For a message this loop resumed (`runAgentLoop(resumingAt:)`):
+    /// how many blocks it had in the store then. The fold horizon never drops
+    /// below it (`ToolFoldPlanner.foldHorizon(blockIds:separators:resumedFloor:)`),
+    /// so the part written before a crash stays folded after the resume. Set
+    /// only on the resume path; cleared when a loop starts and when it ends.
+    var toolFoldResumedFloor: [UUID: Int] = [:]
+    /// Fires with the message id after a request added to `toolFoldSeparators`.
+    let toolFoldSeparatorSignal = PassthroughSubject<UUID, Never>()
+    // Stop publishes idle before final tool states. Keep this separate from
+    // request separators: cancellation must never advance a live fold horizon.
+    let toolFoldCleanupSignal = PassthroughSubject<(String?, UUID), Never>()
+
     /// Fired when the view model wants the composer to grab keyboard focus
     /// (e.g. after a `/skill` tap fills the input — the user expects to
     /// immediately type their question without an extra tap on the field).
@@ -6284,6 +6306,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             // `subscribeToLastMessage` (which already uses last(where: assistant)).
             guard let candidateIdx = messages.lastIndex(where: { $0.role == .assistant }) else { return }
             let last = messages[candidateIdx]
+            let stoppedSession = sessionId
+            defer {
+                // Covers every early return below, including tool-only cleanup.
+                toolFoldCleanupSignal.send((stoppedSession, last.id))
+            }
 
             // Case 1: Cancel during tool execution — the tool loop already committed
             // blocks and appended tool_result to agentHistory.
@@ -6521,6 +6548,34 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         message.blocks = kept
     }
 
+    private func noteToolFoldRequestStarting(messageId: UUID) {
+        guard toolFoldRunningMessageId != messageId else { return }
+        toolFoldRunningMessageId = messageId
+        if let last = messages.first(where: { $0.id == messageId })?.blocks.last {
+            toolFoldSeparators[messageId, default: []].insert(last.id)
+        }
+    }
+
+    /// [T-fold-at-request-end] One request of the running task just finished
+    /// streaming (its stop reason is known; its tool calls have not run yet).
+    /// If the text it produced — all its text blocks, not only the last — has
+    /// at least `ToolFoldPlanner.separatorMinimumLines` lines, its last block
+    /// becomes a fold separator and the message list re-plans. This is the
+    /// only mid-task fold trigger: nothing folds per token or per filled block.
+    private func noteToolFoldRequestEnded(messageId: UUID, startBlockIds: Set<UUID>) {
+        guard ToolFoldPlanner.isEnabled,
+              let message = messages.first(where: { $0.id == messageId }),
+              let lastBlock = message.blocks.last,
+              !startBlockIds.contains(lastBlock.id) else { return }
+        let text = message.blocks
+            .filter { !startBlockIds.contains($0.id) && $0.kind == .text }
+            .map(\.content)
+            .joined(separator: "\n")
+        guard ToolFoldPlanner.isFoldSeparator(requestText: text) else { return }
+        toolFoldSeparators[messageId, default: []].insert(lastBlock.id)
+        toolFoldSeparatorSignal.send(messageId)
+    }
+
     private func runAgentLoop(resumingAt existingMsgIdx: Int? = nil, committedBlocks: Int? = nil, inheritedTaskBudget: ProviderTurnTaskBudget? = nil) async throws {
         // A new run owns any future compaction pause, never a stale ticket.
         invalidateCompactionResume()
@@ -6726,6 +6781,25 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // before touching `messages[msgIdx]`; if the message is gone we
         // bail out cleanly instead of crashing with Index out of range.
         var runMsgId: UUID = msgIdx < messages.count ? messages[msgIdx].id : UUID()
+        let foldLoopSession = sessionId
+        // [T-fold-at-request-end] A new loop: no running message until its
+        // first request, and none once it ends, however it ends.
+        toolFoldRunningMessageId = nil
+        toolFoldSeparators.removeAll()
+        toolFoldResumedFloor.removeAll()
+        defer {
+            toolFoldRunningMessageId = nil
+            toolFoldSeparators.removeAll()
+            toolFoldResumedFloor.removeAll()
+            if Task.isCancelled {
+                toolFoldCleanupSignal.send((foldLoopSession, runMsgId))
+            }
+        }
+        // [FIX-261030-11] Resuming a stored row: what it already holds is
+        // finished and stays folded, whatever its block ids are now.
+        if existingMsgIdx != nil, messages.indices.contains(msgIdx), messages[msgIdx].role == .assistant {
+            toolFoldResumedFloor[runMsgId] = committedBlocks ?? messages[msgIdx].blocks.count
+        }
         /// Track how many blocks were already committed to agentHistory
         /// so subsequent iterations only add new blocks.
         var committedBlockCount = committedBlocks ?? 0
@@ -6892,7 +6966,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         let learnedSession = sessionId
         let learnedBinding = ProviderConfigStore.shared.binding(for: learnedSession ?? "")
         turnExpectedBinding = learnedBinding
-        let learnedRun = ProviderTurnRun(session: learnedSession, usesContinuation: true, taskBudget: taskBudget,
+        // Turn-limit recovery uses the existing persisted model summary. The
+        // independent turn-limit preference below is the only action permission;
+        // do not opt the user into capacity auto-compaction or JSON repacking.
+        let learnedRun = ProviderTurnRun(session: learnedSession, usesContinuation: false, taskBudget: taskBudget,
+        historyTokens: { ContextSizeMeter.estimateTokens($0) },
+        mayRetryTransient: { ProviderRequestFailure.mayRetryBeforeFirstEvent($0) },
         notice: { [weak self] scope, before, after in
             guard let self, !Task.isCancelled, !self.userDidCancel, !self.pendingModelSwitch,
                   self.sessionId == learnedSession, self.learnedTurnRunToken == learnedRunToken,
@@ -6909,38 +6988,90 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             return !Task.isCancelled && !self.userDidCancel && self.isProcessing &&
                 self.sessionId == learnedSession && self.learnedTurnRunToken == learnedRunToken
         }, compact: { [weak self] entryId in
-            guard let self, !Task.isCancelled, self.autoCompactEnabled, self.isProcessing,
+            let recoveryRun = ProviderTurnRun.current
+            guard let self, !Task.isCancelled, !self.userDidCancel, self.isProcessing,
+                  ProviderTurnLimitPreferences().enabled,
                   self.sessionId == learnedSession, self.learnedTurnRunToken == learnedRunToken,
                   !self.pendingModelSwitch,
-                  ProviderConfigStore.shared.binding(for: learnedSession ?? "") == learnedBinding,
-                  let target = self.budgetCompactionTarget(before: budgetProtectedRawId) else { return nil }
-            let before = ProviderTurnRun.count(self.effectiveAgentHistory())
-            let recoveryRun = ProviderTurnRun.current
+                  ProviderConfigStore.shared.binding(for: learnedSession ?? "") == self.turnExpectedBinding else {
+                recoveryRun?.noteCompactionFailure(.scopeChanged); return nil
+            }
+            guard self.compactionResumeToolsArePaired() else {
+                recoveryRun?.noteCompactionFailure(.brokenTools); return nil
+            }
+            guard let target = self.budgetCompactionTarget(before: budgetProtectedRawId),
+                  let taskIndex = self.agentHistory.firstIndex(where: { $0.dbMessageId == budgetProtectedRawId }),
+                  let anchorIndex = self.agentHistory.firstIndex(where: { $0.dbMessageId == target.rawId }),
+                  anchorIndex < taskIndex else {
+                recoveryRun?.noteCompactionFailure(.noSafeCut); return nil
+            }
+            guard let summaryEntry = self.resolveCurrentEntry(),
+                  let historyFingerprint = ProviderTaskHistoryFingerprint.make(self.agentHistory[...]),
+                  let executionScope = self.compactionExecutionScope() else {
+                recoveryRun?.noteCompactionFailure(.invalidHistory); return nil
+            }
+            let historyCount = self.agentHistory.count
+            let expectedBinding = self.turnExpectedBinding
+            let summaryInstanceId = summaryEntry.providerInstanceId
+            let primaryEpoch = ProviderMultiKeyManager.shared.primaryKeyEpoch(for: summaryInstanceId)
+            let markerBefore = self.cachedLatestMarker?.id
+            let beforeHistory = self.effectiveAgentHistory()
+            let before = ProviderTurnRun.count(beforeHistory)
+            let beforeTokens = ContextSizeMeter.estimateTokens(beforeHistory)
+            let beforeMeasurement = self.contextMeasurement()
+            // The summary must not absorb/rewrite the active task or its completed
+            // tools. Check contents, execution settings and ownership before commit,
+            // after store readback, and before handing the smaller request back.
+            let recoveryIsCurrent: () -> Bool = { [weak self] in
+                guard let self else { return false }
+                return !Task.isCancelled && !self.userDidCancel && self.isProcessing &&
+                    ProviderTurnLimitPreferences().enabled &&
+                    self.sessionId == learnedSession && self.learnedTurnRunToken == learnedRunToken &&
+                    !self.pendingModelSwitch && self.turnExpectedBinding == expectedBinding &&
+                    ProviderConfigStore.shared.binding(for: learnedSession ?? "") == expectedBinding &&
+                    ProviderMultiKeyManager.shared.primaryKeyEpoch(for: summaryInstanceId) == primaryEpoch &&
+                    self.compactionExecutionScope() == executionScope &&
+                    self.agentHistory.count == historyCount && self.compactionResumeToolsArePaired() &&
+                    ProviderTaskHistoryFingerprint.make(self.agentHistory[...]) == historyFingerprint
+            }
             let outcome = await ProviderTurnRun.$isRecoverySummary.withValue(true) {
                 await ProviderTurnRun.$current.withValue(nil) {
                     await self.compactBefore(target.uiId, allowDuringProcessing: true, explicitRawAnchor: target.rawId,
-                        validity: { [weak self] in
-                            guard let self else { return false }
-                            return !Task.isCancelled && self.autoCompactEnabled && self.isProcessing &&
-                                self.sessionId == learnedSession && self.learnedTurnRunToken == learnedRunToken &&
-                                !self.pendingModelSwitch && ProviderConfigStore.shared.binding(for: learnedSession ?? "") == self.turnExpectedBinding
-                        }, recoveryRun: recoveryRun)
+                        validity: recoveryIsCurrent, recoveryRun: recoveryRun)
                 }
             }
             guard outcome == .success else {
-                if outcome == .cancelled { recoveryRun?.noteCompactionFailure(.cancelled) }
+                if !recoveryIsCurrent() { recoveryRun?.noteCompactionFailure(.scopeChanged) }
+                else if outcome == .cancelled { recoveryRun?.noteCompactionFailure(.cancelled) }
                 else if outcome == .skipped { recoveryRun?.noteCompactionFailure(.skipped) }
                 return nil
             }
-            guard !Task.isCancelled, self.sessionId == learnedSession,
-                  self.learnedTurnRunToken == learnedRunToken, !self.pendingModelSwitch,
-                  ProviderConfigStore.shared.binding(for: learnedSession ?? "") == learnedBinding else {
+            guard recoveryIsCurrent() else {
+                recoveryRun?.noteCompactionFailure(.scopeChanged); return nil
+            }
+            guard let marker = self.cachedLatestMarker, marker.id != markerBefore,
+                  marker.version >= 2, marker.lastCompactedMessageId == target.rawId,
+                  !marker.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let persisted = await ChatStore.shared.getCompactMarker(id: marker.id),
+                  persisted.sessionId == learnedSession, persisted.summary == marker.summary,
+                  persisted.version == marker.version, persisted.lastCompactedMessageId == target.rawId else {
+                recoveryRun?.noteCompactionFailure(.commitFailed); return nil
+            }
+            guard recoveryIsCurrent(), self.cachedLatestMarker?.id == marker.id else {
                 recoveryRun?.noteCompactionFailure(.scopeChanged); return nil
             }
             let history = self.effectiveAgentHistory()
-            guard ProviderTurnRun.count(history) < before else {
+            let afterTokens = ContextSizeMeter.estimateTokens(history)
+            // Hold the ratio/fixed costs constant: a different calibration/model
+            // is not evidence that the effective summary made the input smaller.
+            let measuredAfter = ContextSizeMeter.calibrated(afterTokens + beforeMeasurement.fixed, ratio: beforeMeasurement.ratio)
+            guard ProviderTurnRun.count(history) < before,
+                  afterTokens < beforeTokens, measuredAfter < beforeMeasurement.measured else {
                 recoveryRun?.noteCompactionFailure(.notReduced); return nil
             }
+            recoveryRun?.lifecycle()?.event("history", ["before":String(before), "after":String(ProviderTurnRun.count(history)),
+                "before_tokens":String(beforeTokens), "after_tokens":String(afterTokens),
+                "persisted":"1", "readback":"1", "marker_hash":CompactLifecycleTrace.fingerprint(marker.id)])
             if let entryId, let entry = ProviderConfigStore.shared.entry(for: entryId) {
                 self.recordContextDispatch(history: history, model: entry.model)
             }
@@ -7472,6 +7603,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 logger.warning("🔀STREAM round-start: msgIdx resynced → \(resynced) (count=\(messages.count))")
                 msgIdx = resynced
             }
+            let foldRequestStartBlockIds = Set(messages[msgIdx].blocks.map(\.id))
+            noteToolFoldRequestStarting(messageId: runMsgId)
             let stream: AsyncThrowingStream<AgentStreamEvent, Error>
             do {
                 stream = try await ProviderTurnRun.$current.withValue(learnedRun) {
@@ -7983,6 +8116,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             }
             let stopReason = streamResult.stopReason
             turnUsage = streamResult.turnUsage
+            noteToolFoldRequestEnded(messageId: runMsgId, startBlockIds: foldRequestStartBlockIds)
             let billingEntry = ProviderConfigStore.shared.entry(for: activeEntryId ?? entry.id)
             recordCallCost(usage: turnUsage,
                            modelId: billingEntry?.model.id ?? activeModel.id,

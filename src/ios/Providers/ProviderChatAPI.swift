@@ -335,24 +335,24 @@ enum ProviderChatAPI {
         guard let scope=configuration(instance:instance,provider:provider) else{return provider}
         let initial=ProviderChatAPIHistory.shared.cached(scope) ?? hint ?? .chatCompletions
         let credentialKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryEpoch = ProviderMultiKeyManager.shared.primaryKeyEpoch(for: instance.id)
         let matches: @MainActor () -> Bool = {
             guard !Task.isCancelled,
                   let current=ProviderConfigStore.shared.instance(for:instance.id),
                   instanceConfiguration(current)==instanceConfiguration(instance),current.isEnabled else{return false}
-            if let entry,ProviderConfigStore.shared.entry(for:entry.id) != entry {return false}
+            if let entry, !entry.hasSameRequestConfiguration(as: ProviderConfigStore.shared.entry(for: entry.id)) { return false }
             return true
         }
         let context=ProviderChatAPIContext(instance:instance,scope:scope,
                 configuration:instanceConfiguration(instance),credentialFingerprint:fingerprint(credentialKey),
                 modelId:provider.model.id,initial:initial) {
             guard matches() else{return false}
-            let revision = ProviderConfigStore.shared.authRevision
             let manager = ProviderMultiKeyManager.shared
             guard let credentials = await manager.currentCredentialSnapshotAsync(for:instance.id) else{return false}
             // Validate the same selected credential, then reject a membership
             // edit that landed after the worker finished but before this resume.
             return !credentialKey.isEmpty && credentials.keys.contains(credentialKey) && matches()
-                && ProviderConfigStore.shared.authRevision == revision
+                && manager.primaryKeyEpoch(for: instance.id) == primaryEpoch
                 && manager.isCurrentCredentialSnapshot(credentials, for:instance.id)
         }
         provider.chatAPIContext=context

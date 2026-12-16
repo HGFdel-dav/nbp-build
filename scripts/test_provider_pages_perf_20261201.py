@@ -18,6 +18,23 @@ def declaration(s,marker):
  return s[start:end]
 def unprivate(s):return re.sub(r'\b(?:fileprivate|private)(?:\(set\))?\s+','',s)
 def verify_service_scope(q):
+ # Only undo the exact two changes in quota scale persistence. The existing
+ # service digest below still covers all other code, including transport.
+ current='''    @MainActor private static func storeScale(_ value: Double, root: String) {
+        guard value.isFinite, value > 0 else { return }
+        let defaults = UserDefaults.standard
+        let key = scalePrefix + root
+        // A cache refresh with identical metadata must not notify every observer.
+        guard defaults.double(forKey: key) != value else { return }
+        defaults.set(value, forKey: key)
+    }'''
+ prior='''    private static func storeScale(_ value: Double, root: String) {
+        guard value > 0 else { return }
+        UserDefaults.standard.set(value, forKey: scalePrefix + root)
+    }'''
+ call='            await Self.storeScale(fresh.quotaPerUnit, root: root)'
+ assert q.count(current)==q.count(call)==1, 'Scale update is not main-actor isolated and deduplicated'
+ q=q.replace(current,prior).replace(call,call.replace('await ',''))
  # Inverse only the allowed notification edits. ALL original transport, timing,
  # disk storage, pricing cache/parser/setters and credential code must match.
  restored=re.sub(r'// BEGIN PROVIDER_DISPLAY_CHANGES\n.*?// END PROVIDER_DISPLAY_CHANGES\n\n','',q,flags=re.S)
@@ -99,6 +116,11 @@ def main():
     actual=project_completion428(name,actual)
    assert hashlib.sha256(actual.encode()).hexdigest()==expected,(name,marker)
  mutants=[]
+ for label,bad in [('background-scale',Q.replace('@MainActor private static func storeScale','private static func storeScale')),('repeat-scale',Q.replace('guard defaults.double(forKey: key) != value','guard true')),('missing-await',Q.replace('await Self.storeScale','Self.storeScale')),('different-scale-key',Q.replace('"quota.qpu."','"invalid."'))]:
+  assert bad!=Q,label
+  try:verify_service_scope(bad)
+  except AssertionError:mutants.append({'name':label,'static_rejected':True,'Swift_executed':False})
+  else:raise AssertionError(label)
  for label,q,l,d in [
   ('global-row-version',Q,L.replace('ProviderQuotaService.shared.displayRevision(for: scope.instanceId) == revision','ProviderQuotaService.shared.revision == revision'),D),
   ('unfiltered-row',Q,L.replace('guard note.object == nil || note.object as? String == instance.id else { return }','// no scope filter'),D),

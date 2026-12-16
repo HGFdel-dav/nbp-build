@@ -40,6 +40,8 @@ MANAGER_MARKERS = (
     'private func reserveCursor(', 'func lease(for ', 'func leaseAsync(for ',
     'private func currentCredentialKeys(', 'struct CredentialSnapshot:',
     'private func credentialMembers(', 'private func credentialRevision(',
+    'func primaryKeyEpoch(', 'func invalidatePrimaryKey(',
+    'func notePrimarySync(', 'private func refreshPrimaryStamp(',
     'func isCurrentCredentialSnapshot(', 'private func currentCredentialSnapshot(',
     'func currentCredentialSnapshotAsync(', 'func keysReady(',
     'func save(', 'func setEnabled(', 'func setStrategy(', 'private func mutateKeys(',
@@ -183,8 +185,8 @@ def behavioral_mutants():
          'for entry in ring {', 'scope regression: disabled chat'),
         ('late chat entry edit ignored', 'credentials.keys.contains(credentialKey) && matches()\n',
          'credentials.keys.contains(credentialKey)\n', 'scope regression: entry-during-await chat'),
-        ('late auth edit ignored', '&& ProviderConfigStore.shared.authRevision == revision\n',
-         '// regression: ignore revision\n', 'scope regression: revision-during-await chat'),
+        ('stale primary epoch ignored', '&& manager.primaryKeyEpoch(for: instance.id) == primaryEpoch\n',
+         '// regression: ignore revision\n', 'scope regression: primary-aba-before-read chat'),
         ('late turn entry edit ignored', '            return matches() && !Task.isCancelled',
          '            return !Task.isCancelled', 'scope regression: entry-during-await turn'),
         ('trim fingerprint lost', 'credentialFingerprint:fingerprint(credentialKey)',
@@ -291,14 +293,16 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('credentialFingerprint:fingerprint(credentialKey)', chat)
         self.assertIn('let credentialKey = key.trimmingCharacters(in: .whitespacesAndNewlines)', chat)
         self.assertGreaterEqual(chat.count('matches()'), 2)
-        self.assertIn('let revision = ProviderConfigStore.shared.authRevision', chat)
-        self.assertIn('ProviderConfigStore.shared.authRevision == revision', chat)
-        self.assertIn('ProviderConfigStore.shared.entry(for:entry.id) != entry', chat)
+        self.assertIn('let primaryEpoch = ProviderMultiKeyManager.shared.primaryKeyEpoch(for: instance.id)', chat)
+        self.assertIn('manager.primaryKeyEpoch(for: instance.id) == primaryEpoch', chat)
+        self.assertNotIn('shared.authRevision', chat)
+        self.assertIn('!entry.hasSameRequestConfiguration(as: ProviderConfigStore.shared.entry(for: entry.id))', chat)
         self.assertIn('confirm: matches', turn)
         self.assertGreaterEqual(turn.count('matches()'), 2)
-        self.assertIn('let authRevision = ProviderConfigStore.shared.authRevision', turn)
-        self.assertIn('if ProviderConfigStore.shared.authRevision != authRevision { return "auth_revision" }', turn)
-        self.assertIn('if let entry, ProviderConfigStore.shared.entry(for: entry.id) != entry { return "entry_configuration" }', turn)
+        self.assertIn('let primaryEpoch = ProviderMultiKeyManager.shared.primaryKeyEpoch(for: instance.id)', turn)
+        self.assertIn('if ProviderMultiKeyManager.shared.primaryKeyEpoch(for: instance.id) != primaryEpoch { return "primary_key_changed" }', turn)
+        self.assertNotIn('shared.authRevision', turn)
+        self.assertIn('if let entry, !entry.hasSameRequestConfiguration(as: ProviderConfigStore.shared.entry(for: entry.id)) { return "entry_configuration" }', turn)
         self.assertIn('guard let reason = scopeVeto() else { return true }', turn)
         self.assertIn('scope_hash=\\(scopedSeed)")\n            return false\n        }', turn)
         sequence = ['guard !Task.isCancelled, matches() else { return false }',

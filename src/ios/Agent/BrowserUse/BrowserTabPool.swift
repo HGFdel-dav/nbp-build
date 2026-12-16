@@ -16,11 +16,15 @@ enum BrowserHumanWindowPolicy {
     }
 
     static func visibleFamily(selected: Int, nodes: [Node], presented: Bool) -> Set<UUID> {
-        guard presented else { return [] }
-        var kept = Set<UUID>()
-        var node = nodes.first { $0.id == selected }
-        while let current = node, kept.insert(current.life).inserted {
-            node = current.parent.flatMap { parent in nodes.first { $0.life == parent } }
+        guard presented, let start = nodes.first(where: { $0.id == selected }) else { return [] }
+        // Switching back to the opener does not close its children. Walk only
+        // live edges, in both directions; a missing opener must not join orphans.
+        var kept: Set<UUID> = [start.life]
+        var pending = [start]
+        while let current = pending.popLast() {
+            for node in nodes where node.parent == current.life || node.life == current.parent {
+                if kept.insert(node.life).inserted { pending.append(node) }
+            }
         }
         return kept
     }
@@ -232,6 +236,13 @@ final class BrowserTabPool: ObservableObject {
         let windowLife = UUID()
         var openerLife: UUID? = nil
         var windowNode: BrowserHumanWindowPolicy.Node { (id, windowLife, openerLife) }
+        #if MINIS_GECKO_BROWSER
+        // Retention only. Don't give a native Gecko session WebKit close/restore semantics.
+        var geckoOpenerLife: UUID? = nil
+        var readingNode: BrowserHumanWindowPolicy.Node { (id, windowLife, geckoOpenerLife ?? openerLife) }
+        #else
+        var readingNode: BrowserHumanWindowPolicy.Node { windowNode }
+        #endif
         /// True while a browser action is executing on this tab AND through a
         /// 15-second grace window after it completes. Implicit-tab requests
         /// (input.tabId == nil) skip a tab that's `inUse` — fanning out to a
@@ -382,7 +393,7 @@ final class BrowserTabPool: ObservableObject {
         #endif
     }
     fileprivate var humanReadingWindows: Set<UUID> {
-        BrowserHumanWindowPolicy.visibleFamily(selected: selectedTabId, nodes: tabs.map { $0.windowNode }, presented: !humanPresentations.isEmpty)
+        BrowserHumanWindowPolicy.visibleFamily(selected: selectedTabId, nodes: tabs.map { $0.readingNode }, presented: !humanPresentations.isEmpty)
     }
 
     @Published var selectedTabId: Int = 0 {
@@ -665,7 +676,9 @@ final class BrowserTabPool: ObservableObject {
         let nextID = (tabs.map(\.id).max() ?? -1) + 1
         let manager = makeManager()
         let page = manager.useGecko(windowID: windowID)
-        tabs.append(Tab(id: nextID, manager: manager, inUse: false))
+        var tab = Tab(id: nextID, manager: manager, inUse: false)
+        tab.geckoOpenerLife = source.windowLife
+        tabs.append(tab)
         if let owner = tabOwner[source.id] { tabOwner[nextID] = owner }
         if !background { selectedTabId = nextID }
         persistURLs()

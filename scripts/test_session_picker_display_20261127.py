@@ -49,6 +49,87 @@ MULTIKEY_428=(
   '        if status == 408 { return .network }\n'),
  ('            case .forbidden, .clientAdmissionDenied: return nil\n',
   '            case .forbidden: return nil\n'),
+ ('    private var credentialRevisions: [String: UUID] = [:]\n'
+  '    // Auth UI refreshes (including check-in) are not primary key writes.\n'
+  '    private var primaryKeyEpochs: [String: UUID] = [:]\n'
+  '    private var primaryStamps: [String: String] = [:]\n'
+  '    private var syncGeneration = UUID()\n'
+  '    private var checkedGeneration: [String: UUID] = [:]\n'
+  '    private var primarySyncScheduled = false\n\n'
+  '    func primaryKeyEpoch(for instanceId: String) -> UUID {\n'
+  '        lock.lock(); defer { lock.unlock() }\n'
+  '        if let current = primaryKeyEpochs[instanceId] { return current }\n'
+  '        let initial = UUID()\n'
+  '        primaryKeyEpochs[instanceId] = initial\n'
+  '        return initial\n'
+  '    }\n\n'
+  '    func invalidatePrimaryKey(for instanceId: String) {\n'
+  '        lock.lock(); defer { lock.unlock() }\n'
+  '        primaryStamps.removeValue(forKey: instanceId)\n'
+  '        checkedGeneration.removeValue(forKey: instanceId)\n'
+  '        primaryKeyEpochs[instanceId] = UUID()\n'
+  '        credentialRevisions[instanceId] = UUID()\n'
+  '    }\n'
+  '    // The notification identifies no provider. Coalesce bursts and compare\n'
+  '    // metadata only for previously checked instances, outside the memory lock.\n'
+  '    func notePrimarySync() {\n'
+  '        lock.lock()\n'
+  '        syncGeneration = UUID()\n'
+  '        let schedule = !primarySyncScheduled\n'
+  '        primarySyncScheduled = true\n'
+  '        lock.unlock()\n'
+  '        guard schedule else { return }\n'
+  '        DispatchQueue.global(qos: .utility).async { [self] in\n'
+  '            lock.lock()\n'
+  '            let ids = Array(primaryStamps.keys)\n'
+  '            primarySyncScheduled = false\n'
+  '            lock.unlock()\n'
+  '            for id in ids { refreshPrimaryStamp(for: id) }\n'
+  '        }\n'
+  '    }\n\n'
+  '    private func refreshPrimaryStamp(for instanceId: String) {\n'
+  '        lock.lock()\n'
+  '        let generation = syncGeneration\n'
+  '        let epoch = primaryKeyEpochs[instanceId]\n'
+  '        let needsRead = checkedGeneration[instanceId] != generation\n'
+  '        lock.unlock()\n'
+  '        guard needsRead, let stamp = ProviderKeychainHelper.primaryEditStamp(instanceId: instanceId) else { return }\n'
+  '        lock.lock(); defer { lock.unlock() }\n'
+  '        guard generation == syncGeneration, primaryKeyEpochs[instanceId] == epoch,\n'
+  '              checkedGeneration[instanceId] != generation else { return }\n'
+  '        if let old = primaryStamps[instanceId], old != stamp {\n'
+  '            primaryKeyEpochs[instanceId] = UUID()\n'
+  '            credentialRevisions[instanceId] = UUID()\n'
+  '        }\n'
+  '        primaryStamps[instanceId] = stamp\n'
+  '        checkedGeneration[instanceId] = generation\n'
+  '    }\n\n',
+  '    private var credentialRevisions: [String: UUID] = [:]\n'),
+ ('    private func currentCredentialSnapshot(for instanceId: String) -> CredentialSnapshot? {\n'
+  '        refreshPrimaryStamp(for: instanceId)\n'
+  '        let revision = credentialRevision(for: instanceId)\n'
+  '        let keys = currentCredentialKeys(for: instanceId)\n'
+  '        // An external edit may have arrived during the membership read.\n'
+  '        refreshPrimaryStamp(for: instanceId)\n',
+  '    private func currentCredentialSnapshot(for instanceId: String) -> CredentialSnapshot? {\n'
+  '        let revision = credentialRevision(for: instanceId)\n'
+  '        let keys = currentCredentialKeys(for: instanceId)\n'),
+)
+QUOTA_432=(
+ ('    @MainActor private static func storeScale(_ value: Double, root: String) {\n'
+  '        guard value.isFinite, value > 0 else { return }\n'
+  '        let defaults = UserDefaults.standard\n'
+  '        let key = scalePrefix + root\n'
+  '        // A cache refresh with identical metadata must not notify every observer.\n'
+  '        guard defaults.double(forKey: key) != value else { return }\n'
+  '        defaults.set(value, forKey: key)\n'
+  '    }\n',
+  '    private static func storeScale(_ value: Double, root: String) {\n'
+  '        guard value > 0 else { return }\n'
+  '        UserDefaults.standard.set(value, forKey: scalePrefix + root)\n'
+  '    }\n'),
+ ('            await Self.storeScale(fresh.quotaPerUnit, root: root)\n',
+  '            Self.storeScale(fresh.quotaPerUnit, root: root)\n'),
 )
 INSTANCE_428=(
  ('    var codexClientMask: Bool\n'
@@ -83,13 +164,13 @@ def contracts():
  for name in stable:assert decl(S,name)==decl(baseline,name),name
  host=(I/'Views/Providers/SessionModelPicker.swift').read_text()
  assert host.replace('            useSessionDisplaySnapshots: true,\n','')==old('Views/Providers/SessionModelPicker.swift')
- for p in ['Views/Providers/ProviderInstancesView.swift','Providers/ProviderQuotaService.swift',
- 'Providers/ProviderConfigStore.swift']:
+ for p in ['Views/Providers/ProviderInstancesView.swift','Providers/ProviderConfigStore.swift']:
   actual=(I/p).read_text()
   if p=='Providers/ProviderConfigStore.swift':
    from test_completion_projection_20261215 import project_completion428
    actual=project_completion428('src/ios/'+p,actual)
   assert actual==old(p, PROVIDER_BASE),p
+ check_428('Providers/ProviderQuotaService.swift',PROVIDER_BASE,QUOTA_432)
  check_428('Providers/ProviderMultiKeys.swift',MULTIKEY_BASE,MULTIKEY_428)
  check_428('Providers/ProviderInstance.swift',PROVIDER_BASE,INSTANCE_428)
  assert '@ObservedObject private var quotaService' not in S

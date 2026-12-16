@@ -158,6 +158,13 @@ struct MinisApp: App {
         // confident, only once per chat, and never over a hand-filed session
         // (setFolderIfUnfiled). Android defaults ON to match.
         UserDefaults.standard.register(defaults: ["autoGroupingEnabled": true])
+        // Carry the old app's explicit choice once, before registering defaults.
+        let foldDefaults = UserDefaults.standard
+        if foldDefaults.object(forKey: ToolFoldPlanner.settingsKey) == nil,
+           let saved = foldDefaults.object(forKey: "appearance.collapseConsecutiveTools") as? Bool {
+            foldDefaults.set(saved, forKey: ToolFoldPlanner.settingsKey)
+        }
+        UserDefaults.standard.register(defaults: [ToolFoldPlanner.settingsKey: ToolFoldPlanner.defaultValue])
         // [T-voice-input-mode-preference-ios] Pin the lazy static to the real
         // launch instant.
         _ = Self.processLaunchedAt

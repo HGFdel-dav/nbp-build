@@ -629,6 +629,38 @@ extension AIChatViewModel {
                 cancelledHere = true
             } else {
                 toolOutput = result.output
+                // Diagnose only. This may be a compound script with side effects;
+                // never rewrite it, inject Git config into its shell, or rerun it.
+                if result.exitCode > 0, !Task.isCancelled, !userDidCancel {
+                    var gitOOM = false, traceback = false, memoryError = false
+                    result.output.enumerateLines { line, stop in
+                        if line == "fatal: inflate: out of memory" || line == "fatal: malloc failed"
+                            || line.hasPrefix("fatal: malloc failed (")
+                            || line.hasPrefix("fatal: Out of memory, malloc failed") {
+                            gitOOM = true
+                            stop = true
+                        } else if line == "Traceback (most recent call last):" {
+                            traceback = true
+                        } else if traceback && (line == "MemoryError" || line.hasPrefix("MemoryError:")) {
+                            memoryError = true
+                        }
+                    }
+                    let hint: String?
+                    if gitOOM {
+                        hint = "Git 解压或分配内存失败。请勿自动重跑。仅在相关项均未配置时，下次只读操作可在 git 后加 -c core.deltaBaseCacheLimit=1m -c core.packedGitLimit=4m -c core.packedGitWindowSize=1m -c index.threads=1。"
+                    } else if memoryError {
+                        hint = "Python 内存不足。请勿自动重跑。可减少同时加载的模块，改为分批读取；Git 缓存参数对此无效。"
+                    } else {
+                        hint = nil
+                    }
+                    if let hint {
+                        let note = "\n\n[minis] " + hint
+                        toolOutput += note
+                        if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+                            messages[msgIdx].blocks[blockIdx].content += note
+                        }
+                    }
+                }
             }
             toolSuccess = result.exitCode == 0
 

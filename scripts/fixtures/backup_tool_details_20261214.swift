@@ -30,6 +30,11 @@ enum BackupSubscriptionAccounts {
     static let shared = SubscriptionOAuthManager()
     func adoptExternalCredential(instanceId: String) {}
 }
+@MainActor final class ProviderMultiKeyManager {
+    static let shared = ProviderMultiKeyManager()
+    var invalidated: [String] = []
+    func invalidatePrimaryKey(for id: String) { invalidated.append(id) }
+}
 @MainActor enum ProviderKeychainHelper {
     static var keys: [String: String] = [:]
     static var oauth: [String: String] = [:]
@@ -60,6 +65,7 @@ enum BackupSubscriptionAccounts {
     static func hasOAuthTokenItemOrReadFailure(instanceId: String) -> Bool { raw[instanceId] != nil }
     static func restoreSubscriptionOAuthTokenIfAbsent(_ value: SubscriptionTokenStorage, instanceId: String) throws -> Bool { false }
     static func reset(_ local: String? = nil) {
+        ProviderMultiKeyManager.shared.invalidated.removeAll()
         keys = local.map { ["p":$0] } ?? [:]; oauth = [:]; raw = [:]
         writes = 0; reads = 0; dropSave = false; failReadback = false
         unreadable = false; unreadableLegacy = false; raceAdd = false
@@ -81,6 +87,7 @@ typealias OSStatus = Int32
     return ProviderKeychainHelper.keys["p"] == nil ? errSecItemNotFound : errSecSuccess
 }
 @MainActor func SecItemUpdate(_ query: CFDictionary, _ attributes: CFDictionary) -> Int32 {
+    precondition(ProviderMultiKeyManager.shared.invalidated == ["p"], "must invalidate before write")
     ProviderKeychainHelper.writes += 1
     if ProviderKeychainHelper.dropSave { return -50 }
     guard ProviderKeychainHelper.keys["p"] != nil else { return errSecItemNotFound }
@@ -89,6 +96,7 @@ typealias OSStatus = Int32
     return errSecSuccess
 }
 @MainActor func SecItemAdd(_ query: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> Int32 {
+    precondition(ProviderMultiKeyManager.shared.invalidated == ["p"], "must invalidate before write")
     ProviderKeychainHelper.writes += 1
     if ProviderKeychainHelper.dropSave { return -50 }
     if ProviderKeychainHelper.raceAdd { ProviderKeychainHelper.keys["p"] = "synthetic-concurrent" }
@@ -165,12 +173,14 @@ enum BackupSecretsImporter {
             ProviderKeychainHelper.reset()
             var r = try restore([secret("synthetic-backup")], mode)
             check(r.apiKeysRestored == 1 && r.apiKeysFailed == 0 && ProviderKeychainHelper.keys["p"] == "synthetic-backup", "missing key restored and read back")
+            precondition(ProviderMultiKeyManager.shared.invalidated == ["p", "p"])
             ProviderKeychainHelper.reset("synthetic-local")
             r = try restore([secret(nil)], mode)
             check(r.apiKeysInBackup == 0 && ProviderKeychainHelper.reads == 0 && ProviderKeychainHelper.writes == 0, "no incoming key has no effects")
             ProviderKeychainHelper.reset("synthetic-same")
             r = try restore([secret("synthetic-same")], mode)
             check(r.apiKeysKept == 1 && r.apiKeysRestored == 0 && ProviderKeychainHelper.writes == 0, "same no write")
+            precondition(ProviderMultiKeyManager.shared.invalidated == [])
             ProviderKeychainHelper.reset("synthetic-local")
             r = try restore([secret("synthetic-backup")], mode)
             check(mode == .keepCurrent ? r.apiKeysKept == 1 && ProviderKeychainHelper.keys["p"] == "synthetic-local" : r.apiKeysRestored == 1 && ProviderKeychainHelper.keys["p"] == "synthetic-backup", "explicit choice reaches actual writer")
@@ -187,9 +197,11 @@ enum BackupSecretsImporter {
         ProviderKeychainHelper.reset("synthetic-local"); ProviderKeychainHelper.dropSave = true
         var r = try restore([secret("synthetic-backup")], .useBackup)
         check(r.apiKeysFailed == 1 && r.apiKeysRestored == 0 && r.providersRestored == 0, "silent save failure not success")
+        precondition(ProviderMultiKeyManager.shared.invalidated == ["p", "p"])
         ProviderKeychainHelper.reset("synthetic-local"); ProviderKeychainHelper.failReadback = true
         r = try restore([secret("synthetic-backup")], .useBackup)
         check(r.apiKeysFailed == 1 && r.apiKeysRestored == 0, "readback failure not success")
+        precondition(ProviderMultiKeyManager.shared.invalidated == ["p", "p"])
         ProviderKeychainHelper.reset("synthetic-local")
         r = try restore([secret("synthetic-one"),secret("synthetic-two")], .useBackup)
         check(r.apiKeysFailed == 2 && ProviderKeychainHelper.writes == 0, "duplicate secret ownership rejected")

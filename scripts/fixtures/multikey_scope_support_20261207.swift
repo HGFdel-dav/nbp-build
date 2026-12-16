@@ -75,6 +75,15 @@ final class ProviderKeychainHelper: @unchecked Sendable {
     static let shared = ProviderKeychainHelper()
     private let lock = NSLock()
     private var values: [String: String] = [:]
+    private var syntheticEditDates: [String: String] = [:]
+    static func primaryEditStamp(instanceId id: String) -> String? {
+        shared.lock.lock(); defer { shared.lock.unlock() }
+        return shared.syntheticEditDates[id] ?? "initial"
+    }
+    static func changeStamp(_ id: String) {
+        shared.lock.lock(); defer { shared.lock.unlock() }
+        shared.syntheticEditDates[id] = UUID().uuidString
+    }
     private var gates: [String: ScopeReadGate] = [:]
     private var reads = 0
     private var mainReads = 0
@@ -117,9 +126,16 @@ struct ProviderInstance: Equatable, Sendable {
     var effectiveCustomBaseURL: String? { customBaseURL }
 }
 struct ModelEntry: Equatable, Sendable {
-    struct Overrides: Codable, Equatable, Sendable { var label = "synthetic" }
+    struct Overrides: Codable, Equatable, Sendable {
+        var label = "synthetic"
+        var temperature: Double? = nil
+    }
     let id: String
     var overrides = Overrides()
+    func hasSameRequestConfiguration(as current: ModelEntry?) -> Bool {
+        guard let current, id == current.id else { return false }
+        return overrides.temperature == current.overrides.temperature
+    }
 }
 struct ScopeModality: OptionSet, Sendable {
     let rawValue: Int
@@ -187,6 +203,11 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
     private let cursorPrefix = "scope.synthetic.cursor."
     private var keySnapshots: [String: [ProviderAPIKey]] = [:]
     private var credentialRevisions: [String: UUID] = [:]
+    private var primaryKeyEpochs: [String: UUID] = [:]
+    private var primaryStamps: [String: String] = [:]
+    private var syncGeneration = UUID()
+    private var checkedGeneration: [String: UUID] = [:]
+    private var primarySyncScheduled = false
     private var mainSnapshots: [String: MainState] = [:]
     private var cursorSnapshots: [String: Int] = [:]
     private var enabledSnapshots: [String: Bool] = [:]

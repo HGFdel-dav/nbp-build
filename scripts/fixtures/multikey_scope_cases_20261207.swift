@@ -111,7 +111,24 @@
 
     static func races() async {
         let manager = ProviderMultiKeyManager.shared
-        for mode in ["entry-during-await", "revision-during-await", "provider-during-await", "cancel-during-await"] {
+        let (owner, scopeEntry) = setup("primary-epoch")
+        let original = configured("main-key", owner, scopeEntry)
+        ProviderConfigStore.shared.authRevision += 1
+        manager.invalidatePrimaryKey(for: "unrelated-instance")
+        await pair(original, expected: true, label: "check-in and unrelated auth", id: owner.id)
+        manager.invalidatePrimaryKey(for: owner.id)
+        manager.invalidatePrimaryKey(for: owner.id)
+        await pair(original, expected: false, label: "primary-aba-before-read", id: owner.id)
+        await pair(configured("main-key", owner, scopeEntry), expected: true, label: "fresh primary", id: owner.id)
+        let beforeSync = configured("main-key", owner, scopeEntry)
+        ProviderKeychainHelper.changeStamp("unrelated-instance")
+        manager.notePrimarySync()
+        await pair(beforeSync, expected: true, label: "unrelated sync", id: owner.id)
+        ProviderKeychainHelper.changeStamp(owner.id)
+        manager.notePrimarySync()
+        await pair(beforeSync, expected: false, label: "external edit same final value", id: owner.id)
+        await pair(configured("main-key", owner, scopeEntry), expected: true, label: "fresh after sync", id: owner.id)
+        for mode in ["entry-during-await", "entry-label-during-await", "revision-during-await", "ui-during-await", "provider-during-await", "cancel-during-await"] {
             for turn in [false, true] {
                 let (instance, entry) = setup(mode + (turn ? "-turn" : "-chat"), ring: [ProviderAPIKey(key: "extra-key")])
                 let provider = configured("main-key", instance, entry)
@@ -125,9 +142,13 @@
                 await gate.waitForArrival()
                 switch mode {
                 case "entry-during-await":
-                    var changed = entry; changed.overrides.label = "changed"
+                    var changed = entry; changed.overrides.temperature = 0.5
                     ProviderConfigStore.shared.entries[entry.id] = changed
-                case "revision-during-await": ProviderConfigStore.shared.authRevision += 1
+                case "entry-label-during-await":
+                    var changed = entry; changed.overrides.label = "refreshed-display-name"
+                    ProviderConfigStore.shared.entries[entry.id] = changed
+                case "revision-during-await": manager.invalidatePrimaryKey(for: instance.id)
+                case "ui-during-await": ProviderConfigStore.shared.authRevision += 1
                 case "provider-during-await":
                     var changed = instance; changed.customBaseURL = "https://changed.invalid/v1"
                     ProviderConfigStore.shared.instances[instance.id] = changed
@@ -135,7 +156,7 @@
                 }
                 gate.release()
                 let accepted = await work.value
-                check(!accepted, mode + (turn ? " turn" : " chat"))
+                check(accepted == (mode == "ui-during-await" || mode == "entry-label-during-await"), mode + (turn ? " turn" : " chat"))
                 check(manager.state(instance.id) == before, mode + " no selection mutation")
             }
         }

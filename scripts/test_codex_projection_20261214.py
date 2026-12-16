@@ -32,9 +32,20 @@ def fixture():
  row['current_sha256']='ed22a209974eb52e3fba955920b2b790dd7ad229d78f6e29230592da7f08a923'
  return data
 
+def prior_candidate(path, source):
+ from test_batch432_openai_projection import PATHS, project_batch432_openai
+ if path in PATHS:
+  return project_batch432_openai(path, source)
+ return source
+
 def project_codex428(path,text,*,check_file=True):
  row=fixture()['files'][path]
  if digest(text)==row['prior_sha256']:return text
+ if digest(text)!=row['current_sha256']:
+  text=prior_candidate(path,text)
+ return undo_codex428(path,text,row,check_file=check_file)
+
+def undo_codex428(path,text,row,*,check_file=True):
  for after,before in row['hunks']:
   assert after and before and after!=before and text.count(after)==1, 'Approved cumulative hunk must be exact and unique: '+path+' (Codex switch)'
   text=text.replace(after,before,1)
@@ -45,13 +56,20 @@ def main():
  prior=json.loads((ROOT/'scripts/fixtures/openminis428.integration.json').read_text());rejected=0;count=0
  assert digest((ROOT/'scripts/fixtures/openminis428.integration.json').read_bytes())==OLD_SHA
  for path,row in fixture()['files'].items():
-  source=(ROOT/path).read_text();assert digest(source)==row['current_sha256'],path
-  restored=project_codex428(path,source)
+  current=(ROOT/path).read_bytes().decode('utf-8')
+  source=prior_candidate(path,current);assert digest(source)==row['current_sha256'],path
+  restored=project_codex428(path,current)
   assert digest(restored)==prior['files'][path]['candidate_sha256']
+  assert project_codex428(path,source)==restored
+  assert project_codex428(path,restored)==restored
+  for input_side in (current,source,restored):
+   try:project_codex428(path,input_side+'\n// unapproved whole-file change\n')
+   except AssertionError:rejected+=1
+   else:raise AssertionError('public entry accepted unapproved input')
   for after,before in row['hunks']:
    count+=1
    for changed in [source.replace(after,after+'\n// unapproved Codex wire change\n',1),source.replace(after,after+after,1)]:
-    try:project_codex428(path,changed)
+    try:undo_codex428(path,changed,row)
     except AssertionError:rejected+=1
     else:raise AssertionError('unapproved/duplicate Codex hunk accepted')
  print('CODEX_EXACT_INVERSE_PASS files=2 hunks='+str(count)+' rejected='+str(rejected)+' old fixtures preserved; not runtime proof')

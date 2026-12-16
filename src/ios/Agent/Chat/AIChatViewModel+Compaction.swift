@@ -1819,7 +1819,9 @@ extension AIChatViewModel {
             throw NSError(domain: "Compact", code: -1, userInfo: [NSLocalizedDescriptionKey: "No model available for summarization"])
         }
 
-        let candidates = compactFallbackCandidates(startingAt: primary, run: run)
+        // Active turn-limit recovery must stay on the current model entry;
+        // do not switch the session to another group candidate mid-task.
+        let candidates = ProviderTurnRun.isRecoverySummary ? [primary] : compactFallbackCandidates(startingAt: primary, run: run)
         var lastError: Error?
         for (idx, entry) in candidates.enumerated() {
             CompactLifecycle.current?.event("candidate", ["candidate":String(idx+1), "candidates":String(candidates.count),

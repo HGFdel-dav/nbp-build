@@ -81,7 +81,18 @@ class QueuedVideoContracts(unittest.TestCase):
         self.assertIn('queuedVideoCopyTask?.cancel()', reset)
         self.assertIn('requestToken = UUID()', reset)
         self.assertIn('dismantleUIViewController', LIST)
-        self.assertIn('fileAttachmentPresenter.reset()\n            vm = newVM', LIST)
+        # The fold cache may be cleared between owners. No other operation
+        # (especially an early bind) may run before the old copy is cancelled.
+        start = LIST.index('            fileAttachmentPresenter.reset()\n')
+        end = LIST.index('            vm = newVM\n', start)
+        middle = LIST[start:end].strip().splitlines()[1:]
+        if middle:
+            self.assertEqual([line.strip() for line in middle], [
+                'toolFoldRunsByMessage.removeAll()', 'toolFoldRunByFirstBlock.removeAll()',
+                'expandedToolGroups.removeAll()', 'presentedToolGroupKeys.removeAll()',
+                'changedToolGroupItems.removeAll()', 'toolFoldDeferred = false',
+                'toolFoldSessionId = nil'])
+        self.assertTrue(LIST[end:].startswith('            vm = newVM\n            bindViewModel(newVM)'))
 
     def test_lease_lives_through_stable_player_teardown(self):
         self.assertIn('let queuedLease: QueuedVideoPreviewLease?', PREVIEW)

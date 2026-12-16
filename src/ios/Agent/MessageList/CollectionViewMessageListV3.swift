@@ -1022,6 +1022,13 @@ extension CollectionViewMessageListV3 {
 
         var scrollMode: ScrollMode = .autoScrolling {
             didSet {
+                // [T-fold-consecutive-tools] Back at the bottom: fold the runs
+                // that were held back while the user was reading above them.
+                if scrollMode == .autoScrolling, oldValue != .autoScrolling, toolFoldDeferred {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.resnapshotIfToolFoldsChanged(caller: "toolFold-backToBottom")
+                    }
+                }
                 // Mirror to the layout so its invalidationContext can glue the
                 // streaming cell's bottom to the viewport while pinned (smooth
                 // grow) and skip that adjustment while the user browses.
@@ -1072,22 +1079,193 @@ extension CollectionViewMessageListV3 {
         private var lastFooterShapeByMessage: [UUID: FooterHeightShape] = [:]
         private var snapshotMessages: [ChatMessage] = []
 
-        // === [T-115-collapse-tools] Folded tool-group expansion state ===
-        // UI-only: never touches message blocks, persistence or what the model
-        // sees. Keyed by (messageId, firstBlockId) so a run that grows keeps
-        // its expansion state.
-        private var expandedToolGroups: Set<ToolGroupKey> = []
+        /// The runs folded in the last applied snapshot, per message.
+        var toolFoldRunsByMessage: [UUID: [ToolFoldRun]] = [:]
+        /// Same runs, by first block id — what a `.toolGroup` item carries.
+        var toolFoldRunByFirstBlock: [UUID: ToolFoldRun] = [:]
+        /// Keys of the runs the user opened. In memory only: reopening the
+        /// session shows every run folded again.
+        var expandedToolGroups: Set<String> = []
+        /// Keys of runs that have been shown folded at least once. Once a run
+        /// is folded it stays folded; only a run's FIRST fold may be held back.
+        var presentedToolGroupKeys: Set<String> = []
+        /// [T-fold-tool-notes] `.toolGroup` rows whose run changed in the latest
+        /// plan while keeping their identity; reconfigured on the next apply.
+        var changedToolGroupItems: [MessageListItem] = []
+        /// True when the last plan held back a run (see `planToolFolds`), so
+        /// the next return to the bottom / end of the turn re-plans.
+        var toolFoldDeferred = false
+        /// The session the two sets above belong to.
+        var toolFoldSessionId: String?
+        var toolGroupToggleSub: AnyCancellable?
 
-        private func toggleToolGroup(messageId: UUID, firstBlockId: UUID) {
-            let key = ToolGroupKey(messageId: messageId, firstBlockId: firstBlockId)
-            if expandedToolGroups.contains(key) {
-                expandedToolGroups.remove(key)
+        // === Tool call folding [T-fold-consecutive-tools] ===
+        /// One folded run of tool calls in the current snapshot.
+        struct ToolFoldRun: Equatable {
+            let messageId: UUID
+            /// Expanded-state key: the first member's provider `toolUseId`,
+            /// which survives a session reload (block ids are regenerated on
+            /// every load); the block id when there is none.
+            let key: String
+            let firstBlockId: UUID
+            let memberIds: [UUID]
+            let group: ToolFoldPlanner.Group
+            /// [T-fold-tool-duration] Summed execution time of the folded
+            /// tool calls; nil when none of them recorded one.
+            let duration: TimeInterval?
+        }
+        // MARK: - Tool call folding [T-fold-consecutive-tools]
+
+        /// The runs of tool calls to fold in `messages` right now (see
+        /// `ToolFoldPlanner` for the rule). Empty while the setting is off.
+        ///
+        /// [T-fold-at-request-end] WHEN: the message the agent loop is writing
+        /// into (`vm.toolFoldRunningMessageId`) is planned only up to its fold
+        /// horizon — the last block of the latest request that ended with a
+        /// reply of at least 2 lines (`vm.toolFoldSeparators`). So nothing
+        /// folds while a reply streams or a tool runs, and a run already folded
+        /// cannot grow mid-task (blocks past the horizon are not planned). Every
+        /// other message — a finished task, history — is planned whole, without
+        /// the line rule.
+        ///
+        /// Folding swaps several rows for one. At the bottom that reads as the
+        /// capsules above the reply closing up. While the user is scrolled up
+        /// reading, though, removing rows would shift what they are looking
+        /// at, so a run that has never been folded is held back (`deferred`)
+        /// when it belongs to the running message OR its blocks are on the
+        /// list right now as separate rows; it folds on the next plan after
+        /// they return to the bottom. [T-fold-browse-hold] The second half
+        /// covers the end of a task: every run of the finished message folds
+        /// then, and one above the viewport used to pull the reply the user
+        /// was reading up by its height (the list does not compensate rows
+        /// removed above the viewport). A session just opened has never shown
+        /// those rows (fresh block ids), so it still folds at once.
+        func planToolFolds(messages: [ChatMessage])
+            -> (runs: [UUID: [ToolFoldRun]], deferred: Bool) {
+            guard ToolFoldPlanner.isEnabled, let vm else { return ([:], false) }
+            let browsing = scrollMode == .userBrowsing
+            let runningId = vm.toolFoldRunningMessageId
+            var runsByMessage: [UUID: [ToolFoldRun]] = [:]
+            var deferred = false
+            // [T-fold-browse-hold] The rows on the list before this plan, built
+            // only when a not-yet-folded run is met while browsing (never on
+            // the common paths: not browsing, or every run already folded).
+            var shownRows: Set<MessageListItem>?
+            // [FIX-261030-11 F4] Fold keys are numbered across the conversation.
+            var keyOccurrences: [String: Int] = [:]
+            func isShownUnfolded(_ messageId: UUID, _ blockId: UUID) -> Bool {
+                if shownRows == nil { shownRows = Set(previousSnapshotIds) }
+                return shownRows?.contains(.assistantBlock(messageId, blockId)) ?? false
+            }
+            for message in messages where message.role == .assistant {
+                let isRunning = message.id == runningId
+                let horizon = ToolFoldPlanner.foldHorizon(for: message, runningMessageId: runningId,
+                                                          separators: vm.toolFoldSeparators,
+                                                          resumedFloor: vm.toolFoldResumedFloor)
+                guard horizon > 0 else { continue }
+                // [T-share-fold-tools] The same runs the share export folds.
+                // [FEAT-261105-06] A message other than the running one has
+                // finished its turn: every run of finished tools folds.
+                // The display-only continuation notice is a barrier, not a tool.
+                let displayed = message.displayBlocks
+                let prefixEnd = horizon + (message.turnContinuationBlock != nil && message.turnContinuationAfterBlockCount < horizon ? 1 : 0)
+                let folded = ToolFoldPlanner.foldedRuns(in: Array(displayed.prefix(prefixEnd)),
+                                                        turnEnded: !isRunning,
+                                                        occurrences: &keyOccurrences)
+                guard !folded.isEmpty else { continue }
+                var runs: [ToolFoldRun] = []
+                for run in folded {
+                    if ToolFoldPlanner.holdsBack(browsing: browsing,
+                                                 alreadyFolded: presentedToolGroupKeys.contains(run.key),
+                                                 inRunningMessage: isRunning,
+                                                 shownAsRows: { isShownUnfolded(message.id, run.firstBlockId) }) {
+                        deferred = true
+                        continue
+                    }
+                    runs.append(ToolFoldRun(messageId: message.id, key: run.key, firstBlockId: run.firstBlockId,
+                                            memberIds: run.memberIds, group: run.group,
+                                            duration: run.duration))
+                }
+                if !runs.isEmpty { runsByMessage[message.id] = runs }
+            }
+            return (runsByMessage, deferred)
+        }
+
+        func resnapshotIfToolFoldsChanged(caller: String) {
+            guard let vm, !vm.isLoadingSession else { return }
+            let messages = vm.messages.filter { !$0.isInternalBridge }
+            let planned = planToolFolds(messages: messages)
+            guard planned.runs != toolFoldRunsByMessage else {
+                toolFoldDeferred = planned.deferred
+                return
+            }
+            if vm.streamingUIUpdatesSuspended {
+                hasPendingSnapshot = true
+                return
+            }
+            AppLogger(category: "ToolFold").info("[ToolFold] re-plan caller=\(caller) runs=\(toolFoldRunByFirstBlock.count)→\(planned.runs.values.reduce(0) { $0 + $1.count })")
+            applySnapshot(messages: vm.messages, caller: caller)
+        }
+
+        /// Open or close one folded run, keeping its row where it is on screen.
+        ///
+        /// Two changes happen at once. The run's blocks enter or leave the list
+        /// (a structural apply), and the row itself re-renders — chevron, and a
+        /// different content key — so it goes through the same full
+        /// invalidation as a thinking block toggle ([T-thinking-collapse-blank]):
+        /// clear the cell's own height cache, invalidate the layout's, then
+        /// reconfigure, apply, and invalidate the layout.
+        func toggleToolGroup(firstBlockId: UUID) {
+            let log = AppLogger(category: "ToolFold")
+            guard let vm, let run = toolFoldRunByFirstBlock[firstBlockId],
+                  let cv = viewController?.collectionView,
+                  let layout = viewController?.messageListLayout,
+                  let ds = dataSource else {
+                log.warning("[ToolFold] toggle MISS group=\(firstBlockId.uuidString.prefix(8))")
+                return
+            }
+            let item = MessageListItem.toolCallGroup(run.messageId, firstBlockId)
+            guard let oldIdx = ds.snapshot().indexOfItem(item) else {
+                log.warning("[ToolFold] toggle MISS group=\(firstBlockId.uuidString.prefix(8)) not in snapshot")
+                return
+            }
+            // Where the row sits in the viewport now, to put it back there.
+            let oldIp = IndexPath(item: oldIdx, section: 0)
+            let anchorY = (cv.layoutAttributesForItem(at: oldIp)?.frame.minY ?? cv.contentOffset.y) - cv.contentOffset.y
+
+            let expanding = !expandedToolGroups.contains(run.key)
+            if expanding {
+                expandedToolGroups.insert(run.key)
             } else {
-                expandedToolGroups.insert(key)
+                expandedToolGroups.remove(run.key)
             }
-            if let msgs = vm?.messages {
-                applySnapshot(messages: msgs, caller: "toolGroupToggle")
+            // Without this, a list pinned to the bottom keeps the bottom in
+            // place and the newly opened calls push the row up and out of
+            // sight — the tap would look like it did nothing.
+            scrollMode = .userBrowsing
+
+            applySnapshot(messages: vm.messages, caller: "toolGroupToggle")
+
+            guard let idx = ds.snapshot().indexOfItem(item) else { return }
+            let ip = IndexPath(item: idx, section: 0)
+            (cv.cellForItem(at: ip) as? SelfSizingCell)?.clearCachedHeight()
+            layout.invalidateHeight(at: idx)
+            var snap = ds.snapshot()
+            snap.reconfigureItems([item])
+            ds.apply(snap, animatingDifferences: false)
+            layout.invalidateLayout()
+            cv.layoutIfNeeded()
+
+            if let newMinY = cv.layoutAttributesForItem(at: ip)?.frame.minY {
+                let minOff = -cv.adjustedContentInset.top
+                let maxOff = max(minOff, cv.contentSize.height - cv.bounds.height + cv.adjustedContentInset.bottom)
+                let target = min(max(newMinY - anchorY, minOff), maxOff)
+                if abs(target - cv.contentOffset.y) > 0.5 {
+                    cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: target), animated: false)
+                }
             }
+            if isNearBottom() { scrollMode = .autoScrolling }
+            log.info("[ToolFold] toggle group=\(firstBlockId.uuidString.prefix(8)) expanded=\(expanding) members=\(run.memberIds.count) idx=\(oldIdx)→\(idx) anchorY=\(String(format: "%.1f", anchorY))")
         }
 
         // === Bridges ===
@@ -1758,20 +1936,24 @@ extension CollectionViewMessageListV3 {
                 }
 
             case .toolCallGroup(let msgId, let firstBlockId):
-                guard let msgIdx = messageIndex[msgId], msgIdx < messages.count else { return }
+                guard let msgIdx = messageIndex[msgId], msgIdx < messages.count,
+                      let run = toolFoldRunByFirstBlock[firstBlockId] else {
+                    AppLogger(category: "ToolFold").warning("[ToolFold] configureCell MISS group=\(firstBlockId.uuidString.prefix(8))")
+                    return
+                }
                 let message = messages[msgIdx]
+                let expanded = expandedToolGroups.contains(run.key)
                 cell.backgroundColor = .clear
                 let config = UIHostingConfiguration {
-                    ToolCallGroupRowView(
+                    BridgedToolGroupV3(
                         message: message,
                         firstBlockId: firstBlockId,
-                        onToggle: { [weak self] in
-                            guard let self else { return }
-                            self.toggleToolGroup(messageId: msgId, firstBlockId: firstBlockId)
-                        }
+                        group: run.group,
+                        duration: run.duration,
+                        isExpanded: expanded,
+                        maxWidth: width
                     )
                     .transaction { $0.disablesAnimations = true }
-                    .environmentObject(vm)
                 }.minSize(width: 0, height: 0).margins(.all, 0)
                 cell.applyContentConfiguration(config.ios15ContentIdentity(item))
             }
@@ -2267,6 +2449,13 @@ extension CollectionViewMessageListV3 {
             lastMessageId = nil
             // A replacement VM is a new owner even when its session ID agrees.
             fileAttachmentPresenter.reset()
+            toolFoldRunsByMessage.removeAll()
+            toolFoldRunByFirstBlock.removeAll()
+            expandedToolGroups.removeAll()
+            presentedToolGroupKeys.removeAll()
+            changedToolGroupItems.removeAll()
+            toolFoldDeferred = false
+            toolFoldSessionId = nil
             vm = newVM
             bindViewModel(newVM)
             // Re-apply from the new VM's authoritative messages (identity may
@@ -2546,6 +2735,38 @@ extension CollectionViewMessageListV3 {
                     self.lastMessageId = nil  // force re-subscribe
                     let lastAssistant = self.vm?.messages.last(where: { $0.role == .assistant })
                     self.subscribeToLastMessage(lastAssistant)
+                }
+                .store(in: &subscriptions)
+
+            vm.$isProcessing
+                .removeDuplicates()
+                .dropFirst()
+                .filter { !$0 }
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    DispatchQueue.main.async { [weak self] in
+                        self?.resnapshotIfToolFoldsChanged(caller: "toolFold-turnEnd")
+                    }
+                }
+                .store(in: &subscriptions)
+
+            // 4d. [T-fold-at-request-end] A request of the running task ended
+            //     with a reply of at least 2 lines: fold the runs before it.
+            //     The only mid-task fold trigger; `receive(on:)` already moves
+            //     it out of whatever apply is in progress.
+            vm.toolFoldSeparatorSignal
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.resnapshotIfToolFoldsChanged(caller: "toolFold-requestEnd")
+                }
+                .store(in: &subscriptions)
+
+            vm.toolFoldCleanupSignal
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self, weak vm] stopped in
+                    guard let self, let vm, self.vm === vm, vm.sessionId == stopped.0,
+                          vm.messages.contains(where: { $0.id == stopped.1 }) else { return }
+                    self.resnapshotIfToolFoldsChanged(caller: "toolFold-cancelCleanup")
                 }
                 .store(in: &subscriptions)
 
@@ -2895,7 +3116,7 @@ extension CollectionViewMessageListV3 {
                 case .assistantBlock(let mid, let bid):
                     guard let block = messagesByID[mid]?.blocks.first(where: { $0.id == bid }),
                           block.kind.isToolKind else { continue }
-                case .toolCallGroup: break
+                case .toolCallGroup: continue
                 default: continue
                 }
                 let cell = cv.cellForItem(at: IndexPath(item: i, section: 0)) as? SelfSizingCell
@@ -3605,6 +3826,40 @@ extension CollectionViewMessageListV3 {
             // assistant message, which is O(n²) on a long transcript and was
             // visible in the device hang stacks as `applySnapshot` taking >2s.
             let lastAssistantMessageId = messages.last(where: { $0.role == .assistant })?.id
+            if toolGroupToggleSub == nil {
+                toolGroupToggleSub = NotificationCenter.default.publisher(for: .toolGroupToggled)
+                    .receive(on: DispatchQueue.main)
+                    .sink { [weak self] notification in
+                        guard let self, let firstBlockId = notification.object as? UUID else { return }
+                        self.toggleToolGroup(firstBlockId: firstBlockId)
+                    }
+            }
+
+            // [T-fold-consecutive-tools] Decide the folded runs before building
+            // items, and publish them before the apply below — configureCell
+            // reads them for every `.toolGroup` cell it builds.
+            if toolFoldSessionId != vm.sessionId {
+                toolFoldSessionId = vm.sessionId
+                expandedToolGroups.removeAll()
+                presentedToolGroupKeys.removeAll()
+            }
+            let toolFolds = planToolFolds(messages: messages)
+            let previousFoldRuns = toolFoldRunByFirstBlock
+            toolFoldRunsByMessage = toolFolds.runs
+            toolFoldRunByFirstBlock = Dictionary(
+                toolFolds.runs.values.flatMap { $0 }.map { ($0.firstBlockId, $0) },
+                uniquingKeysWith: { first, _ in first })
+            // [T-fold-tool-notes] A run can now GROW under the same row (a
+            // remark turns into a note once the model calls another tool, and
+            // the calls after it join), and its row keeps its identity — so
+            // the diff alone never re-renders it with the new count / time.
+            changedToolGroupItems = toolFoldRunByFirstBlock.compactMap { first, run in
+                guard let old = previousFoldRuns[first], old != run else { return nil }
+                return MessageListItem.toolCallGroup(run.messageId, first)
+            }
+            presentedToolGroupKeys.formUnion(toolFoldRunByFirstBlock.values.map(\.key))
+            toolFoldDeferred = toolFolds.deferred
+
             // Build items
             var newItems: [MessageListItem] = []
             // [T-ios-orphan-user-tail GH#262/#263] The Resume banner lives in
@@ -3646,44 +3901,25 @@ extension CollectionViewMessageListV3 {
                         newItems.append(.assistantHeader(message.id))
                     }
                     lastSpeakerWasUser = false
-                    // [T-115-collapse-tools] Consecutive SETTLED tool blocks fold
-                    // into one `.toolCallGroup` row when the appearance setting
-                    // "Collapse Consecutive Tool Calls" is on and the run has
-                    // >= 2 blocks. Live (running/streaming) blocks never fold —
-                    // the user keeps per-tool feedback while the turn executes —
-                    // and a run folds only once it is settled. The folded row is
-                    // a RENDERING item only: message blocks, persistence and the
-                    // model-visible context are untouched, and a folded group
-                    // expands back to its individual `.assistantBlock` items on
-                    // tap. Setting changes take effect on the next snapshot
-                    // (the settings toggle posts .messageListNeedsResnapshot).
-                    let collapseTools = UserDefaults.standard.bool(forKey: "appearance.collapseConsecutiveTools")
-                    let blocks = message.displayBlocks
+                    // [T-fold-consecutive-tools] A folded run becomes one
+                    // `.toolGroup` row; its blocks follow that row only
+                    // while it is expanded.
+                    let runs = toolFolds.runs[message.id] ?? []
+                    var nextRun = 0
                     var bi = 0
+                    let blocks = message.displayBlocks
                     while bi < blocks.count {
-                        let block = blocks[bi]
-                        if collapseTools, block.kind.isToolKind,
-                           !ToolCallRunPolicy.isLive(block) {
-                            let runEnd = ToolCallRunPolicy.runEnd(blocks: blocks, start: bi)
-                            if runEnd - bi >= 2 {
-                                let groupItem = MessageListItem.toolCallGroup(message.id, blocks[bi].id)
-                                if !expandedToolGroups.contains(.init(messageId: message.id, firstBlockId: blocks[bi].id)) {
-                                    // [T-subagent-control-row] Control calls are no
-                                    // longer skipped here. They used to be: rendering
-                                    // one as an EmptyView was not enough, because each
-                                    // block is its own cell and an empty one still
-                                    // measured full height, leaving a band of blank
-                                    // space. They now draw a real tool capsule, so the
-                                    // cell has content matching its height and the gap
-                                    // cannot recur. A folded group covers them with the
-                                    // summary row; expanding restores the capsules.
-                                    newItems.append(groupItem)
-                                    bi = runEnd
-                                    continue
-                                }
+                        if nextRun < runs.count, runs[nextRun].firstBlockId == blocks[bi].id {
+                            let run = runs[nextRun]
+                            nextRun += 1
+                            newItems.append(.toolCallGroup(message.id, run.firstBlockId))
+                            if expandedToolGroups.contains(run.key) {
+                                newItems.append(contentsOf: run.memberIds.map { .assistantBlock(message.id, $0) })
                             }
+                            bi += run.memberIds.count
+                            continue
                         }
-                        newItems.append(.assistantBlock(message.id, block.id))
+                        newItems.append(.assistantBlock(message.id, blocks[bi].id))
                         bi += 1
                     }
                     // Only emit a footer cell when it will actually render
@@ -3948,8 +4184,8 @@ extension CollectionViewMessageListV3 {
                     switch item {
                     case .toolCallGroup:
                         // [T-115-collapse-tools] Fixed-height "Ran N tools"
-                        // summary row (no markdown / TextKit): exact 46pt.
-                        layout.setEstimatedHeight(CGFloat(ToolDetailsDisplayPolicy.groupHeight()), at: i)
+                        // summary row (no markdown / TextKit): exact 28pt.
+                        layout.setEstimatedHeight(ToolGroupRowView.rowHeight, at: i)
 
                     case .assistantHeader:
                         // Header is always a fixed "icon + name" label row.
@@ -4299,7 +4535,7 @@ extension CollectionViewMessageListV3 {
             snapshotMessages = messages
             // Skip diffable-data-source apply when items haven't changed —
             // avoids expensive UIKit cell creation/layout on redundant snapshots.
-            if newItems == previousSnapshotIds {
+            if newItems == previousSnapshotIds, changedToolGroupItems.isEmpty {
                 // Live content can change without any structural diff. The
                 // estimate pass above refreshed its heights; commit positions
                 // even when UIKit does not need another snapshot apply.
@@ -4389,6 +4625,9 @@ extension CollectionViewMessageListV3 {
             var snapshot = NSDiffableDataSourceSnapshot<Section, MessageListItem>()
             snapshot.appendSections([.main])
             snapshot.appendItems(newItems, toSection: .main)
+            let regroupedRows = changedToolGroupItems.filter { oldSet.contains($0) && snapshot.indexOfItem($0) != nil }
+            if !regroupedRows.isEmpty { snapshot.reconfigureItems(regroupedRows) }
+            changedToolGroupItems = []
             // Suppress contentOffsetAdjustment during snapshot application so that
             // rapid cell self-sizing doesn't cause visible content jumps. After layout
             // settles, pin to bottom if autoScrolling.
@@ -4910,11 +5149,7 @@ extension CollectionViewMessageListV3 {
                 let c = b.content
                 return "b#\(digest(c))#\(c.count)#\(b.kind)"
             case .toolCallGroup(let mid, let fid):
-                guard let m = msg(mid) else { return "g#?" }
-                let start = m.displayBlocks.firstIndex(where: { $0.id == fid }) ?? 0
-                let end = ToolCallRunPolicy.runEnd(blocks: m.displayBlocks, start: start)
-                let n = Swift.max(0, end - start)
-                return "g#\(n)#\(ToolCallRunPolicy.totalDuration(blocks: m.displayBlocks, range: start..<end))"
+                return "g#\(mid.uuidString)#\(fid.uuidString)"
             }
         }
         #endif
@@ -4953,10 +5188,7 @@ extension CollectionViewMessageListV3 {
                 let n = block?.content.utf8.count ?? 0
                 return "b:\(mid.uuidString):\(bid.uuidString):\(n)" + ToolDetailsDisplayPolicy.cacheSuffix(isTool: block?.kind.isToolKind == true)
             case .toolCallGroup(let mid, let fid):
-                guard let m = msg(mid) else { return "g:\(mid.uuidString):\(fid.uuidString)" }
-                let start = m.displayBlocks.firstIndex(where: { $0.id == fid }) ?? 0
-                let end = ToolCallRunPolicy.runEnd(blocks: m.displayBlocks, start: start)
-                return "g:\(mid.uuidString):\(fid.uuidString):\(Swift.max(0, end - start))" + ToolDetailsDisplayPolicy.cacheSuffix(isTool: true)
+                return "g:\(mid.uuidString):\(fid.uuidString)"
             }
         }
 
@@ -5128,7 +5360,7 @@ extension CollectionViewMessageListV3 {
                 return 4
             case .toolCallGroup:
                 // [T-115-collapse-tools] Fixed-height summary row; no markdown.
-                return CGFloat(ToolDetailsDisplayPolicy.groupHeight())
+                return ToolGroupRowView.rowHeight
             }
         }
 
@@ -7060,98 +7292,121 @@ private struct SheetOverlayView: View {
     }
 }
 
-// MARK: - [T-115-collapse-tools] Folded tool-call group row
+// OpenMinis 91901db. The old branch does not have the preview-tuck subsystem.
+private extension Notification.Name {
+    static let toolGroupToggled = Notification.Name("toolGroupToggled")
+}
 
-/// One "Ran N tools" summary row standing in for a run of consecutive SETTLED
-/// tool blocks (App Store 1.15 "折叠连续工具调用"). Rendered as a fixed-height
-/// row (no markdown / TextKit), so the V3 estimate of 46pt is exact and the
-/// row cannot disturb the iOS 15 height machinery. Tapping the row expands the
-/// group back to its individual tool capsules (see `toggleToolGroup`).
+// MARK: - Tool Group Row (folded run of tool calls)
+
+/// [T-fold-consecutive-tools] The one line that stands in for a folded run of
+/// tool calls: "› Ran 5 tools", then a red "1 failed" / grey "1 cancelled"
+/// when any member ended that way. Deliberately light — no fill, border or
+/// icons — so it reads as a quiet summary between two replies rather than
+/// another capsule. Type breakdown and durations live on the member capsules,
+/// visible once the row is expanded.
 ///
-/// The row is a RENDERING artifact only: it never reads or mutates message
-/// blocks, persistence, logs or the model-visible context. While any tool in
-/// the run is still running/streaming, the run stays unfolded entirely.
-private struct ToolCallGroupRowView: View {
-    let message: ChatMessage
+/// Tapping posts `.toolGroupToggled` (object: `firstBlockId`) instead of
+/// calling back into the list: the list owns the expanded state and the
+/// height invalidation, the same split the thinking block uses.
+struct ToolGroupRowView: View {
     let firstBlockId: UUID
-    let onToggle: () -> Void
-    @AppStorage(ToolDetailsDisplayPolicy.settingsKey) private var showToolDetails = ToolDetailsDisplayPolicy.defaultValue
+    let toolCount: Int
+    let failedCount: Int
+    let cancelledCount: Int
+    /// [T-fold-tool-duration] Summed execution time of the folded calls.
+    var duration: TimeInterval? = nil
+    let isExpanded: Bool
 
-    /// The live run: consecutive settled tool blocks starting at the block
-    /// identified by `firstBlockId`. Recomputed per render, so a run that
-    /// grows (a new tool appended to the message) updates N / total time
-    /// without any extra bookkeeping.
-    private var run: (blocks: [AssistantBlock], count: Int) {
-        let blocks = message.displayBlocks
-        guard let start = blocks.firstIndex(where: { $0.id == firstBlockId }) else { return ([], 0) }
-        let end = ToolCallRunPolicy.runEnd(blocks: blocks, start: start)
-        guard end > start else { return ([], 0) }
-        return (Array(blocks[start..<end]), end - start)
+    /// Fixed so the list can estimate the row exactly (see
+    /// `estimateItemHeight`), with no first-measure correction.
+    static let rowHeight: CGFloat = 28
+
+    private var title: String { AppLocalizedFormat("Ran %lld tools", Int64(toolCount)) }
+    private var failedText: String { AppLocalizedFormat("%lld failed", Int64(failedCount)) }
+    private var cancelledText: String { AppLocalizedFormat("%lld cancelled", Int64(cancelledCount)) }
+    private var durationText: String? { duration.map(Self.durationText) }
+
+    /// The tool capsule's own duration format ("0.4s", "45s", "2m 10s"), so
+    /// the total reads like the per-call times it adds up.
+    static func durationText(_ dur: TimeInterval) -> String {
+        if dur < 1 { return String(format: "%.1fs", dur) }
+        if dur < 60 { return String(format: "%.0fs", dur) }
+        let mins = Int(dur) / 60
+        let secs = Int(dur) % 60
+        return "\(mins)m \(secs)s"
     }
 
-    private var count: Int { run.count }
-    private var failedCount: Int {
-        run.blocks.filter { if case .failed? = $0.toolStatus { return true }; return false }.count
-    }
-    private var totalTime: TimeInterval {
-        ToolCallRunPolicy.totalDuration(blocks: run.blocks, range: 0..<run.blocks.count)
+    private var accessibilityText: String {
+        var parts = [title]
+        if let durationText { parts.append(durationText) }
+        if failedCount > 0 { parts.append(failedText) }
+        if cancelledCount > 0 { parts.append(cancelledText) }
+        return parts.joined(separator: ", ")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CGFloat(ToolDetailsDisplayPolicy.previewSpacing)) {
-            summaryBody
-                .frame(height: showToolDetails ? 46 : nil)
-            if showToolDetails, let lastTool = run.blocks.last {
-                ToolInlineDetailsView(block: lastTool, toolSnapshots: [])
-                    .padding(.horizontal, 16)
-                    .onTapGesture { onToggle() }
-            }
-        }
-    }
-
-    private var summaryBody: some View {
-        Button(action: onToggle) {
-            HStack(spacing: 8) {
-                Image(systemName: "hammer.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Text("Ran \(count) tools")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
-                if failedCount > 0 {
-                    Text("\(failedCount) failed")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.orange)
-                }
-                Spacer(minLength: 4)
-                Text(Self.formatDuration(totalTime))
-                    .font(.system(size: 12, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                Image(systemName: "chevron.down")
+        HStack(spacing: 0) {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                Text(title)
+                if let durationText {
+                    Text(verbatim: "·")
+                    Text(verbatim: durationText).monospacedDigit()
+                }
+                if failedCount > 0 {
+                    Text(verbatim: "·")
+                    Text(failedText).foregroundStyle(.red)
+                }
+                if cancelledCount > 0 {
+                    Text(verbatim: "·")
+                    Text(cancelledText)
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(UIColor.secondarySystemBackground))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color(UIColor.separator).opacity(0.5), lineWidth: 0.5)
-            )
+            .font(.system(size: 13))
+            .foregroundStyle(ChatColors.secondaryText)
+            .lineLimit(1)
+            .padding(.horizontal, 4)
+            .frame(height: Self.rowHeight)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                NotificationCenter.default.post(name: .toolGroupToggled, object: firstBlockId)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityText)
+            .accessibilityHint(isExpanded ? AppLocalized("Hides the tool calls") : AppLocalized("Shows each tool call"))
+            .accessibilityAddTraits(.isButton)
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .accessibilityIdentifier("toolCallGroupRow")
     }
+}
 
-    static func formatDuration(_ t: TimeInterval) -> String {
-        if t >= 60 { return String(format: "%d:%02d", Int(t) / 60, Int(t) % 60) }
-        if t >= 1 { return String(format: "%.1fs", t) }
-        return String(format: "%dms", Int(t * 1000))
+/// [T-fold-consecutive-tools] Cell content for a `.toolGroup` row: the
+/// folded-run summary line, laid out with the same width cap and gutter as
+/// the block cells so it lines up with the capsules it stands in for.
+struct BridgedToolGroupV3: View {
+    @ObservedObject var message: ChatMessage
+    let firstBlockId: UUID
+    let group: ToolFoldPlanner.Group
+    let duration: TimeInterval?
+    let isExpanded: Bool
+    var maxWidth: CGFloat
+
+    var body: some View {
+        ToolGroupRowView(
+            firstBlockId: firstBlockId,
+            toolCount: group.toolCount,
+            failedCount: group.failedCount,
+            cancelledCount: group.cancelledCount,
+            duration: duration,
+            isExpanded: isExpanded
+        )
+        .frame(maxWidth: maxWidth > 0 ? maxWidth : nil, alignment: .leading)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+        .opacity(message.isCompactedHistory ? 0.5 : 1.0)
+        .accessibilityIdentifier("assistantToolGroup")
     }
 }

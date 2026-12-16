@@ -198,10 +198,18 @@ def harness(source):
     return fixture.replace('/* ACTUAL_HELPER */', helper).replace('/* ACTUAL_TEXT_PARSER */', parser)
 
 
-def native_run(compiler, source, directory, version, expect_failure=False):
+def native_run(compiler, source, directory, version, *, mutation=None):
     directory = Path(directory)
     path = directory / 'main.swift'
-    path.write_text(harness(source))
+    # Verify the complete 431 file first. Mutate the same unique helper bytes
+    # after extraction so a rejected SHA can never stand in for a native kill.
+    text = harness(source)
+    expect_failure = mutation is not None
+    if expect_failure:
+        old, new = mutation
+        assert source.count(old) == 1 and old in parts(source)[0]
+        text = mutate(text, old, new)
+    path.write_text(text)
     binary = directory / 'network-fixture'
     built = subprocess.run([compiler, '-swift-version', version, '-parse-as-library', str(path), '-o', str(binary)],
                            capture_output=True, text=True, timeout=120)
@@ -257,7 +265,7 @@ def main():
         for name, old, new in MUTANTS:
             if name not in {'raw_request_id', 'raw_error_domain', 'unknown_ignored', 'malformed_ignored', 'done_erases_length'}:
                 continue
-            if not native_run(compiler, mutate(source, old, new), directory, '6', expect_failure=True):
+            if not native_run(compiler, source, directory, '6', mutation=(old, new)):
                 print('FAIL: native mutant not killed by execution: ' + name)
                 return 1
             print('NATIVE MUTANT KILLED: ' + name)

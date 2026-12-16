@@ -43,6 +43,9 @@ struct BrowserSheetView: View {
                             .onSubmit {
                                 let trimmed = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !trimmed.isEmpty else { return }
+                                // After closing the last tab, start blank rather than
+                                // restoring another URL before the user's request.
+                                if manager == nil { pool.newHumanTab() }
                                 pool.touchActivity()
                                 manager?.loadURL(trimmed)
                             }

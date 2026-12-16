@@ -69,6 +69,9 @@ enum ProviderCapacityNumbers {
 /// Unknown provider/decode errors are diagnosable but never auto-replayable.
 enum ProviderRequestFailure {
     static func kind(_ error: Error) -> String {
+        // Diagnose the original cause without granting the no-replay envelope
+        // a second retry/key ladder. Action permission stays below, unwrapped.
+        if let failure = error as? ProviderChatAPINoReplayFailure { return kind(failure.underlying) }
         if error is CancellationError { return "cancelled" }
         if error is ProviderContextCapacityRejection { return "capacity" }
         if let failure = error as? ProviderTurnLimitRejection {
@@ -80,6 +83,7 @@ enum ProviderRequestFailure {
             switch llm {
             case .networkError: return "transport"
             case .decodingError: return "decode"
+            case .rateLimited: return "rate_limit"
             case .transientError(_, let status): return status.map { (500...599).contains($0) ? "http_5xx" : "http" } ?? "transient"
             default: return "provider"
             }
@@ -87,7 +91,7 @@ enum ProviderRequestFailure {
         return (error as NSError).domain == NSURLErrorDomain ? "transport" : "unknown"
     }
     static func mayRetryBeforeFirstEvent(_ error: Error) -> Bool {
-        if error is CancellationError || error is ProviderContextCapacityRejection { return false }
+        if error is CancellationError || error is ProviderContextCapacityRejection || error is ProviderChatAPINoReplayFailure { return false }
         if let failure = error as? ProviderTurnLimitRejection {
             return !failure.confirmedServerRejection && !failure.exposedOutput
                 && failure.httpStatus.map { [502, 503, 504].contains($0) } == true
@@ -107,6 +111,7 @@ enum ProviderRequestFailure {
             NSURLErrorCannotParseResponse].contains(error.code)
     }
     static func underlying(_ error: Error) -> NSError {
+        if let failure = error as? ProviderChatAPINoReplayFailure { return underlying(failure.underlying) }
         var current: NSError
         if let llm = error as? LLMError {
             switch llm {

@@ -36,6 +36,7 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
     struct CredentialSnapshot { var keys: Set<String>; var revision: Int }
     var keys: Set<String> = ["fixture-key"]
     var revision = 1
+    func primaryKeyEpoch(for id: String) -> Int { revision }
     func currentCredentialSnapshotAsync(for id: String) async -> CredentialSnapshot? {
         await Task.yield(); return CredentialSnapshot(keys: keys, revision: revision)
     }

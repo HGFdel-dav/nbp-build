@@ -1154,9 +1154,13 @@ final class ProviderQuotaService: ObservableObject {
     /// coalescing and 5-minute positive AND negative cache. No default USD rate.
     private static let scalePrefix = "quota.qpu."
 
-    private static func storeScale(_ value: Double, root: String) {
-        guard value > 0 else { return }
-        UserDefaults.standard.set(value, forKey: scalePrefix + root)
+    @MainActor private static func storeScale(_ value: Double, root: String) {
+        guard value.isFinite, value > 0 else { return }
+        let defaults = UserDefaults.standard
+        let key = scalePrefix + root
+        // A cache refresh with identical metadata must not notify every observer.
+        guard defaults.double(forKey: key) != value else { return }
+        defaults.set(value, forKey: key)
     }
 
     /// Last ratio this site published, reused when today's request fails.
@@ -1185,7 +1189,7 @@ final class ProviderQuotaService: ObservableObject {
                 // then showed as a huge bogus number (11817571.00 quota).
                 return Self.storedScale(root: root)
             }
-            Self.storeScale(fresh.quotaPerUnit, root: root)
+            await Self.storeScale(fresh.quotaPerUnit, root: root)
             return fresh
         }
         scaleTasks[root] = task

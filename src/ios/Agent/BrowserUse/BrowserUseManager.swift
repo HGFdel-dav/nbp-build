@@ -2209,12 +2209,24 @@ final class BrowserUseManager: NSObject, ObservableObject {
         isLoading = false
     }
 
+    // Supply only a missing scheme; never parse/re-encode SSO paths or parameters.
+    // A leading host:numeric-port is a bare address, not an opaque URI scheme.
+    private static func manualAddress(_ text: String) -> String {
+        let schemePrefix = #"^[A-Za-z][A-Za-z0-9+.-]*:"#
+        let hostPortPrefix = #"^[^/?#:\[\]@]+:[0-9]+(?:[/?#]|$)"#
+        if text.range(of: schemePrefix, options: .regularExpression) != nil,
+           text.range(of: hostPortPrefix, options: .regularExpression) == nil {
+            return text
+        }
+        return "https://" + text
+    }
+
     func loadURL(_ urlString: String) {
+        let raw = Self.manualAddress(urlString)
         #if MINIS_GECKO_BROWSER
         let scheme = URL(string: urlString)?.scheme?.lowercased()
         if scheme != "minis" {
             geckoLocalPreviewActive = false
-            let raw = urlString.contains("://") ? urlString : "https://" + urlString
             guard GeckoBrowserSession.allows(raw) else { return }
             if geckoPage?.canReuse == false { geckoDownloads.close(); geckoPage?.close(); geckoPage = nil }
             lastRequestedURL = URL(string: raw)
@@ -2222,11 +2234,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
         }
         geckoLocalPreviewActive = true; geckoPage?.close(); geckoPage = nil; objectWillChange.send()
         #endif
-        var normalized = urlString
-        if !normalized.contains("://") {
-            normalized = "https://\(normalized)"
-        }
-        guard let url = URL(string: normalized) else { return }
+        guard let url = URL(string: raw) else { return }
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.navigationTimeout)
         lastRequestedURL = url          // [T-ios-webview-error-ui]
         loadError = nil
