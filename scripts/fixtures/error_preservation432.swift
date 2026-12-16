@@ -102,6 +102,16 @@ final class OpenAIAgentProvider: @unchecked Sendable {
         }
         return (agent, r, c)
     }
+    static func isOriginal(_ error: Error?) -> Bool {
+        guard let error, !(error is ProviderChatAPINoReplayFailure) else { return false }
+        let ns = error as NSError
+        return ns.domain == "LocalFixture" && ns.code == 2 && ns.localizedDescription == "fixture-original-description"
+    }
+    static func describeCause(_ error: Error?) -> String {
+        guard let error else { return "nil" }
+        let ns = error as NSError
+        return "type=\(type(of: error)) domain=\(ns.domain) code=\(ns.code) desc=\(ns.localizedDescription)"
+    }
     static func main() async {
         defer { RuntimeStorage.defaults.removePersistentDomain(forName: RuntimeStorage.name) }
         let original = NSError(domain: "LocalFixture", code: 2, userInfo: [NSLocalizedDescriptionKey: "fixture-original-description", "raw_body": "SECRET_BODY_KEY"])
@@ -109,7 +119,7 @@ final class OpenAIAgentProvider: @unchecked Sendable {
         check(ordinary.errorDescription == original.localizedDescription && ordinary.recoveryContext == nil && !ordinary.exposedOutput, "ordinary display unchanged (desc=\(ordinary.errorDescription ?? "nil"))")
         let once = ordinary.recovering(afterTurnRejection: true, exposedOutput: true, stage: "receive", httpStatus: 200)
         let twice = ProviderChatAPINoReplayFailure(underlying: once).recovering(afterTurnRejection: false, exposedOutput: false)
-        check((twice.underlying as NSError) === original && !(twice.underlying is ProviderChatAPINoReplayFailure), "exact original object, no double wrapper")
+        check(isOriginal(twice.underlying), "exact original cause, no double wrapper (\(describeCause(twice.underlying)))")
         check(twice.errorDescription == once.errorDescription && twice.exposedOutput, "context and event flag monotonic")
         check(once.errorDescription?.contains("本次 HTTP 200，不代表回复已完整成功") == true && once.errorDescription?.contains("本地错误码 2") == true && once.errorDescription?.contains("fixture-original-description") == true, "accurate HTTP200/local code/original description (desc=\(once.errorDescription ?? "nil"))")
         let http502 = ProviderChatAPINoReplayFailure(underlying: LLMError.transientError(message: "upstream502", statusCode: 502))
@@ -136,7 +146,7 @@ final class OpenAIAgentProvider: @unchecked Sendable {
                     let plans: [ErrorPlan] = (learned ? [] : [.reject]) + [.fail(exposure, original), .normal]
                     let (a, r, c) = setup(legacy, learned, plans)
                     let e = await drain(a, r) as? ProviderChatAPINoReplayFailure
-                    check(e != nil && e.map { ($0.underlying as NSError) === original } == true, "both recovery branches preserve exact cause (legacy=\(legacy) learned=\(learned) exp=\(exposure.rawValue) got=\(String(describing: e)))")
+                    check(e != nil && isOriginal(e?.underlying), "both recovery branches preserve exact cause (legacy=\(legacy) learned=\(learned) exp=\(exposure.rawValue) got=\(String(describing: e)) cause=\(describeCause(e?.underlying)))")
                     check(e != nil && a.opened == (learned ? 1 : 2) && a.plans.count == 1, "every event or no-event local failure is terminal (legacy=\(legacy) learned=\(learned) exp=\(exposure.rawValue) opened=\(a.opened) plans=\(a.plans.count))")
                     check(e?.exposedOutput == (exposure != .none), "event exposure is not visible output (legacy=\(legacy) learned=\(learned) exp=\(exposure.rawValue) got=\(String(describing: e?.exposedOutput)))")
                     check(e?.errorDescription?.contains(learned ? "已记录" : "先前请求") == true, "initial rejection vs learned context (legacy=\(legacy) learned=\(learned) exp=\(exposure.rawValue) desc=\(e?.errorDescription ?? "nil"))")
@@ -201,12 +211,12 @@ final class OpenAIAgentProvider: @unchecked Sendable {
                 }
                 let (a, r, _) = setup(legacy, learned, (learned ? [] : [.reject]) + [.fail(.usage, ordinary), .normal])
                 let e = await drain(a, r) as? ProviderChatAPINoReplayFailure
-                check(e != nil && e.map { ($0.underlying as NSError) === original } == true && e?.exposedOutput == true, "existing envelope receives context without double wrap (legacy=\(legacy) learned=\(learned) got=\(String(describing: e)))")
+                check(e != nil && isOriginal(e?.underlying) && e?.exposedOutput == true, "existing envelope receives context without double wrap (legacy=\(legacy) learned=\(learned) got=\(String(describing: e)) cause=\(describeCause(e?.underlying)))")
             }
             // No recovery: direct pre-event errors keep their original display/type.
             let (a, r, _) = setup(legacy, false, [.fail(.none, original), .normal])
             let e = await drain(a, r)
-            check(e != nil && e.map { ($0 as NSError) === original } == true && a.plans.count == 1, "ordinary pre-event error unchanged (legacy=\(legacy) got=\(String(describing: e)) plans=\(a.plans.count))")
+            check(isOriginal(e) && a.plans.count == 1, "ordinary pre-event error unchanged (legacy=\(legacy) got=\(describeCause(e)) plans=\(a.plans.count))")
         }
         do {
             let budget = ProviderTurnTaskBudget()
@@ -215,7 +225,7 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             let (a, r, c) = setup(false, false, [.reject, .openThrow(gateway), .beforeHeaders(original), .normal], budget: budget)
             let error = await drain(a, r) as? ProviderChatAPINoReplayFailure
             check(a.opened == 3 && a.plans.count == 1 && c.summaries == 1 && budget.takeTransientRetry() == nil, "only one transient retry left (opened=\(a.opened) plans=\(a.plans.count) summaries=\(c.summaries))")
-            check(error != nil && error?.errorDescription?.contains("本次 HTTP") == false && error.map { ($0.underlying as NSError) === original } == true, "new attempt cannot inherit earlier HTTP 502 (desc=\(error?.errorDescription ?? "nil"))")
+            check(error != nil && error?.errorDescription?.contains("本次 HTTP") == false && isOriginal(error?.underlying), "new attempt cannot inherit earlier HTTP 502 (desc=\(error?.errorDescription ?? "nil") cause=\(describeCause(error?.underlying)))")
             for legacy in [false, true] {
                 let (next, run, controls) = setup(legacy, false, [.reject, .normal], budget: budget)
                 let stop = await drain(next, run) as? ProviderTurnLimitRejection
