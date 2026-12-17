@@ -103,7 +103,11 @@
             case "main-replaced": ProviderKeychainHelper.store("other-main", id: instance.id)
             case "main-deleted": ProviderKeychainHelper.store(nil, id: instance.id)
             case "provider-disabled": var changed = instance; changed.isEnabled = false; ProviderConfigStore.shared.instances[instance.id] = changed
-            default: var changed = entry; changed.overrides.label = "changed"; ProviderConfigStore.shared.entries[entry.id] = changed
+            case "entry-changed":
+                // Entry labels are display-only. This case must change a wire-affecting field.
+                var changed = entry; changed.overrides.temperature = 0.5
+                ProviderConfigStore.shared.entries[entry.id] = changed
+            default: fatalError("unexpected membership mode: \(mode)")
             }
             await pair(provider, expected: false, label: mode, id: instance.id)
         }

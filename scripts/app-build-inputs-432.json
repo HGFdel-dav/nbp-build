@@ -10558,7 +10558,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/multikey_scope_cases_20261207.swift": {
-      "git_blob": "c1b3a60a2b0b6fe41fa22df6d9dc9647ad5669e5",
+      "git_blob": "e7445ac164edd9c8e2c9da760a8d3c62b44bab86",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22593,6 +22593,6 @@
       "mode": "100644"
     }
   },
-  "parent": "8a60208ba9d99a354ba4a32ef67f357ac121e872",
+  "parent": "f8219df2970fd341a8206d957de393df1a3291c7",
   "schema": 1
 }
