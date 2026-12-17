@@ -16,9 +16,11 @@ def main():
  if not shutil.which('swiftc'):
   if a.require_native: raise SystemExit('TOOL_DETAILS433_STRICT_NATIVE_REQUIRED: swiftc unavailable')
   print('TOOL_DETAILS433_NATIVE_NOTRUN');return 0
- out=ROOT.parent/'checks/tool-details433';out.mkdir(parents=True,exist_ok=True);src=out/'tool_details_native.swift';exe=out/'tool-details-native';src.write_text(fixture)
+ out=ROOT.parent/'checks/tool-details433';out.mkdir(parents=True,exist_ok=True);src=out/'main.swift';exe=out/'tool-details-native';src.write_text(fixture)
+ # This fixture intentionally uses executable top-level checks. Give Swift its
+ # standard main.swift entry and do not compile it as a library.
  for v in ('5','6'):
-  c=subprocess.run(['swiftc','-swift-version',v,'-parse-as-library',str(src),'-o',str(exe)],capture_output=True,text=True,timeout=180);(out/f'swift{v}-compile.log').write_text(c.stdout+c.stderr);assert c.returncode==0,c.stderr
+  c=subprocess.run(['swiftc','-swift-version',v,str(src),'-o',str(exe)],capture_output=True,text=True,timeout=180);(out/f'swift{v}-compile.log').write_text(c.stdout+c.stderr);assert c.returncode==0,c.stderr
   r=subprocess.run([str(exe)],capture_output=True,text=True,timeout=60);(out/f'swift{v}-run.log').write_text(r.stdout+r.stderr);assert r.returncode==0 and 'TOOL_DETAILS433_NATIVE_PASS checks=8' in r.stdout,r.stdout+r.stderr
  print('TOOL_DETAILS433_NATIVE_PASS swift5+swift6 checks=8')
 if __name__=='__main__':main()
