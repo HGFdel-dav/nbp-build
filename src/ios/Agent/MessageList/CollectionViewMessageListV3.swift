@@ -4690,7 +4690,7 @@ extension CollectionViewMessageListV3 {
                         case .readImageTool: "read_image"
                         case .memoryTool: "memory"
                         case .delegateTool: SubAgentDefinition.toolName
-                        case .questionCard: "ask_user"
+                        case .questionCard: "user_ask"
                         default: "unknown"
                         }
                         AppLogger(category: "ToolLC").verbose("[ToolLifecycle] RENDERED_CHATUI toolId=\(block.toolUseId?.prefix(20) ?? "nil") tool=\(toolName) sid=\(sid) appState=\(appState) suspended=\(suspended) isProcessing=\(processing) caller=\(caller)")
@@ -5466,6 +5466,27 @@ extension CollectionViewMessageListV3 {
         /// corrects this on layout, so precision here only affects pre-layout
         /// scroll jumpiness, not final rendering.
         static func estimateQuestionCardHeight(_ block: AssistantBlock, width: CGFloat) -> CGFloat {
+            // [T-user-ask] Official user_ask card (not the legacy question_card
+            // payload): coarse estimate of the pending / resolved card. The
+            // real measured height corrects it on layout, as before.
+            if !UserAskCardModel.isLegacyPayload(block.content) {
+                let results = UserAskCardModel.results(block.content)
+                if !results.isEmpty { return 64 }            // resolved: one collapsed summary line
+                if let request = UserAskCardModel.request(block), let q = request.questions.first {
+                    var h: CGFloat = 52                       // header + paddings
+                    let cpl = max(10, max(width - 56, 180) / 14)
+                    h += max(1, ceil(CGFloat(q.question.count) / cpl)) * 20
+                    if q.type == .confirm {
+                        h += 44 + 44 + 44 + 20               // impact line + cancel-reason row + action bar
+                    } else {
+                        h += CGFloat((q.options ?? []).count) * 48
+                        h += q.isOpenEnded ? 48 : 144        // Other (+ You decide + Add a note) rows
+                        h += 48                              // Next / Submit
+                    }
+                    return ceil(h)
+                }
+                return 84
+            }
             let innerWidth = max(width - 56, 180)
             let cpl = max(10, innerWidth / 13)   // ~13pt per CJK/wide glyph at 14pt
             var h: CGFloat = 42                  // header pill row + paddings

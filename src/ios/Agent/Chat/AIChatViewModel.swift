@@ -3204,12 +3204,13 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     }
 
     private func compactionResumeToolsArePaired() -> Bool {
-        // A started/failed/cancelled tool can have unknown side effects even
-        // if the UI later acquires a placeholder result. Do not replay it.
+        // A running/streaming/cancelled tool has unknown or interrupted state.
+        // A completed tool (.success or .failed) whose toolResult is already
+        // paired in agentHistory will not be re-executed when replaying the LLM request.
         if let userIndex = messages.lastIndex(where: { $0.role == .user && !$0.isQueued }) {
             for message in messages.dropFirst(userIndex + 1) {
                 for block in message.blocks where block.toolUseId != nil {
-                    guard block.toolStatus == .success else { return false }
+                    guard block.toolStatus == .success || block.toolStatus == .failed else { return false }
                 }
             }
         }
@@ -3434,6 +3435,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             logger.warning("🔑DRAFT [vm=\(self.vmInstanceId)] send() GUARD FAILED — text.isEmpty=\(text.isEmpty) attachments.isEmpty=\(pendingAttachments.isEmpty) isProcessing=\(self.isProcessing)")
             return
         }
+        // [T-user-ask] A new user message in this session replaces a pending
+        // question card (official superseded_by_user_message).
+        if usingComposer { supersedePendingUserAskForNewUserMessage() }
         // Everything that was queued turned out to have vanished bytes.
         if text.isEmpty && pendingAttachments.isEmpty {
             errorMessage = AppLocalized("附件文件已失效，请重新添加后再发送。")
@@ -5423,6 +5427,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     }
 
     func cancel() {
+        // [T-user-ask] Stop ends any pending question wait now (also via the
+        // wait's task-cancellation handler; both paths are idempotent).
+        cancelPendingUserAsk()
         invalidateCompactionResume()
         activeCompactionTrace?.cancel("user_stop")
         activeTurnRecoveryRun?.lifecycle()?.cancel("user_stop")
@@ -6157,7 +6164,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 case .memoryTool: return "memory"
                 case .delegateTool: return SubAgentDefinition.toolName
                 case .info: return "info"
-                case .questionCard: return "ask_user"
+                case .questionCard: return "user_ask"
                 }
             }()
             let statusStr: String = {

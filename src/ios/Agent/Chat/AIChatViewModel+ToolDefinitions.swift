@@ -155,15 +155,13 @@ extension AIChatViewModel {
                 propertyOrdering: ["tool_title", "scope", "keywords"]
             ))
         }
-        tools.append(AgentToolDefinition(
-            name: "ask_user",
-            description: "Ask the user a question or request confirmation INLINE in the conversation using a question card. The assistant run PAUSES until the user answers, so use this only when the next step genuinely needs the user's input. There is no 'always allow'. If unanswered within 10 minutes it returns 用户未确认 (unconfirmed).",
-            parameters: [
-                "questions": AgentToolParam(type: .array, description: "Questions array with id, question and optional options list."),
-            ],
-            required: ["questions"],
-            propertyOrdering: ["questions"]
-        ))
+        // [T-user-ask] Official 1.16 user_ask (options / confirm cards).
+        // Off = removed from the schema (the model never sees it); a helper
+        // never sees it (never blocks a sub agent). The old `ask_user` name is
+        // still dispatched but no longer advertised.
+        if !isHelper && UserAskSettings.load().enabled {
+            tools.append(Self.userAskToolDefinition)
+        }
 
         // [T-ios-vision-group #182] Expose read_image when the model can see
         // images ITSELF, or when a Vision Group is configured to see them on its

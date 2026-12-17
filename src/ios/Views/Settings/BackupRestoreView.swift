@@ -29,7 +29,6 @@ struct BackupRestoreView: View {
     @State private var manifest: BackupManifest?
     @State private var selected: Set<BackupCategory> = []
     @State private var passphrase = ""
-    @State private var apiKeyRestorePolicy: BackupAPIKeyRestorePolicy = .keepCurrent
 
     @State private var showPicker = false
     /// Adding / browsing a server this device has not saved yet.
@@ -60,7 +59,6 @@ struct BackupRestoreView: View {
                 if let manifest {
                     selectedPackageSection(manifest)
                     categorySection(manifest).disabled(isWorking)
-                    if selected.contains(.providers) { apiKeyPolicySection.disabled(isWorking) }
                     if manifest.encryption != nil { passphraseSection.disabled(isWorking) }
                     actionSection
                     // [T-restore-hide-pickers] Nothing else. Once a package is
@@ -116,24 +114,16 @@ struct BackupRestoreView: View {
         .confirmationDialog("Restore this backup?", isPresented: $showConfirm, titleVisibility: .visible) {
             Button("Restore") {
                 guard !isWorking else { return }
-                let policy = apiKeyRestorePolicy
                 isWorking = true
-                Task { await runImport(apiKeyPolicy: policy) }
+                Task { await runImport() }
             }
-            Button("Cancel", role: .cancel) { apiKeyRestorePolicy = .keepCurrent }
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text("Items from the backup are merged into your existing data. Nothing is deleted, and anything you've changed more recently is kept.")
-            if selected.contains(.providers), apiKeyRestorePolicy == .useBackup {
+            if selected.contains(.providers) {
                 Text("Different API keys in the backup will replace those on this device. Empty or invalid backup values never clear an existing key.")
             }
         }
-        .onChange(of: selected) { categories in
-            if !categories.contains(.providers) { apiKeyRestorePolicy = .keepCurrent }
-        }
-        .onChange(of: showConfirm) { shown in
-            if !shown && !isWorking { apiKeyRestorePolicy = .keepCurrent }
-        }
-        .onDisappear { apiKeyRestorePolicy = .keepCurrent }
         .onAppear {
             remotes = RcloneRemoteStore.remotes
             if let initialPackageURL, packageURL == nil { load(initialPackageURL) }
@@ -442,7 +432,6 @@ struct BackupRestoreView: View {
         manifest = nil
         selected = []
         passphrase = ""
-        apiKeyRestorePolicy = .keepCurrent
         showConfirm = false
         errorText = nil
         isInspecting = false
@@ -475,26 +464,6 @@ struct BackupRestoreView: View {
             Text("Restore")
         } footer: {
             Text("Merge: items are matched by id. Existing items are only replaced when the backup's copy is newer. Nothing is deleted.")
-        }
-    }
-
-    private var apiKeyPolicySection: some View {
-        Section {
-            Picker(AppLocalized("API Key Restore"), selection: $apiKeyRestorePolicy) {
-                Text(AppLocalized("Keep Device Keys")).tag(BackupAPIKeyRestorePolicy.keepCurrent)
-                Text(AppLocalized("Use Backup Keys")).tag(BackupAPIKeyRestorePolicy.useBackup)
-            }
-            .pickerStyle(.segmented)
-        } header: {
-            Text("API Key Restore")
-        } footer: {
-            if apiKeyRestorePolicy == .useBackup {
-                Text("Different API keys in the backup will replace those on this device. Empty or invalid backup values never clear an existing key.")
-                    .foregroundStyle(.orange)
-            } else {
-                Text("Only missing API keys will be added. Keys already on this device are left untouched, even if the backup differs.")
-            }
-            Text("Only API keys are affected by this choice. OAuth logins, environment variables and MCP credentials keep their existing restore rules.")
         }
     }
 
@@ -563,15 +532,9 @@ struct BackupRestoreView: View {
             if r.totalUnreadable > 0 {
                 LabeledContent("Unreadable", value: "\(r.totalUnreadable)")
             }
-            if let providers = r.categories.first(where: { $0.category == BackupCategory.providers.rawValue }) {
-                // Show zero writes as zero, not as an absent feature.
-                LabeledContent("API keys in this backup", value: "\(providers.apiKeysInBackup)")
-                LabeledContent("API keys restored", value: "\(providers.apiKeysRestored)")
-                LabeledContent("API keys kept on this device", value: "\(providers.apiKeysKept)")
-                if providers.apiKeysFailed > 0 {
-                    LabeledContent("API keys not restored", value: "\(providers.apiKeysFailed)")
-                        .foregroundStyle(.red)
-                }
+            let credsRestored = r.categories.reduce(0) { $0 + $1.credentialsRestored }
+            if credsRestored > 0 {
+                LabeledContent("API keys restored", value: "\(credsRestored)")
             }
             // [T-restore-result-severity] Two tiers, told apart by colour AND
             // icon so the difference survives for colour-blind users:
@@ -621,41 +584,16 @@ struct BackupRestoreView: View {
             Text("Restore Complete")
         } footer: {
             if let prov = r.categories.first(where: { $0.category == BackupCategory.providers.rawValue }) {
-                if prov.apiKeysInBackup > 0 {
-                    Text(prov.apiKeyRestorePolicy == .useBackup
-                         ? AppLocalized("This restore used the backup-key policy. See the counts above for writes, unchanged keys and failures.")
-                         : AppLocalized("This restore kept local API keys. Only missing keys were eligible to be added; see the counts above."))
-                    if prov.apiKeysFailed > 0 {
-                        Text("Some API keys could not be validated, saved or read back. Those writes were not counted as restored.")
-                            .foregroundStyle(.red)
-                    }
-                    Text("Only API keys are affected by this choice. OAuth logins, environment variables and MCP credentials keep their existing restore rules.")
-                } else if prov.credentialsRestored > 0 {
-                    // Credentials now always travel with Providers, so this is
-                    // the normal outcome rather than a bonus.
-                    Text("Other credentials were restored. OAuth logins may still need renewal if their tokens have expired.")
+                if prov.credentialsRestored > 0 {
+                    Text("API keys were restored for \(prov.credentialsRestored) provider(s) along with their settings. Where a key in the backup differed, it replaced the key on this device. OAuth logins may still need to be renewed if their tokens have expired.")
                 } else if prov.credentialsKept > 0 {
-                    // [T-backup-credentials-message-inverted] Nothing was
-                    // WRITTEN, but only because every key in the package is
-                    // already on this device — `credentialsRestored` counts
-                    // keys actually written (BackupSecretsImporter increments
-                    // it only `if wrote`), while an existing key increments
-                    // `providersSkippedExisting` instead.
-                    //
-                    // This is the normal outcome when restoring onto the device
-                    // that made the backup, and it used to fall into the branch
-                    // below — telling the user "this backup was created without
-                    // API keys… enter each API key again" on a fully
-                    // credentialed device, which is exactly backwards.
-                    // `credentialsKept` was already being computed for this and
-                    // simply never read by any view.
-                    Text("Existing credentials were kept. No API keys were written by this restore.")
-                } else {
-                    // Reachable for OLDER packages: exports used to offer a
-                    // credential-free "share copy", and those must keep
-                    // restoring. Says why nothing arrived instead of implying
-                    // the restore misbehaved.
-                    Text("No API keys were restored. See the counts and warnings above.")
+                    Text("Your existing API keys were kept — the backup's keys matched credentials already on this device, so nothing needed to be overwritten.")
+                } else if prov.unreadable == 0 {
+                    Text("This backup was created without API keys, so restored providers have no credentials — enter each API key or sign in again before use.")
+                }
+                if prov.apiKeysFailed > 0 {
+                    Text("Some API keys could not be validated, saved or read back. Those writes were not counted as restored.")
+                        .foregroundStyle(.red)
                 }
             }
         }
@@ -664,7 +602,6 @@ struct BackupRestoreView: View {
     // MARK: - Actions
 
     private func load(_ url: URL) {
-        apiKeyRestorePolicy = .keepCurrent
         showConfirm = false
         errorText = nil
         report = nil
@@ -766,7 +703,7 @@ struct BackupRestoreView: View {
         }
     }
 
-    private func runImport(apiKeyPolicy: BackupAPIKeyRestorePolicy) async {
+    private func runImport() async {
         guard let localCopyURL, !Task.isCancelled else { isWorking = false; return }
         errorText = nil
         defer { isWorking = false }
@@ -774,7 +711,6 @@ struct BackupRestoreView: View {
         var options = BackupImporter.Options()
         options.categories = selected
         options.passphrase = passphrase.isEmpty ? nil : passphrase
-        options.apiKeyRestorePolicy = selected.contains(.providers) ? apiKeyPolicy : .keepCurrent
 
         do {
             // [review I5] Same protection for restore — being suspended

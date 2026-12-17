@@ -2,6 +2,13 @@ import Foundation
 import Security
 import CryptoKit
 
+/// Backup failures are explicit and carry no credential material.
+enum ProviderMultiKeyBackupError: Error, Equatable, Sendable {
+    case cancelled
+    case keychainUnreadable
+    case keychainCorrupted
+}
+
 /// Request-local identity. Do not print a lease: it contains a credential.
 struct ProviderKeyLease: Sendable {
     let id: String
@@ -1256,5 +1263,480 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
                 k.status = .error
             }
         }
+    }
+
+    // MARK: - Backup snapshot / restore
+
+    /// Complete secondary-key payload for one provider. `keys` deliberately
+    /// retains every stored field (identity, key, label, enable/status, counters,
+    /// dates and order), not just the credentials. Encoded as a whole by the
+    /// backup package; no raw key is ever placed in UserDefaults.
+    struct BackupSnapshot: Codable, Sendable {
+        var keys: [ProviderAPIKey]
+        var enabled: Bool
+        var strategy: MultiKeyStrategy
+
+        init(keys: [ProviderAPIKey], enabled: Bool, strategy: MultiKeyStrategy) {
+            self.keys = keys
+            self.enabled = enabled
+            self.strategy = strategy
+        }
+    }
+
+    enum BackupRestoreStatus: String, Codable, Sendable {
+        /// At least one key or preference was written and read back.
+        case restored
+        /// The incoming snapshot changed nothing; existing storage is kept.
+        case unchanged
+        /// The incoming snapshot was invalid/ambiguous; nothing was written.
+        case rejected
+        /// Storage read, write or verification failed; no fake rollback.
+        case failed
+        /// Task was cancelled before commit; nothing was written.
+        case cancelled
+    }
+
+    struct BackupRestoreResult: Sendable, Equatable {
+        let status: BackupRestoreStatus
+        /// Backup keys added/replaced and verified in storage.
+        let restored: Int
+        /// Existing local entries preserved, plus equal-value duplicates folded.
+        let kept: Int
+        /// Backup keys rejected or not verified (zero for a prefs-only failure).
+        let failed: Int
+
+        init(status: BackupRestoreStatus, restored: Int, kept: Int, failed: Int) {
+            self.status = status
+            self.restored = restored
+            self.kept = kept
+            self.failed = failed
+        }
+    }
+
+    private struct ObservedBackupMemory: Sendable {
+        let keys: [ProviderAPIKey]?
+        let enabled: Bool?
+        let strategy: MultiKeyStrategy?
+    }
+
+    private func observeBackupMemory(for instanceId: String) -> ObservedBackupMemory {
+        lock.lock(); defer { lock.unlock() }
+        return ObservedBackupMemory(keys: keySnapshots[instanceId],
+            enabled: enabledSnapshots[instanceId], strategy: strategySnapshots[instanceId])
+    }
+
+    /// Strict export. Never uses the main-thread unknown `[]` from keys(for:).
+    /// Storage is read under storageLock on a detached utility task; a pending
+    /// in-memory edit wins over the older blob only after that blob was read and
+    /// decoded successfully. Cancellation and storage faults throw explicitly.
+    func backupSnapshot(for instanceId: String) async throws -> BackupSnapshot {
+        if Task.isCancelled { throw ProviderMultiKeyBackupError.cancelled }
+        let task = Task.detached(priority: .utility) { [self] in
+            try self.backupSnapshotSync(for: instanceId)
+        }
+        return try await withTaskCancellationHandler(operation: {
+            try await task.value
+        }, onCancel: {
+            task.cancel()
+        })
+    }
+
+    private func backupSnapshotSync(for instanceId: String) throws -> BackupSnapshot {
+        if Task.isCancelled { throw ProviderMultiKeyBackupError.cancelled }
+        storageLock.lock()
+        defer { storageLock.unlock() }
+        if Task.isCancelled { throw ProviderMultiKeyBackupError.cancelled }
+
+        // Strict read even when a cache exists: unreadable/corrupt storage must
+        // abort export rather than silently export an empty/secondary value.
+        let blob = readBlob(for: instanceId)
+        guard blob.readable else { throw ProviderMultiKeyBackupError.keychainUnreadable }
+        let storedKeys: [ProviderAPIKey]
+        if let data = blob.data {
+            do {
+                storedKeys = try JSONDecoder().decode([ProviderAPIKey].self, from: data)
+            } catch {
+                throw ProviderMultiKeyBackupError.keychainCorrupted
+            }
+        } else {
+            storedKeys = []
+        }
+
+        lock.lock()
+        let cachedKeys = keySnapshots[instanceId]
+        let cachedEnabled = enabledSnapshots[instanceId]
+        let cachedStrategy = strategySnapshots[instanceId]
+        lock.unlock()
+
+        // If the ring is loaded, memory is the newest complete snapshot (it also
+        // carries edits not flushed yet); otherwise use the strictly decoded blob.
+        let keys = cachedKeys ?? storedKeys
+        let enabled = cachedEnabled ?? UserDefaults.standard.bool(forKey: enabledPrefix + instanceId)
+        let strategy = cachedStrategy
+            ?? UserDefaults.standard.string(forKey: strategyPrefix + instanceId)
+                .flatMap(MultiKeyStrategy.init(rawValue:)) ?? .roundRobin
+        if Task.isCancelled { throw ProviderMultiKeyBackupError.cancelled }
+        return BackupSnapshot(keys: keys, enabled: enabled, strategy: strategy)
+    }
+
+    /// Restore one provider's secondary keys/switch/strategy.
+    ///
+    /// Runs entirely on a detached utility task and serializes storage through
+    /// the existing storageLock + versioned writer. The memory lock never spans
+    /// Keychain/UserDefaults/JSON work. All key I/O is read back and decoded
+    /// before any key is reported restored. Cancellation before commit writes
+    /// nothing; once memory is committed the write/read-back finishes (no fake
+    /// rollback). Invalid/ambiguous input is rejected before any write.
+    func restoreBackupSnapshot(_ snapshot: BackupSnapshot, for instanceId: String) async throws -> BackupRestoreResult {
+        let starting = observeBackupMemory(for: instanceId)
+        if Task.isCancelled {
+            return BackupRestoreResult(status: .cancelled, restored: 0, kept: starting.keys?.count ?? 0, failed: 0)
+        }
+        let task = Task.detached(priority: .utility) { [self] in
+            self.restoreBackupSnapshotSync(snapshot, for: instanceId, starting: starting)
+        }
+        return await withTaskCancellationHandler(operation: {
+            await task.value
+        }, onCancel: {
+            task.cancel()
+        })
+    }
+
+    private func restoreBackupSnapshotSync(_ snapshot: BackupSnapshot, for instanceId: String,
+                                           starting: ObservedBackupMemory) -> BackupRestoreResult {
+        if Task.isCancelled {
+            return BackupRestoreResult(status: .cancelled, restored: 0, kept: starting.keys?.count ?? 0, failed: 0)
+        }
+        storageLock.lock()
+        defer { storageLock.unlock() }
+        if Task.isCancelled {
+            return BackupRestoreResult(status: .cancelled, restored: 0, kept: starting.keys?.count ?? 0, failed: 0)
+        }
+
+        lock.lock()
+        let cachedKeys = keySnapshots[instanceId]
+        let cachedEnabled = enabledSnapshots[instanceId]
+        let cachedStrategy = strategySnapshots[instanceId]
+        lock.unlock()
+
+        // Strict local read. Missing is a legitimate empty ring; unreadable or
+        // corrupt storage is never treated as empty and never overwritten.
+        let blob = readBlob(for: instanceId)
+        let localKnown = cachedKeys?.count ?? (blob.readable ? nil : 0)
+        guard blob.readable else {
+            return BackupRestoreResult(status: .failed, restored: 0, kept: cachedKeys?.count ?? 0,
+                                       failed: snapshot.keys.count)
+        }
+        let diskKeys: [ProviderAPIKey]
+        if let data = blob.data {
+            do {
+                diskKeys = try JSONDecoder().decode([ProviderAPIKey].self, from: data)
+            } catch {
+                return BackupRestoreResult(status: .failed, restored: 0, kept: cachedKeys?.count ?? 0,
+                                           failed: snapshot.keys.count)
+            }
+        } else {
+            diskKeys = []
+        }
+        if Task.isCancelled {
+            return BackupRestoreResult(status: .cancelled, restored: 0, kept: cachedKeys?.count ?? localKnown ?? 0, failed: 0)
+        }
+        guard Self.validBackupKeys(snapshot.keys), Self.validBackupKeys(cachedKeys ?? diskKeys) else {
+            return BackupRestoreResult(status: .rejected, restored: 0,
+                                       kept: (cachedKeys ?? diskKeys).count, failed: snapshot.keys.count)
+        }
+
+        let hasEnabledPref = UserDefaults.standard.object(forKey: enabledPrefix + instanceId) != nil
+        let hasStrategyPref = UserDefaults.standard.object(forKey: strategyPrefix + instanceId) != nil
+        let storedEnabledValue = UserDefaults.standard.bool(forKey: enabledPrefix + instanceId)
+        let storedStrategyRaw = UserDefaults.standard.string(forKey: strategyPrefix + instanceId)
+        let storedStrategyValue = storedStrategyRaw.flatMap(MultiKeyStrategy.init(rawValue:))
+
+        var baselineKeys = cachedKeys ?? diskKeys
+        var baselineEnabled = cachedEnabled ?? storedEnabledValue
+        var baselineStrategy = cachedStrategy ?? storedStrategyValue ?? .roundRobin
+        var baselineCachedKeys = cachedKeys
+        var baselineCachedEnabled = cachedEnabled
+        var baselineCachedStrategy = cachedStrategy
+        let hasExistingLocalState = !baselineKeys.isEmpty || hasEnabledPref || hasStrategyPref
+        var preferLocal = false
+
+        // Detect an edit/publish that happened between method entry and the
+        // strict storage read. Identity changes and switches win over backup.
+        if let startKeys = starting.keys {
+            if !Self.sameBackupLocalIdentity(baselineKeys, startKeys) { preferLocal = true }
+        } else if let cachedKeys, !Self.sameBackupLocalIdentity(cachedKeys, diskKeys) {
+            preferLocal = true
+        }
+        if let startEnabled = starting.enabled {
+            if let cachedEnabled, cachedEnabled != startEnabled { preferLocal = true }
+        } else if let cachedEnabled, cachedEnabled != storedEnabledValue {
+            preferLocal = true
+        }
+        if let startStrategy = starting.strategy {
+            if let cachedStrategy, cachedStrategy != startStrategy { preferLocal = true }
+        } else if let cachedStrategy, cachedStrategy != (storedStrategyValue ?? .roundRobin) {
+            preferLocal = true
+        }
+
+        var attempts = 0
+        while attempts < 16 {
+            attempts += 1
+            lock.lock()
+            let nowCachedKeys = keySnapshots[instanceId]
+            let nowCachedEnabled = enabledSnapshots[instanceId]
+            let nowCachedStrategy = strategySnapshots[instanceId]
+            lock.unlock()
+
+            let nowKeys = nowCachedKeys ?? diskKeys
+            let nowEnabled = nowCachedEnabled ?? baselineEnabled
+            let nowStrategy = nowCachedStrategy ?? baselineStrategy
+            if nowKeys != baselineKeys {
+                if !Self.sameBackupLocalIdentity(nowKeys, baselineKeys) { preferLocal = true }
+                baselineKeys = nowKeys
+            }
+            if nowEnabled != baselineEnabled {
+                preferLocal = true
+                baselineEnabled = nowEnabled
+            }
+            if nowStrategy != baselineStrategy {
+                preferLocal = true
+                baselineStrategy = nowStrategy
+            }
+            baselineCachedKeys = nowCachedKeys
+            baselineCachedEnabled = nowCachedEnabled
+            baselineCachedStrategy = nowCachedStrategy
+
+            let merged = Self.mergeBackupKeys(snapshot.keys, into: baselineKeys, preferLocal: preferLocal)
+            let keysChanged = merged.keys != baselineKeys
+            let targetEnabled: Bool
+            let targetStrategy: MultiKeyStrategy
+            if preferLocal {
+                // A concurrent local edit wins; only absent backup IDs are added.
+                targetEnabled = baselineEnabled
+                targetStrategy = baselineStrategy
+            } else {
+                // New target adopts backup switch/strategy. Existing target keeps
+                // an explicit local disable; otherwise the backup switch applies.
+                let explicitlyDisabled = hasExistingLocalState && !baselineEnabled
+                targetEnabled = explicitlyDisabled ? false : snapshot.enabled
+                targetStrategy = snapshot.strategy
+            }
+            let prefsChanged = targetEnabled != baselineEnabled || targetStrategy != baselineStrategy
+            let shouldWrite = keysChanged || prefsChanged
+
+            if !shouldWrite {
+                // No persistence claim is made for unchanged. Still refresh empty
+                // memory caches from the already strictly decoded/effective state.
+                lock.lock()
+                let stableKeys = baselineCachedKeys == nil
+                    ? (keySnapshots[instanceId] == nil || keySnapshots[instanceId] == baselineKeys)
+                    : keySnapshots[instanceId] == baselineCachedKeys
+                let stableEnabled = baselineCachedEnabled == nil
+                    ? (enabledSnapshots[instanceId] == nil || enabledSnapshots[instanceId] == baselineEnabled)
+                    : enabledSnapshots[instanceId] == baselineCachedEnabled
+                let stableStrategy = baselineCachedStrategy == nil
+                    ? (strategySnapshots[instanceId] == nil || strategySnapshots[instanceId] == baselineStrategy)
+                    : strategySnapshots[instanceId] == baselineCachedStrategy
+                if stableKeys && stableEnabled && stableStrategy {
+                    if keySnapshots[instanceId] == nil {
+                        keySnapshots[instanceId] = baselineKeys
+                        loaded.insert(instanceId)
+                    }
+                    if enabledSnapshots[instanceId] == nil { enabledSnapshots[instanceId] = baselineEnabled }
+                    if strategySnapshots[instanceId] == nil { strategySnapshots[instanceId] = baselineStrategy }
+                }
+                lock.unlock()
+                guard stableKeys && stableEnabled && stableStrategy else { continue }
+                notifyChange(instanceId)
+                return BackupRestoreResult(status: .unchanged, restored: 0, kept: merged.kept, failed: 0)
+            }
+
+            if Task.isCancelled {
+                return BackupRestoreResult(status: .cancelled, restored: 0, kept: baselineKeys.count, failed: 0)
+            }
+            // Encode (JSON codec) outside the memory lock, before any mutation.
+            guard let encoded = try? JSONEncoder().encode(merged.keys) else {
+                return BackupRestoreResult(status: .failed, restored: 0, kept: merged.kept,
+                                           failed: max(merged.restored, 0))
+            }
+
+            lock.lock()
+            let stableKeys = baselineCachedKeys == nil
+                ? (keySnapshots[instanceId] == nil || keySnapshots[instanceId] == baselineKeys)
+                : keySnapshots[instanceId] == baselineCachedKeys
+            let stableEnabled = baselineCachedEnabled == nil
+                ? (enabledSnapshots[instanceId] == nil || enabledSnapshots[instanceId] == baselineEnabled)
+                : enabledSnapshots[instanceId] == baselineCachedEnabled
+            let stableStrategy = baselineCachedStrategy == nil
+                ? (strategySnapshots[instanceId] == nil || strategySnapshots[instanceId] == baselineStrategy)
+                : strategySnapshots[instanceId] == baselineCachedStrategy
+            guard stableKeys && stableEnabled && stableStrategy else {
+                lock.unlock()
+                continue
+            }
+
+            // Commit to memory under the memory lock, bumping the existing dirty
+            // versions so any queued writer (and any retry) captures this state.
+            let oldMembers = credentialMembers(keySnapshots[instanceId] ?? baselineKeys)
+            let newMembers = credentialMembers(merged.keys)
+            var revisionChanged = oldMembers != newMembers
+            if keysChanged {
+                keySnapshots[instanceId] = merged.keys
+                loaded.insert(instanceId)
+                bump(instanceId, .ring)
+            } else if keySnapshots[instanceId] == nil {
+                keySnapshots[instanceId] = merged.keys
+                loaded.insert(instanceId)
+            }
+            if targetEnabled != baselineEnabled {
+                let oldEnabled = enabledSnapshots[instanceId] ?? baselineEnabled
+                if oldEnabled != targetEnabled { revisionChanged = true }
+                enabledSnapshots[instanceId] = targetEnabled
+                bump(instanceId, .enabled)
+            } else if enabledSnapshots[instanceId] == nil {
+                enabledSnapshots[instanceId] = targetEnabled
+            }
+            if targetStrategy != baselineStrategy {
+                strategySnapshots[instanceId] = targetStrategy
+                bump(instanceId, .strategy)
+            } else if strategySnapshots[instanceId] == nil {
+                strategySnapshots[instanceId] = targetStrategy
+            }
+            if revisionChanged { credentialRevisions[instanceId] = UUID() }
+            lock.unlock()
+
+            // Storage writes are serialized by storageLock. A queued writer can
+            // only run after this block and will snapshot the committed memory.
+            let prefsSaved = setDefault(targetEnabled, key: enabledPrefix + instanceId)
+                && setDefault(targetStrategy.rawValue, key: strategyPrefix + instanceId)
+            guard prefsSaved, writeBlob(encoded, for: instanceId) else {
+                schedulePersistence(for: instanceId)
+                notifyChange(instanceId)
+                return BackupRestoreResult(status: .failed, restored: 0, kept: merged.kept,
+                                           failed: merged.restored)
+            }
+
+            // Never claim restored from the async memory save: read the blob back
+            // and decode it (and verify both preferences) before reporting success.
+            let check = readBlob(for: instanceId)
+            var verified = false
+            if check.readable, let data = check.data,
+               let decoded = try? JSONDecoder().decode([ProviderAPIKey].self, from: data),
+               decoded == merged.keys,
+               UserDefaults.standard.bool(forKey: enabledPrefix + instanceId) == targetEnabled,
+               UserDefaults.standard.string(forKey: strategyPrefix + instanceId) == targetStrategy.rawValue {
+                verified = true
+            }
+            schedulePersistence(for: instanceId)
+            notifyChange(instanceId)
+            guard verified else {
+                return BackupRestoreResult(status: .failed, restored: 0, kept: merged.kept,
+                                           failed: merged.restored)
+            }
+            return BackupRestoreResult(status: .restored, restored: merged.restored,
+                                       kept: merged.kept, failed: 0)
+        }
+        return BackupRestoreResult(status: .failed, restored: 0, kept: baselineKeys.count,
+                                   failed: snapshot.keys.count)
+    }
+
+    private static func validBackupKeys(_ keys: [ProviderAPIKey]) -> Bool {
+        var ids = Set<String>()
+        for entry in keys {
+            let id = entry.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, id == entry.id, ids.insert(id).inserted else { return false }
+            guard !entry.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        }
+        return true
+    }
+
+    // Same key/id/name/enable/status/order is a local identity edit; counters,
+    // timestamps and error text alone are runtime bookkeeping, not UI edits.
+    private static func sameBackupLocalIdentity(_ lhs: [ProviderAPIKey], _ rhs: [ProviderAPIKey]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for index in lhs.indices {
+            let a = lhs[index], b = rhs[index]
+            if a.id != b.id || a.key != b.key || a.name != b.name
+                || a.isEnabled != b.isEnabled || a.status != b.status { return false }
+        }
+        return true
+    }
+
+    /// Normal restore follows backup order and takes a same-ID backup entry when
+    /// its value/counters changed; an equal value (same or another local ID) is
+    /// not duplicated. Local-only entries follow in their original order.
+    /// `preferLocal` is the concurrent-edit mode: current local entries/order win
+    /// conflicts and backup-only keys are appended.
+    private static func mergeBackupKeys(_ incoming: [ProviderAPIKey], into local: [ProviderAPIKey],
+                                        preferLocal: Bool) -> (keys: [ProviderAPIKey], restored: Int, kept: Int) {
+        func value(_ entry: ProviderAPIKey) -> String {
+            entry.key.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func keepDisabled(_ entry: ProviderAPIKey, _ existing: ProviderAPIKey) -> ProviderAPIKey {
+            var result = entry
+            if !existing.isEnabled { result.isEnabled = false }
+            if existing.status == .disabled { result.status = .disabled }
+            return result
+        }
+        var result: [ProviderAPIKey] = []
+        var seenValues = Set<String>(), usedIDs = Set<String>()
+        let incomingIDs = Set(incoming.map(\.id))
+        var restored = 0, kept = 0
+
+        if preferLocal {
+            // A concurrent edit wins. Local-only records are not counted as
+            // backup keys kept; each incoming record contributes once.
+            result = local
+            seenValues = Set(local.map(value))
+            usedIDs = Set(local.map(\.id))
+            for entry in incoming {
+                if seenValues.contains(value(entry)) || usedIDs.contains(entry.id) {
+                    kept += 1
+                } else {
+                    result.append(entry)
+                    seenValues.insert(value(entry))
+                    usedIDs.insert(entry.id)
+                    restored += 1
+                }
+            }
+            return (result, restored, kept)
+        }
+
+        var usedLocal = Set<Int>()
+        for entry in incoming {
+            let v = value(entry)
+            if seenValues.contains(v) { kept += 1; continue }
+            var chosen = entry
+            if let index = local.firstIndex(where: { $0.id == entry.id }) {
+                usedLocal.insert(index)
+                if value(local[index]) == v {
+                    chosen = local[index]
+                    kept += 1
+                } else {
+                    chosen = keepDisabled(entry, local[index])
+                    restored += 1
+                }
+            } else if let index = local.firstIndex(where: {
+                value($0) == v && !usedIDs.contains($0.id) && !incomingIDs.contains($0.id)
+            }), !usedLocal.contains(index) {
+                chosen = local[index]
+                usedLocal.insert(index)
+                kept += 1
+            } else {
+                restored += 1
+            }
+            // Incoming IDs are unique and an equal-value local ID is reused
+            // only when it cannot collide with another incoming record.
+            result.append(chosen)
+            seenValues.insert(v)
+            usedIDs.insert(chosen.id)
+        }
+        for (index, entry) in local.enumerated() where !usedLocal.contains(index) {
+            guard !usedIDs.contains(entry.id), seenValues.insert(value(entry)).inserted else { continue }
+            result.append(entry)
+            usedIDs.insert(entry.id)
+        }
+        return (result, restored, kept)
     }
 }

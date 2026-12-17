@@ -7,6 +7,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0B074BC8916909D1A523E753 /* AIChatViewModel+UserAsk.swift in Sources */ = {isa = PBXBuildFile; fileRef = B572184E6A671A36CA7D67D7 /* AIChatViewModel+UserAsk.swift */; };
+		2F0AAFB9D7EDF5C06DB71ABC /* UserAskCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A75561D27CFD445EA267F1A8 /* UserAskCore.swift */; };
+		3BF45A009868EA7F15BA28BF /* UserAskSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C09978EE86F68C95C00980D /* UserAskSettings.swift */; };
+		42B5B2708294A1A3678EF838 /* UserAskStores.swift in Sources */ = {isa = PBXBuildFile; fileRef = 533744BEDDE375951F3BEABA /* UserAskStores.swift */; };
+		6002C97B42B9E3C77EAF648B /* UserAskCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 213D197D4024D59874C5EF27 /* UserAskCenter.swift */; };
+		358EA4C497E557C15B9AA1C1 /* UserAskCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6719DBDB982952C3B71EA419 /* UserAskCardView.swift */; };
+		B96BC577A057014CE4134536 /* UserAskBlockCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF3E456557D87072159AB759 /* UserAskBlockCardView.swift */; };
+		6EAFAD953F98324776B9CC68 /* UserAskCompat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AF3219D1B3478915EAC2517 /* UserAskCompat.swift */; };
 		0F8604331BC6FEACF7867A1E /* ToolDetailsDisplayPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2054333DECBA9A4D103DF149 /* ToolDetailsDisplayPolicy.swift */; };
 		115FE2578E3788EC5E93B8BD /* ProviderCapacityRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE8CB626A336932770373B16 /* ProviderCapacityRecovery.swift */; };
 		160649A00000000000000001 /* MemoryDocumentStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 160649A00000000000000002 /* MemoryDocumentStore.swift */; };
@@ -732,6 +740,14 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		B572184E6A671A36CA7D67D7 /* AIChatViewModel+UserAsk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+UserAsk.swift"; sourceTree = "<group>"; };
+		A75561D27CFD445EA267F1A8 /* UserAskCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UserAskCore.swift"; sourceTree = "<group>"; };
+		9C09978EE86F68C95C00980D /* UserAskSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UserAskSettings.swift"; sourceTree = "<group>"; };
+		533744BEDDE375951F3BEABA /* UserAskStores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UserAskStores.swift"; sourceTree = "<group>"; };
+		213D197D4024D59874C5EF27 /* UserAskCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UserAskCenter.swift"; sourceTree = "<group>"; };
+		6719DBDB982952C3B71EA419 /* UserAskCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UserAskCardView.swift"; sourceTree = "<group>"; };
+		EF3E456557D87072159AB759 /* UserAskBlockCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UserAskBlockCardView.swift"; sourceTree = "<group>"; };
+		3AF3219D1B3478915EAC2517 /* UserAskCompat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UserAskCompat.swift"; sourceTree = "<group>"; };
 		03083761BE7ABA94B4DD74A4 /* MiniSightVoiceBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightVoiceBridge.swift; sourceTree = "<group>"; };
 		0ED149397BEA7E0408C92688 /* GroupVoiceModelsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GroupVoiceModelsView.swift; sourceTree = "<group>"; };
 		0F5379380323FA8C6477708C /* GroupSlotPicker.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GroupSlotPicker.swift; sourceTree = "<group>"; };
@@ -2493,6 +2509,11 @@
 				E5VMC0015 /* AIChatViewModel+Persistence.swift */,
 				E5VMC0016 /* AIChatViewModel+BackgroundTask.swift */,
 				E5VMC0017 /* AIChatViewModel+ConcurrentTools.swift */,
+				B572184E6A671A36CA7D67D7 /* AIChatViewModel+UserAsk.swift */,
+				A75561D27CFD445EA267F1A8 /* UserAskCore.swift */,
+				9C09978EE86F68C95C00980D /* UserAskSettings.swift */,
+				533744BEDDE375951F3BEABA /* UserAskStores.swift */,
+				213D197D4024D59874C5EF27 /* UserAskCenter.swift */,
 				E53000014 /* ChatStore.swift */,
 				E5SDS0011 /* SessionDeletionSupport.swift */,
 				BB1000110F700000000000AA /* ContextPolicy.swift */,
@@ -2649,6 +2670,9 @@
 				E5F200011 /* MarkdownPrepRegex.swift */,
 				E5F200012 /* MinisMediaViews.swift */,
 				E5F200013 /* AssistantBlockView.swift */,
+				6719DBDB982952C3B71EA419 /* UserAskCardView.swift */,
+				EF3E456557D87072159AB759 /* UserAskBlockCardView.swift */,
+				3AF3219D1B3478915EAC2517 /* UserAskCompat.swift */,
 				E5F200014 /* ChatMessageViews.swift */,
 				E5F2009B1 /* EquatableContextMenu.swift */,
 				E5F200AB1 /* MemoryWriteRevoker.swift */,
@@ -3179,6 +3203,14 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				0B074BC8916909D1A523E753 /* AIChatViewModel+UserAsk.swift in Sources */,
+				2F0AAFB9D7EDF5C06DB71ABC /* UserAskCore.swift in Sources */,
+				3BF45A009868EA7F15BA28BF /* UserAskSettings.swift in Sources */,
+				42B5B2708294A1A3678EF838 /* UserAskStores.swift in Sources */,
+				6002C97B42B9E3C77EAF648B /* UserAskCenter.swift in Sources */,
+				358EA4C497E557C15B9AA1C1 /* UserAskCardView.swift in Sources */,
+				B96BC577A057014CE4134536 /* UserAskBlockCardView.swift in Sources */,
+				6EAFAD953F98324776B9CC68 /* UserAskCompat.swift in Sources */,
 				IOS15COMPAT0000000000000B /* iOS15Compat.swift in Sources */,
 				E5QSRCH01 /* ChatSearchView.swift in Sources */,
 				E5SCHED01 /* ScheduledTasksView.swift in Sources */,

@@ -38,7 +38,17 @@ BLOCK432=MARK432+'\nmkdir -p ci-evidence/batch432\n'+'\n'.join(COMMANDS432)+'\n'
 def gate(text):
  w=yaml.load(text,Loader=yaml.BaseLoader)
  return next(x['run'] for x in w['jobs']['build']['steps'] if x.get('id')=='source_gate')
+MARK433='# Mandatory build433 gates: official UserAsk, full iOS 15.5 source wiring, key backup native fixtures and translations.'
+COMMANDS433=[
+ 'python3 scripts/test_userask433.py',
+ 'python3 scripts/test_tool_details433.py --require-native',
+]
+BLOCK433=MARK433+'\nmkdir -p ci-evidence/batch433\n'+'\n'.join(COMMANDS433)+'\n'
 def without428(body):
+ if BLOCK433 in body:
+  assert body.count(BLOCK433)==1,'changed or missing required433 block'
+  assert body.index(BLOCK433)<body.index('if [ "$source_mode" != "full" ]; then'),'433 gate only one mode'
+  body=body.replace(BLOCK433,'',1)
  if BLOCK432 in body:
   assert body.count(BLOCK432)==1,'changed or missing required432 block'
   assert body.index(BLOCK432)<body.index('if [ "$source_mode" != "full" ]; then'),'432 gate only one mode'
@@ -49,7 +59,7 @@ def without428(body):
 def verify(text):
  body=gate(text);without428(body)
  assert body.startswith('set -euo pipefail\n')
- for command in COMMANDS+COMMANDS432:
+ for command in COMMANDS+COMMANDS432+COMMANDS433:
   assert body.count(command)==1,command
   tokens=[t for t in command.split() if not '=' in t]
   assert (ROOT/tokens[1]).is_file(),command

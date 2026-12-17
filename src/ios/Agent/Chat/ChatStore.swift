@@ -6007,11 +6007,11 @@ extension RawMessage {
                 case "memory_write", "memory_get":
                     kind = .memoryTool(action: tu.name)
                     content = tu.name == "memory_write" ? "Writing memory..." : "Reading memory..."
-                case "ask_user":
-                    // [T-115-ask-card] The card payload is written by the tool
-                    // handler (handleAskUser) once the arguments are parsed; the
-                    // seeded content only needs to be non-empty for the capsule
-                    // fallback path.
+                case "ask_user", "user_ask":
+                    // [T-user-ask] The official result JSON is written to
+                    // `content` by executeUserAsk; legacy ask_user history
+                    // keeps its old question_card payload and is rendered by
+                    // QuestionCardView (UserAskBlockCardView branches).
                     kind = .questionCard
                     content = "向你提问"
                 case SubAgentDefinition.toolName:

@@ -102,7 +102,7 @@ struct AssistantBlockView: View {
             // [T-115-ask-card] Inline question/confirmation card. Interactive
             // while the vm still holds the matching active card; read-only
             // (answer summary / unconfirmed) otherwise.
-            QuestionCardView(block: block)
+            UserAskBlockCardView(block: block)
                 .padding(.vertical, 2)
         case .info:
             if block.turnContinuation != nil {

@@ -72,6 +72,9 @@ extension AIChatViewModel {
         queuePreparationBlocked = false
         let text = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty, isProcessing else { return }
+        // [T-user-ask] The user's own message typed while a question card is
+        // up replaces that question (official superseded_by_user_message).
+        if usingComposer { supersedePendingUserAskForNewUserMessage() }
         if !silent {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }

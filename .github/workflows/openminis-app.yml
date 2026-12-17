@@ -186,6 +186,10 @@ jobs:
           python3 scripts/test_browser_finish_20261216.py
           python3 scripts/test_minisight_crash431.py
           python3 scripts/test_git_memory431.py
+          # Mandatory build433 gates: official UserAsk, full iOS 15.5 source wiring, key backup native fixtures and translations.
+          mkdir -p ci-evidence/batch433
+          python3 scripts/test_userask433.py
+          python3 scripts/test_tool_details433.py --require-native
           if [ "$source_mode" != "full" ]; then
             python3 scripts/ci_select_tests.py --mode "$CI_TEST_MODE" --base "$CI_DIFF_BASE" --run
           else

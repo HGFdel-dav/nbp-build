@@ -438,13 +438,18 @@ enum ShortcutNotification {
             center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
         }
 
-        // Register category (idempotent)
+        // Register category (idempotent). Read-modify-write so other
+        // features' categories (e.g. user_ask's answer actions) survive.
         let category = UNNotificationCategory(
             identifier: categoryId,
             actions: [],
             intentIdentifiers: []
         )
-        center.setNotificationCategories([category])
+        center.getNotificationCategories { existing in
+            var set = Set<UNNotificationCategory>(existing.filter { $0.identifier != category.identifier })
+            set.insert(category)
+            center.setNotificationCategories(set)
+        }
 
         let content = UNMutableNotificationContent()
         content.title = title
@@ -547,6 +552,28 @@ final class ShortcutNotificationDelegate: NSObject, UNUserNotificationCenterDele
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        // [T-user-ask] user_ask notifications carry answer actions: answered
+        // first by UserAskCenter (option / typed Other / Allow / Cancel). An
+        // action stays in the background (.handled); Open App falls through
+        // to the normal session navigation.
+        if response.notification.request.content.userInfo["userAskRequestId"] != nil {
+            Task { @MainActor in
+                let outcome = UserAskCenter.shared.handleNotificationResponse(response)
+                if outcome == .handled {
+                    completionHandler()
+                } else {
+                    self.handleNotificationNavigation(response: response, completionHandler: completionHandler)
+                }
+            }
+            return
+        }
+        handleNotificationNavigation(response: response, completionHandler: completionHandler)
+    }
+
+    private func handleNotificationNavigation(
+        response: UNNotificationResponse,
+        completionHandler: @escaping () -> Void
     ) {
         let userInfo = response.notification.request.content.userInfo
         let logger = AppLogger(category: "AskAlert")

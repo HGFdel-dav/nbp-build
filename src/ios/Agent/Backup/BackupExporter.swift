@@ -830,11 +830,10 @@ actor BackupExporter {
     @discardableResult
     private func writeSecrets(staging: URL,
                               instances: [ProviderInstance]? = nil) async throws -> Int64 {
-        let secrets = await MainActor.run {
-            let list = instances
-                ?? ProviderConfigStore.shared.config.instances
-            return BackupSecretsCollector.collect(instances: list)
+        let list = await MainActor.run {
+            instances ?? ProviderConfigStore.shared.config.instances
         }
+        let secrets = try await BackupSecretsCollector.collectForBackup(instances: list)
         let secretsURL = staging.appendingPathComponent("secrets.json")
         try BackupJSONFile.write(secrets, to: secretsURL)
 

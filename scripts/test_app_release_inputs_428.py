@@ -51,6 +51,8 @@ class Inputs(unittest.TestCase):
         self.assertIn('build=431 files=1',self.exercise(431))
     def test_432_batch_exact_contract(self):
         self.assertIn('build=432 files=1',self.exercise(432))
+    def test_433_backup_userask_exact_contract(self):
+        self.assertIn('build=433 files=1',self.exercise(433))
     def test_unreviewed_builds_denied(self):
         for b in [426,True,'430','428','429']:
             with self.subTest(build=b),self.assertRaises(ValueError):self.exercise(b)

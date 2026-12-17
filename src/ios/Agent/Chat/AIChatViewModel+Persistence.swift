@@ -282,6 +282,9 @@ extension AIChatViewModel {
     /// matching how they appeared during the live session.
     func loadSession() async {
         guard let sessionId else { return }
+        // [T-user-ask] Let restored pending asks / deferred cards deliver to
+        // this vm (UserAskCenter has no ViewModelCache on this branch).
+        UserAskCenter.shared.registerOwner(self, sessionId: sessionId)
         suspendCompactionResumeForReload() // Restore only a live, content-verified task after the DB rebuild.
         // [T-ios-entry-black-gap] A cached VM can have messages empty while
         // hasCompletedInitialLoad is still true from its previous visit. The

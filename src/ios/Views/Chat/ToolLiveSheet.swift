@@ -1448,7 +1448,7 @@ struct ToolLiveSheet: View {
         case .info:
             return ""
         case .questionCard:
-            return "ask_user"
+            return "user_ask"
         }
     }
 

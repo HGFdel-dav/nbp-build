@@ -7,14 +7,14 @@ class Tests(unittest.TestCase):
  def test_local_prepare_and_invalid_markers(self):
   with tempfile.TemporaryDirectory(prefix='build-only-') as d:
    root=Path(d);(root/'scripts').mkdir();env=root/'env'
-   c={'build':393,'version':'1.16','notes':'candidate'}
-   marker={'schema':1,'mode':'build-verify-only','build':393,'publication_allowed':False,'reason':'test'}
+   c={'build':433,'version':'1.16','notes':'candidate'}
+   marker={'schema':1,'mode':'build-verify-only','build':433,'publication_allowed':False,'reason':'test'}
    (root/'scripts/app-release.json').write_text(json.dumps(c))
    f=root/'scripts/app-release-validation-only.json';f.write_text(json.dumps(marker))
    values=gate.prepare(root,env)
    self.assertEqual(values['APP_MODE'],'build');self.assertEqual(values['APP_PUBLISH_ALLOWED'],'0')
-   self.assertIn('APP_BUILD=393\n',env.read_text())
-   for key,value in [('publication_allowed',True),('build',392),('mode','publish')]:
+   self.assertIn('APP_BUILD=433\n',env.read_text())
+   for key,value in [('publication_allowed',True),('build',432),('mode','publish')]:
     bad=dict(marker);bad[key]=value;f.write_text(json.dumps(bad));before=env.read_bytes()
     with self.assertRaises(RuntimeError):gate.prepare(root,env)
     self.assertEqual(env.read_bytes(),before)

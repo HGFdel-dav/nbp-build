@@ -22,7 +22,7 @@ private let logger = AppLogger(category: "Backup")
 /// `base64EncodedString()` emits no line breaks by default, so the two are
 /// byte-identical). Deviating here would silently break interop, which §5.4
 /// explicitly warns against ("do not invent a second scheme").
-struct BackupSecrets: Codable {
+struct BackupSecrets: Codable, Sendable {
     var v: Int = 1
     var providers: [ProviderSecret] = []
     var envVars: [EnvVarSecret] = []
@@ -30,7 +30,7 @@ struct BackupSecrets: Codable {
 
     /// One provider instance's credentials. Every value is base64; nil means
     /// the credential simply isn't present for that instance.
-    struct ProviderSecret: Codable {
+    struct ProviderSecret: Codable, Sendable {
         let instanceId: String
         /// Carried for human/debug legibility and to help a cross-platform
         /// importer match instances; not a secret.
@@ -47,21 +47,25 @@ struct BackupSecrets: Codable {
         /// slot (`instanceId` itself) stays in `oauthToken` for old backups.
         /// These blobs live ONLY in the credential section, never provider_config.
         var subscriptionAccounts: [SubscriptionAccountSecret]?
+        /// This branch's existing additional API keys. Stored only in the
+        /// credential section, using the same base64 envelope as `apiKey`.
+        /// Optional so official/older single-key packages keep decoding.
+        var apiKeyRing: String? = nil
 
         var isEmpty: Bool {
-            apiKey == nil && manualOAuthToken == nil && oauthToken == nil
+            apiKey == nil && apiKeyRing == nil && manualOAuthToken == nil && oauthToken == nil
                 && oauthEmail == nil && oauthGcpProject == nil
                 && (subscriptionAccounts?.isEmpty ?? true)
         }
     }
 
-    struct SubscriptionAccountSecret: Codable {
+    struct SubscriptionAccountSecret: Codable, Sendable {
         let accountId: String
         /// base64 of SubscriptionTokenStorage JSON; includes its provider tag.
         let oauthToken: String
     }
 
-    struct EnvVarSecret: Codable {
+    struct EnvVarSecret: Codable, Sendable {
         /// The variable name, e.g. `GITHUB_TOKEN`. Plaintext: it's metadata,
         /// and §2's `env_vars.json` already carries it unencoded.
         let name: String
@@ -69,7 +73,7 @@ struct BackupSecrets: Codable {
         let value: String
     }
 
-    struct MCPOAuthSecret: Codable {
+    struct MCPOAuthSecret: Codable, Sendable {
         let serverId: String
         /// base64 of the JSON token blob.
         let token: String
@@ -172,6 +176,30 @@ enum BackupSubscriptionAccounts {
 /// device-bound garbage off-device. So this deliberately reads plaintext into
 /// memory; the protection is supposed to come from §5's encryption layer.
 enum BackupSecretsCollector {
+
+    /// Keep the official credential envelope and flow. The only extension is
+    /// the additional keys already supported by this branch; a cold/unreadable
+    /// key ring must never turn into a successful, silently incomplete backup.
+    @MainActor
+    static func collectForBackup(instances: [ProviderInstance]) async throws -> BackupSecrets {
+        var out = collect(instances: instances)
+        for instance in instances where !instance.providerType.isDomesticSubscription {
+            try Task.checkCancellation()
+            let snapshot = try await ProviderMultiKeyManager.shared.backupSnapshot(for: instance.id)
+            guard !snapshot.keys.isEmpty else { continue }
+            let encoded = try JSONEncoder().encode(snapshot).base64EncodedString()
+            if let index = out.providers.firstIndex(where: { $0.instanceId == instance.id }) {
+                out.providers[index].apiKeyRing = encoded
+            } else {
+                var secret = BackupSecrets.ProviderSecret(instanceId: instance.id,
+                    label: instance.label, providerType: instance.providerType.rawValue)
+                secret.apiKeyRing = encoded
+                out.providers.append(secret)
+            }
+        }
+        try Task.checkCancellation()
+        return out
+    }
 
     /// Assemble the credential section for the given provider instances.
     ///
