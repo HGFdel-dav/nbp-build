@@ -16,6 +16,7 @@ import unittest
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, urljoin
 
 ROOT = Path(__file__).resolve().parents[1]
+EXPECTED_RELEASE_BUILD = 433
 PRODUCTION = ROOT / 'src/ios/Providers/ModelPagination.swift'
 API = ROOT / 'src/ios/Providers/OpenAI/OpenAIModelsAPI.swift'
 NATIVE = ROOT / 'src/ios/MinisTests/Standalone/OpenAIModelPaginationTests.swift'
@@ -170,6 +171,15 @@ class ReferenceSpecification(unittest.TestCase):
         self.assertEqual(len(calls), 100)
 
 
+def reviewed_release_identity(config, mode, manifest):
+    build = config.get('build')
+    mode_build = mode.get('build')
+    manifest_build = manifest.get('build')
+    return (type(build) is int and build == EXPECTED_RELEASE_BUILD
+            and type(mode_build) is int and mode_build == build
+            and type(manifest_build) is int and manifest_build == EXPECTED_RELEASE_BUILD)
+
+
 class SourceContracts(unittest.TestCase):
     def test_actual_api_calls_production_helper(self):
         source = API.read_text()
@@ -198,8 +208,15 @@ class SourceContracts(unittest.TestCase):
         self.assertEqual(reviewed_anthropic_base(ROOT), original)
         config = json.loads((ROOT / 'scripts/app-release.json').read_text())
         mode = json.loads((ROOT / 'scripts/app-release-validation-only.json').read_text())
-        self.assertEqual(config['build'], 432)
-        self.assertEqual(mode['build'], config['build'])
+        release_manifest = ROOT / f"scripts/app-build-inputs-{EXPECTED_RELEASE_BUILD}.json"
+        release = json.loads(release_manifest.read_text())
+        self.assertTrue(reviewed_release_identity(config, mode, release))
+        for candidate in (432, 434, True, '433'):
+            with self.subTest(build=candidate):
+                bad_config = dict(config, build=candidate)
+                self.assertFalse(reviewed_release_identity(bad_config, mode, release))
+        self.assertFalse(reviewed_release_identity(config, dict(mode, build=432), release))
+        self.assertFalse(reviewed_release_identity(config, mode, dict(release, build=432)))
         self.assertEqual(config['version'], '1.16')
         self.assertIs(mode['publication_allowed'], False)
 
