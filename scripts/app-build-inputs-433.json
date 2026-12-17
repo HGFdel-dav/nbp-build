@@ -9957,6 +9957,11 @@
       "kind": "blob",
       "mode": "100644"
     },
+    "scripts/fixtures/completion433.projection.json": {
+      "git_blob": "4e71c6700c4448d7c1c3f5c7acc013fe14534346",
+      "kind": "blob",
+      "mode": "100644"
+    },
     "scripts/fixtures/composer_effects_20261123/preview-dot-samples.json": {
       "git_blob": "96312dba62563f149ad499ab275721499bae0883",
       "kind": "blob",
@@ -11743,7 +11748,7 @@
       "mode": "100644"
     },
     "scripts/test_completion_projection_20261215.py": {
-      "git_blob": "0be246b8548a5472569dbe0891fc0d9e936e7bb5",
+      "git_blob": "65b0e46caa8fa05c535eccac9461d4d5405582fa",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12428,7 +12433,7 @@
       "mode": "100644"
     },
     "scripts/test_official_chat_search_port_20261213.py": {
-      "git_blob": "f358b9885bebf91c575f3ba6e9189316a3e437af",
+      "git_blob": "6b9637aca0f3c73ddf862746ee6069ad30fa19db",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12843,7 +12848,7 @@
       "mode": "100644"
     },
     "scripts/test_userask_localization433.py": {
-      "git_blob": "3b82d7c618f4d9107a3718f6d1b97ed86cebaa21",
+      "git_blob": "f801663ff0421b1dbfa974ff9a44de94e2a5f681",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22698,6 +22703,6 @@
       "mode": "100644"
     }
   },
-  "parent": "661a40471aa8b534a51dd108fe7735e5d79b5973",
+  "parent": "9f4d389469cb3c4fbe89ef16b94660c2082af700",
   "schema": 1
 }

@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]; IOS=ROOT/'src/ios'; CAT=IOS/'Localizable.xcstrings'
 RECEIPT=ROOT/'scripts/userask-official-localizations-433.json'
 FILES=['Agent/Chat/UserAskCore.swift','Agent/Chat/UserAskSettings.swift','Agent/Chat/UserAskStores.swift','Agent/Chat/UserAskCenter.swift','Agent/Chat/AIChatViewModel+UserAsk.swift','Views/Chat/UserAskCardView.swift','Views/Chat/UserAskCompat.swift','Views/Chat/UserAskBlockCardView.swift','Views/Settings/ToolsSettingsView.swift']
+BASE_COMMIT='22e404f4cbbee76cffa3ba8b3df5aa87e2b8ab96'
 PAT=re.compile(r'AppLocalized(?:Format)?\("((?:[^"\\]|\\.)*)"')
 ROW=re.compile(rb'^\s*("(?:[^"\\]|\\.)*")\s*:')
 def keys(text):
@@ -14,7 +15,7 @@ def keys(text):
  return out
 def main():
  raw=CAT.read_bytes(); catalog=json.loads(raw)['strings']; receipt=json.loads(RECEIPT.read_text())
- base=subprocess.check_output(['git','show','HEAD:src/ios/Localizable.xcstrings'],cwd=ROOT)
+ base=subprocess.check_output(['git','show',BASE_COMMIT+':src/ios/Localizable.xcstrings'],cwd=ROOT)
  assert receipt['official_commit']=='57175b9857124d18e942a7040641f81a3be67a12'
  assert receipt['official_catalog_sha256']=='1e28855a1e3974a86aecad442b990f61b18b6b97579f353d01ded349a41c3444'
  assert hashlib.sha256(base).hexdigest()==receipt['host_base_sha256'],'host localization base changed'
@@ -37,7 +38,7 @@ def main():
  current=set(); previous=set()
  for rel in FILES:
   text=(IOS/rel).read_text(); current|=keys(text)
-  try:old=subprocess.check_output(['git','show','HEAD:src/ios/'+rel],cwd=ROOT,stderr=subprocess.DEVNULL,text=True)
+  try:old=subprocess.check_output(['git','show',BASE_COMMIT+':src/ios/'+rel],cwd=ROOT,stderr=subprocess.DEVNULL,text=True)
   except subprocess.CalledProcessError:old=''
   previous|=keys(old)
  new=current-previous; missing=sorted(k for k in new if k not in catalog or not {'en','zh-Hans'}.issubset(catalog[k].get('localizations',{})))

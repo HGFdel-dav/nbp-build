@@ -208,6 +208,13 @@ def main():
                 results['V3 exact approved receipt rendering only'] = f.read_bytes() == approved
                 subprocess.run(['git','apply','--reverse','-'], input=patch, cwd=tmp, check=True)
                 actual = f.read_bytes()
+        if k == 'store':
+            # 433 only adds official user_ask history classification here.
+            # Remove that exact pinned delta before comparing with the 426 baseline.
+            from test_completion_projection_20261215 import fixture433, undo_layer
+            row = fixture433()['files'][FILES[k]]
+            approved = undo_layer(FILES[k], actual.decode(), row, 'completion433', check_file=True).encode()
+            actual = approved
         results['baseline unchanged '+k] = baseline.returncode == 0 and baseline.stdout == actual
     behavior = synthetic_checks()
     # Transparent migration control: execute the UNMODIFIED 13-test suite from
