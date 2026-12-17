@@ -58,6 +58,19 @@ def official_contract(test):
                 test.assertEqual(f.read_bytes(), after_receipt, path + ' unapproved receipt/details delta')
                 subprocess.run(['git', 'apply', '--reverse', '-'], input=patch, cwd=tmp, check=True)
                 actual = f.read_bytes()
+        if path.endswith('ChatStore.swift'):
+            # 433 only adds the official user_ask history classifier here.
+            # Strip exactly that pinned change, then keep the original 426-byte identity check.
+            from test_completion_projection_20261215 import fixture433, undo_layer
+            row = fixture433()['files'][path]
+            projected = undo_layer(path, actual.decode(), row, 'completion433', check_file=True).encode()
+            test.assertEqual(projected, old, path + ' has unapproved changes outside the 433 fixture')
+            # Prove the projection does not bless nearby or extra edits.
+            after, before = row['hunks'][0]
+            bad = actual.decode().replace(after, after + '\\n// unapproved change\\n', 1)
+            with test.assertRaises(AssertionError):
+                undo_layer(path, bad, row, 'completion433', check_file=True)
+            continue
         test.assertEqual(actual, old, path + ' must remain byte-identical')
 
 
