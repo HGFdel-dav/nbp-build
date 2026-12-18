@@ -12,7 +12,16 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IOS = os.path.join(ROOT, "src", "ios")
-OFFICIAL_V116 = "/var/minis/shared/openminis/local-reviews/user-interaction-official-readonly-20261217/v116/src/ios"
+# SHA-256 of the original files in OpenMinis/OpenMinis at the reviewed v1.16
+# commit. Independently matched build 16 (91901db77349579890c2449d607a19e93caf5274).
+# CI needs only the checked-out tree. Never learn expected hashes from it.
+OFFICIAL_V116 = '57175b9857124d18e942a7040641f81a3be67a12'
+OFFICIAL_SHA256 = {
+    'Agent/Chat/UserAskCore.swift': 'c21bee6edc47859a277ca63099639b13bb7bbfc2abb7f85909a2c32d428ac4eb',
+    'Agent/Chat/UserAskSettings.swift': 'd24ed7f62f89a652fac23d2ed3da20e5adf9d01027fde6e040b77b70e9649c3a',
+    'MinisTests/Standalone/UserAskCoreTests.swift': '489c4bed6597c569f59422e86ad207d52134f94162e2cdbd7e18d4402189d437',
+    'MinisTests/Standalone/UserAskSettingsTests.swift': '683d522d61e04447c404a697ed0e22145f7a132ff87632315f54b3a3c2223b02',
+}
 
 failures = []
 
@@ -74,13 +83,13 @@ def strip_swift(s):
 
 
 print("1. Official provenance / verbatim reuse")
-for rel in ["Agent/Chat/UserAskCore.swift", "Agent/Chat/UserAskSettings.swift"]:
-    off = os.path.join(OFFICIAL_V116, rel)
-    check(f"{rel} byte-identical to official 57175b98", os.path.exists(off) and sha(rel) == sha(off))
-for name in ["UserAskCoreTests.swift", "UserAskSettingsTests.swift"]:
-    a = os.path.join(IOS, "MinisTests/Standalone", name)
-    b = os.path.join(OFFICIAL_V116, "MinisTests/Standalone", name)
-    check(f"MinisTests/Standalone/{name} copied from official", os.path.exists(a) and os.path.exists(b) and sha(a) == sha(b))
+for rel in ('Agent/Chat/UserAskCore.swift', 'Agent/Chat/UserAskSettings.swift',
+            'MinisTests/Standalone/UserAskCoreTests.swift', 'MinisTests/Standalone/UserAskSettingsTests.swift'):
+    local = os.path.join(IOS, rel)
+    check(f'{rel} byte-identical to official {OFFICIAL_V116[:8]}',
+          os.path.isfile(local) and not os.path.islink(local) and sha(rel) == OFFICIAL_SHA256[rel])
+if failures:
+    sys.exit('Official UserAsk source verification failed')
 core = src("Agent/Chat/UserAskCore.swift")
 settings = src("Agent/Chat/UserAskSettings.swift")
 check("official block markers present (standalone tests extract these)", "// BEGIN UserAskCore" in core and "// END UserAskCore" in core and "// BEGIN UserAskSettings" in settings and "// END UserAskSettings" in settings)

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "path": "src/ios/Agent/Chat/AIChatViewModel.swift",
+  "parent_commit": "22e404f4cbbee76cffa3ba8b3df5aa87e2b8ab96",
+  "candidate_commit": "661a40471aa8b534a51dd108fe7735e5d79b5973",
+  "prior_fixture_sha256": "11cc5a2059cd82136346adeeede7f0e26e6b1ff6e6039f83cbbcbf1dce768c6f",
+  "prior_sha256": "0c16edff7122caee1ee556428769942b2c5ca174050fcfa1679dbe952c5323eb",
+  "current_sha256": "697fe52be57afa9a7eae90fe3027c122703179292abaec976bef802d8b0db6a5",
+  "hunks": [
+    [
+      "    private func compactionResumeToolsArePaired() -> Bool {\n        // A running/streaming/cancelled tool has unknown or interrupted state.\n        // A completed tool (.success or .failed) whose toolResult is already\n        // paired in agentHistory will not be re-executed when replaying the LLM request.\n        if let userIndex = messages.lastIndex(where: { $0.role == .user && !$0.isQueued }) {\n            for message in messages.dropFirst(userIndex + 1) {\n                for block in message.blocks where block.toolUseId != nil {\n                    guard block.toolStatus == .success || block.toolStatus == .failed else { return false }\n",
+      "    private func compactionResumeToolsArePaired() -> Bool {\n        // A started/failed/cancelled tool can have unknown side effects even\n        // if the UI later acquires a placeholder result. Do not replay it.\n        if let userIndex = messages.lastIndex(where: { $0.role == .user && !$0.isQueued }) {\n            for message in messages.dropFirst(userIndex + 1) {\n                for block in message.blocks where block.toolUseId != nil {\n                    guard block.toolStatus == .success else { return false }\n"
+    ],
+    [
+      "        // [T-user-ask] A new user message in this session replaces a pending\n        // question card (official superseded_by_user_message).\n        if usingComposer { supersedePendingUserAskForNewUserMessage() }\n        // Everything that was queued turned out to have vanished bytes.\n        if text.isEmpty && pendingAttachments.isEmpty {\n",
+      "        // Everything that was queued turned out to have vanished bytes.\n        if text.isEmpty && pendingAttachments.isEmpty {\n"
+    ],
+    [
+      "    func cancel() {\n        // [T-user-ask] Stop ends any pending question wait now (also via the\n        // wait's task-cancellation handler; both paths are idempotent).\n        cancelPendingUserAsk()\n        invalidateCompactionResume()\n",
+      "    func cancel() {\n        invalidateCompactionResume()\n"
+    ],
+    [
+      "                case .info: return \"info\"\n                case .questionCard: return \"user_ask\"\n",
+      "                case .info: return \"info\"\n                case .questionCard: return \"ask_user\"\n"
+    ]
+  ]
+}

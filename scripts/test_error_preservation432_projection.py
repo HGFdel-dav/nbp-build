@@ -3,7 +3,18 @@
 Frozen 432/428/427/425/389 fixtures remain byte-identical. Not runtime proof.
 """
 from pathlib import Path
-import hashlib, json
+import hashlib, json, subprocess
+
+if not __debug__:
+    raise RuntimeError('The exact projection checks require Python assertions')
+
+API = 'src/ios/Providers/ProviderChatAPI.swift'
+VM = 'src/ios/Agent/Chat/AIChatViewModel.swift'
+VM_FIXTURE_SHA = '65d7b074044a3326e045de71e31e6d21ba32edb440fbd402ca29a75cfabcde7a'
+LIVE_SHA = {
+    API: '7385c1c371b0e739dfe55089d42cc2c1688d65cb201684843e0325e0b7756c97',
+    VM: '697fe52be57afa9a7eae90fe3027c122703179292abaec976bef802d8b0db6a5',
+}
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'scripts/fixtures/error_preservation432.projection.json'
@@ -32,10 +43,51 @@ def fixture():
     return data
 
 
+def reviewed433(path, row):
+    # Use the already pinned 433 capacity declaration, without undoing 428.
+    if path == API:
+        from test_batch428_projection import capacity_recovery_fixture
+        data = capacity_recovery_fixture()
+        changes = [(data['after'], data['before'])]
+    else:
+        assert path == VM
+        raw = (FIXTURE.parent / 'error_preservation433.projection.json').read_bytes()
+        assert digest(raw) == VM_FIXTURE_SHA, 'Unreviewed 433 chat fixture'
+        data = json.loads(raw)
+        assert data['schema'] == 1 and data['prior_fixture_sha256'] == SHA
+        assert data['parent_commit'] == '22e404f4cbbee76cffa3ba8b3df5aa87e2b8ab96'
+        assert data['candidate_commit'] == '661a40471aa8b534a51dd108fe7735e5d79b5973'
+        assert data['prior_sha256'] == row['current_sha256']
+        assert data['current_sha256'] == LIVE_SHA[path]
+        changes = data['hunks']
+        assert len(changes) == 4
+    assert data['path'] == path
+    parent, child = data['parent_commit'], data['candidate_commit']
+    lineage = subprocess.check_output(['git', 'rev-list', '--parents', '-1', child], cwd=ROOT)
+    assert lineage.decode().split() == [child, parent], path
+    for commit, expected in ((parent, row['current_sha256']), (child, LIVE_SHA[path])):
+        blob = subprocess.check_output(['git', 'show', commit + ':' + path], cwd=ROOT)
+        assert digest(blob) == expected, (path, commit)
+    return changes
+
+
+def restore_live433(path, text, row, changes):
+    # A complete rollback is a legitimate intermediate, never an acceptable live file.
+    assert digest(text) == LIVE_SHA[path], 'Unreviewed 433 source: ' + path
+    for after, before in changes:
+        assert after and before and after != before and text.count(after) == 1, path
+        text = text.replace(after, before, 1)
+    assert digest(text) == row['current_sha256'], 'Failed to restore exact 432 source: ' + path
+    return text
+
+
 def project_error_preservation432(path, text):
     row = fixture()['files'][path]
-    if digest(text) == row['prior_sha256']:
+    identity = digest(text)
+    if identity == row['prior_sha256']:
         return text
+    if path in LIVE_SHA and identity == LIVE_SHA[path]:
+        text = restore_live433(path, text, row, reviewed433(path, row))
     original = text
     for after, before in row['hunks']:
         if not after or not before or after == before or text.count(after) != 1:
@@ -46,12 +98,42 @@ def project_error_preservation432(path, text):
     return text
 
 
+def check_live433(path, live, current, restored, row, changes):
+    bad_sources = [current, restored, live + '\n// extra\n', live.replace('\n', '\r\n')]
+    for after, before in changes:
+        for alt in ('', before, after + after, after + '// altered\n'):
+            bad_sources.append(live.replace(after, alt, 1))
+    # Rolling back an older error hunk alone leaves a forbidden hybrid.
+    for after, before in row['hunks']:
+        assert live.count(after) == 1, path
+        bad_sources.append(live.replace(after, before, 1))
+    rejected = 0
+    for bad in dict.fromkeys(bad_sources):
+        assert bad != live, path
+        try:
+            restore_live433(path, bad, row, changes)
+        except AssertionError:
+            rejected += 1
+        else:
+            raise AssertionError('unapproved live 433 file accepted: ' + path)
+    return rejected
+
+
 def main():
     rejected = 0
     hunks = 0
+    new_rejected = 0
     for path, row in fixture()['files'].items():
-        current = (ROOT / path).read_bytes().decode('utf-8')
+        live = (ROOT / path).read_bytes().decode('utf-8')
+        current = live
+        if path in LIVE_SHA:
+            changes = reviewed433(path, row)
+            current = restore_live433(path, live, row, changes)
+        assert digest(current) == row['current_sha256'], path
         restored = project_error_preservation432(path, current)
+        if path in LIVE_SHA:
+            assert project_error_preservation432(path, live) == restored, path
+            new_rejected += check_live433(path, live, current, restored, row, changes)
         assert digest(restored) == row['prior_sha256'], path
         assert project_error_preservation432(path, restored) == restored
         for bad in (current + '\n// unauthorized delta\n', current.replace('\n', '\r\n')):
@@ -73,6 +155,8 @@ def main():
                     rejected += 1
                 else:
                     raise AssertionError('mutated error hunk accepted: ' + path)
+    assert (hunks, rejected, new_rejected) == (27, 90, 32), (hunks, rejected, new_rejected)
+    print(f'ERROR_PRESERVATION_433_INVERSE_PASS files={len(LIVE_SHA)} rejected={new_rejected}')
     print(f'ERROR_PRESERVATION_INVERSE_PASS files={len(PATHS)} hunks={hunks} rejected={rejected}; exact byte proof only')
 
 

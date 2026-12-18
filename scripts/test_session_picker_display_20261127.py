@@ -22,10 +22,54 @@ PROVIDER_BASE='c3acd008d7359e2636396b884d9e2d224c6e9718'
 # picker-only baseline falsely rejects the existing production implementation.
 MULTIKEY_BASE='c053b83f68602a760ba588e5d8a9975e1feb27da'
 
+# The reviewed backup change added exactly two blocks. Zero-based half-open
+# line ranges and hashes were pinned from 661a404, before the picker inverse.
+if not __debug__:
+ raise RuntimeError('The picker source checks require Python assertions')
+MULTIKEY_PATH='Providers/ProviderMultiKeys.swift'
+PARENT433='22e404f4cbbee76cffa3ba8b3df5aa87e2b8ab96'
+BACKUP433='661a40471aa8b534a51dd108fe7735e5d79b5973'
+BACKUP_BLOCKS=(
+ (4,11,'b4a8c0fa24f3d9d340e72aeefceb9d25df435461cf29f099a5d164594f57e2de'),
+ (1266,1741,'bd8e7e73fac9a61a782dc95403c4cc8ee6d57588e033d5a18104f163fddb4bf3'),
+)
+
+def project_backup433(source):
+ lines=source.splitlines(keepends=True)
+ for start,end,sha in reversed(BACKUP_BLOCKS):
+  block=''.join(lines[start:end])
+  assert hashlib.sha256(block.encode()).hexdigest()==sha,('unreviewed backup block',start)
+  assert source.count(block)==1,('duplicated backup block',start)
+  del lines[start:end]
+ prior=''.join(lines)
+ assert hashlib.sha256(prior.encode()).hexdigest()=='b7b64763cef49b6d56f078f40919485a8d47970295cb982d0e36f427c5d3bc47','change outside approved backup blocks'
+ assert hashlib.sha256(source.encode()).hexdigest()=='3d64526577aa84dfb6e3fbf3a1851b1a32c5fc7f2e4d41066ef5b13e43d2e379','unreviewed 433 multi-key file'
+ return prior
+
+def check_backup433(source):
+ prior=project_backup433(source)
+ lineage=subprocess.check_output(['git','rev-list','--parents','-1',BACKUP433],cwd=R).decode().split()
+ assert lineage==[BACKUP433,PARENT433]
+ assert source==old(MULTIKEY_PATH,BACKUP433) and prior==old(MULTIKEY_PATH,PARENT433)
+ bad=[prior,source+' ',source.replace('\n','\r\n')]
+ lines=source.splitlines(keepends=True)
+ for start,end,_ in BACKUP_BLOCKS:
+  block=''.join(lines[start:end])
+  for alt in ('',block+block,block+' ',block[1:]+block[:1]):
+   bad.append(source.replace(block,alt,1))
+ assert len(set(bad))==11 and source not in bad
+ for mutant in bad:
+  try:project_backup433(mutant)
+  except AssertionError:continue
+  raise AssertionError('unapproved 433 multi-key change accepted')
+ print('PASS backup 433 inverse: 2 fixed additions, 11 rejected mutations')
+ return prior
+
 # Reverse only these anchored, single-occurrence 428 edits. Never derive the
 # allowed delta from the worktree: missing, moved or extra code must fail too.
 def check_428(path, base, edits):
  current=(I/path).read_bytes().decode()
+ if path==MULTIKEY_PATH:current=check_backup433(current)
  for approved, original in edits:
   assert current.count(approved)==1,(path,approved)
   current=current.replace(approved,original,1)
