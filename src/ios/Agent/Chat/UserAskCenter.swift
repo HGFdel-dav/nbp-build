@@ -477,7 +477,7 @@ final class UserAskCenter: ObservableObject {
                     return
                 }
                 if settings.authorizationStatus == .notDetermined {
-                    center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                    center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
                         DispatchQueue.main.async {
                             guard let self else { return }
                             guard self.deliveryStillValid(token: token, requestId: requestId, index: index) else {

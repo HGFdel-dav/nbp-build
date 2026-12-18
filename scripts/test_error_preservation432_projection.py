@@ -11,9 +11,11 @@ if not __debug__:
 API = 'src/ios/Providers/ProviderChatAPI.swift'
 VM = 'src/ios/Agent/Chat/AIChatViewModel.swift'
 VM_FIXTURE_SHA = '65d7b074044a3326e045de71e31e6d21ba32edb440fbd402ca29a75cfabcde7a'
+VM_BUILD23_FIXTURE_SHA = '00a7b6609e04838a93b0d4b4fc4f764f8db6079e7a100daba7e5e77fbca053ad'
+VM_PRE_BUILD23_SHA = '697fe52be57afa9a7eae90fe3027c122703179292abaec976bef802d8b0db6a5'
 LIVE_SHA = {
     API: '7385c1c371b0e739dfe55089d42cc2c1688d65cb201684843e0325e0b7756c97',
-    VM: '697fe52be57afa9a7eae90fe3027c122703179292abaec976bef802d8b0db6a5',
+    VM: '2f56d36fb137aa37fb438e55e32a623c91dc15c6a3139ce5ce50b96c368579e1',
 }
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,26 +51,41 @@ def reviewed433(path, row):
         from test_batch428_projection import capacity_recovery_fixture
         data = capacity_recovery_fixture()
         changes = [(data['after'], data['before'])]
-    else:
-        assert path == VM
-        raw = (FIXTURE.parent / 'error_preservation433.projection.json').read_bytes()
-        assert digest(raw) == VM_FIXTURE_SHA, 'Unreviewed 433 chat fixture'
-        data = json.loads(raw)
-        assert data['schema'] == 1 and data['prior_fixture_sha256'] == SHA
-        assert data['parent_commit'] == '22e404f4cbbee76cffa3ba8b3df5aa87e2b8ab96'
-        assert data['candidate_commit'] == '661a40471aa8b534a51dd108fe7735e5d79b5973'
-        assert data['prior_sha256'] == row['current_sha256']
-        assert data['current_sha256'] == LIVE_SHA[path]
-        changes = data['hunks']
-        assert len(changes) == 4
-    assert data['path'] == path
+        assert data['path'] == path
+        parent, child = data['parent_commit'], data['candidate_commit']
+        lineage = subprocess.check_output(['git', 'rev-list', '--parents', '-1', child], cwd=ROOT)
+        assert lineage.decode().split() == [child, parent], path
+        for commit, expected in ((parent, row['current_sha256']), (child, LIVE_SHA[path])):
+            blob = subprocess.check_output(['git', 'show', commit + ':' + path], cwd=ROOT)
+            assert digest(blob) == expected, (path, commit)
+        return changes
+    assert path == VM
+    raw = (FIXTURE.parent / 'error_preservation433.projection.json').read_bytes()
+    assert digest(raw) == VM_FIXTURE_SHA, 'Unreviewed 433 chat fixture'
+    data = json.loads(raw)
+    assert data['schema'] == 1 and data['prior_fixture_sha256'] == SHA
+    assert data['parent_commit'] == '22e404f4cbbee76cffa3ba8b3df5aa87e2b8ab96'
+    assert data['candidate_commit'] == '661a40471aa8b534a51dd108fe7735e5d79b5973'
+    assert data['prior_sha256'] == row['current_sha256']
+    assert data['current_sha256'] == VM_PRE_BUILD23_SHA
+    assert data['path'] == path and len(data['hunks']) == 4
     parent, child = data['parent_commit'], data['candidate_commit']
     lineage = subprocess.check_output(['git', 'rev-list', '--parents', '-1', child], cwd=ROOT)
     assert lineage.decode().split() == [child, parent], path
-    for commit, expected in ((parent, row['current_sha256']), (child, LIVE_SHA[path])):
+    for commit, expected in ((parent, row['current_sha256']), (child, VM_PRE_BUILD23_SHA)):
         blob = subprocess.check_output(['git', 'show', commit + ':' + path], cwd=ROOT)
         assert digest(blob) == expected, (path, commit)
-    return changes
+    b23_raw = (FIXTURE.parent / 'error_preservation433_build23.projection.json').read_bytes()
+    assert digest(b23_raw) == VM_BUILD23_FIXTURE_SHA, 'Unreviewed 433 build23 chat fixture'
+    b23 = json.loads(b23_raw)
+    assert b23['schema'] == 1 and b23['path'] == path
+    assert b23['parent_commit'] == 'edc6e66d6815b9a9acf65894f838765b73b2e801'
+    assert b23['prior_fixture_sha256'] == VM_FIXTURE_SHA
+    assert b23['prior_sha256'] == VM_PRE_BUILD23_SHA and b23['current_sha256'] == LIVE_SHA[path]
+    assert len(b23['hunks']) == 1
+    prior_blob = subprocess.check_output(['git', 'show', b23['parent_commit'] + ':' + path], cwd=ROOT)
+    assert digest(prior_blob) == VM_PRE_BUILD23_SHA, (path, b23['parent_commit'])
+    return b23['hunks'] + data['hunks']
 
 
 def restore_live433(path, text, row, changes):
@@ -100,9 +117,11 @@ def project_error_preservation432(path, text):
 
 def check_live433(path, live, current, restored, row, changes):
     bad_sources = [current, restored, live + '\n// extra\n', live.replace('\n', '\r\n')]
+    # Walk changes incrementally so stacked hunks on the same region also produce distinct invalid states.
     for after, before in changes:
-        for alt in ('', before, after + after, after + '// altered\n'):
-            bad_sources.append(live.replace(after, alt, 1))
+        if live.count(after) == 1:
+            for alt in ('', before, after + after, after + '// altered\n'):
+                bad_sources.append(live.replace(after, alt, 1))
     # Rolling back an older error hunk alone leaves a forbidden hybrid.
     for after, before in row['hunks']:
         assert live.count(after) == 1, path

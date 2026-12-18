@@ -12,7 +12,13 @@ struct TokenUsage: Sendable {
     var latestContextTokens: Int? = 0
 }
 enum UIRole { case user, assistant, compactDivider, systemInfo }
-enum ToolStatus { case success, failed, cancelled, streaming, running }
+enum ToolStatus: Equatable {
+    case streaming(bytes: Int)
+    case running
+    case success
+    case failed(message: String)
+    case cancelled
+}
 final class Block {
     var toolUseId: String? = nil
     var toolStatus: ToolStatus? = nil

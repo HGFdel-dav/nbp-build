@@ -16,7 +16,13 @@ struct AgentMessage: Sendable {
     var reasoningEcho: String? = nil
 }
 struct FixtureToolBlock: Sendable {
-    enum Status: Sendable { case success, failed, cancelled, streaming, running }
+    enum Status: Sendable, Equatable {
+        case streaming(bytes: Int)
+        case running
+        case success
+        case failed(message: String)
+        case cancelled
+    }
     var toolUseId: String?
     var toolStatus: Status?
 }
@@ -416,6 +422,20 @@ func result(_ id: String) -> Part { .toolResult(id, "done", false, nil, nil, nil
             h.cachedLatestMarker?.id = "after-pair-check"
             expect(h.currentCompactionResumeTicket() == nil, "bad pair invalidates the live content fingerprint before handoff")
             expect(!h.resumeAfterSuccessfulCompaction(), "reject " + name)
+        }
+        do {
+            let h = makeHarness()
+            h.messages[3].blocks = [
+                FixtureToolBlock(toolUseId: "t1", toolStatus: .success),
+                FixtureToolBlock(toolUseId: "t2", toolStatus: .failed(message: "exit 1")),
+            ]
+            expect(h.compactionResumeToolsArePaired(), "paired success and failed(message:) tools may resume")
+            for badStatus in [FixtureToolBlock.Status.running, .streaming(bytes: 12), .cancelled] {
+                h.messages[3].blocks = [FixtureToolBlock(toolUseId: "t3", toolStatus: badStatus)]
+                expect(!h.compactionResumeToolsArePaired(), "incomplete tool status blocks resume")
+            }
+            h.messages[3].blocks = [FixtureToolBlock(toolUseId: "t4", toolStatus: nil)]
+            expect(!h.compactionResumeToolsArePaired(), "nil tool status blocks resume")
         }
         do {
             let h = makeHarness()

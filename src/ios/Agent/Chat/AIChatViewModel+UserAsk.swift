@@ -152,7 +152,7 @@ extension AIChatViewModel {
                              questions: request.questions, createdAt: Date(),
                              timeoutMinutes: deferred ? 0 : s.timeoutMinutes)
         if deferred { ask.deferred = true }
-        ask.sessionTitle = ChatStore.shared.getSession(sessionId)?.title
+        ask.sessionTitle = await ChatStore.shared.getSession(sessionId)?.title
         let record = UserAskRecord(ask: ask)
         UserAskCenter.shared.registerOwner(self, sessionId: sessionId)
         if deferred {

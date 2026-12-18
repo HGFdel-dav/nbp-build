@@ -3210,7 +3210,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         if let userIndex = messages.lastIndex(where: { $0.role == .user && !$0.isQueued }) {
             for message in messages.dropFirst(userIndex + 1) {
                 for block in message.blocks where block.toolUseId != nil {
-                    guard block.toolStatus == .success || block.toolStatus == .failed else { return false }
+                    switch block.toolStatus {
+                    case .success, .failed:
+                        break
+                    default:
+                        return false
+                    }
                 }
             }
         }

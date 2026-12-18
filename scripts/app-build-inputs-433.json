@@ -9793,7 +9793,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/auto_compact_continue_20261213.swift": {
-      "git_blob": "1082bd977d8c10e40ffb57dc11235dc62b7a0f88",
+      "git_blob": "7c00bf0ee751a139ee24c54809f9cac89a110c45",
       "kind": "blob",
       "mode": "100644"
     },
@@ -9943,7 +9943,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/compact_resume_20261212.swift": {
-      "git_blob": "2a66606e8963b6accc22b3b9d5b347ee9c64ef55",
+      "git_blob": "c7d2476a6409e5c7aeb18498474cb7ae06b586e6",
       "kind": "blob",
       "mode": "100644"
     },
@@ -9999,6 +9999,11 @@
     },
     "scripts/fixtures/error_preservation433.projection.json": {
       "git_blob": "a48e3c4b50c8d94b318e485a14794c615cf06fca",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/fixtures/error_preservation433_build23.projection.json": {
+      "git_blob": "8212783ec520272943e5feb7edda30c709fb016b",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11603,7 +11608,7 @@
       "mode": "100644"
     },
     "scripts/test_capacity_gate_20261214.py": {
-      "git_blob": "3c4ecd1af6c3aefdd91e8204e18337d595d50504",
+      "git_blob": "a92ce3d435f2ab6c5ed461b853c29d04f794f3b9",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11828,7 +11833,7 @@
       "mode": "100644"
     },
     "scripts/test_error_preservation432_projection.py": {
-      "git_blob": "b75acbdb06cb6412572d30eba041938f418a4c70",
+      "git_blob": "4275c891f2c2b23fef381f7e0665659722908076",
       "kind": "blob",
       "mode": "100644"
     },
@@ -17288,12 +17293,12 @@
       "mode": "100644"
     },
     "src/ios/Agent/Chat/AIChatViewModel+UserAsk.swift": {
-      "git_blob": "56e203fe72994cecb57f457a1e196f73fde57428",
+      "git_blob": "a2ebf8461e28e06e50c6db3c1ad1746339a2962a",
       "kind": "blob",
       "mode": "100644"
     },
     "src/ios/Agent/Chat/AIChatViewModel.swift": {
-      "git_blob": "80b01c16d85c73df98fe439407c2392550b4d182",
+      "git_blob": "c161172b19e7ce3d5d330a1244be52fa6a8d575b",
       "kind": "blob",
       "mode": "100755"
     },
@@ -17388,7 +17393,7 @@
       "mode": "100644"
     },
     "src/ios/Agent/Chat/UserAskCenter.swift": {
-      "git_blob": "c85b9ddbb8f6935f13bcfc13156c52ae1fff927c",
+      "git_blob": "d15cf26ebbd8d53d34ba907c1c8162e32efbeced",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22713,6 +22718,6 @@
       "mode": "100644"
     }
   },
-  "parent": "bd0066ca1cb223d5c5c9c34ec9faa729e8ce1d14",
+  "parent": "edc6e66d6815b9a9acf65894f838765b73b2e801",
   "schema": 1
 }

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "path": "src/ios/Agent/Chat/AIChatViewModel.swift",
+  "parent_commit": "edc6e66d6815b9a9acf65894f838765b73b2e801",
+  "prior_fixture_sha256": "65d7b074044a3326e045de71e31e6d21ba32edb440fbd402ca29a75cfabcde7a",
+  "prior_sha256": "697fe52be57afa9a7eae90fe3027c122703179292abaec976bef802d8b0db6a5",
+  "current_sha256": "2f56d36fb137aa37fb438e55e32a623c91dc15c6a3139ce5ce50b96c368579e1",
+  "hunks": [
+    [
+      "                    switch block.toolStatus {\n                    case .success, .failed:\n                        break\n                    default:\n                        return false\n                    }\n",
+      "                    guard block.toolStatus == .success || block.toolStatus == .failed else { return false }\n"
+    ]
+  ]
+}
