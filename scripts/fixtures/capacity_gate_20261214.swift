@@ -47,6 +47,21 @@ func deferred(_ source: AsyncThrowingStream<AgentStreamEvent, Error>) -> AsyncTh
             body: #"{"error":{"code":"context_length_exceeded","message":"maximum context length is 320k tokens; model_auto_compact_token_limit=300000; requested 350001 tokens"}}"#,
             safeMessage: safe)
         check(cap?.limitTokens == 320000, "upper bound vs tutorial/request")
+        let screenshotBody = #"{"error":{"type":"invalid_request_error","message":"本会话上下文已超过 32 万 token（单个会话上限），请输入 /compact 压缩后继续，或 /new 开新会话。想自动压缩：在 ~/.codex/config.toml 最上面加一行 model_auto_compact_token_limit = 300000，重启 Codex。教程：https://openminds.one/guide/ | Your input exceeds the context window of this model (320k-token limit per conversation): run /compact, or /new to start a new one. Guide: https://openminds.one/guide/"}}"#
+        let screenshotCapacity = ProviderContextCapacityRejection.parse(status: 400, body: screenshotBody, safeMessage: safe)
+        check(screenshotCapacity?.limitTokens == 320000 && screenshotCapacity?.message == safe, "screenshot generic 400 learns only the explicit context bound")
+        check(ProviderContextCapacityRejection.matches(status: 400, body: screenshotBody), "generic invalid_request_error capacity wording recognized")
+        let chineseOnly = #"{"error":{"type":"invalid_request_error","message":"本会话上下文已超过 32 万 token（单个会话上限）。"}}"#
+        check(ProviderContextCapacityRejection.parse(status: 400, body: chineseOnly, safeMessage: safe)?.limitTokens == 320000, "Chinese context refusal with explicit bound")
+        let noBound = #"{"error":{"type":"invalid_request_error","message":"Your input exceeds the context window of this model, but no numeric limit is stated."}}"#
+        check(!ProviderContextCapacityRejection.matches(status: 400, body: noBound), "generic context phrase without explicit numeric limit stays terminal")
+        let ordinary = #"{"error":{"type":"invalid_request_error","message":"Invalid parameter: temperature must be between 0 and 1."}}"#
+        check(!ProviderContextCapacityRejection.matches(status: 400, body: ordinary), "ordinary invalid_request_error stays terminal")
+        check(!ProviderContextCapacityRejection.matches(status: 429, body: screenshotBody), "capacity wording on rate limit stays terminal")
+        let outputBound = #"{"error":{"type":"invalid_request_error","message":"Your input exceeds the context window; maximum output tokens is 320k."}}"#
+        check(!ProviderContextCapacityRejection.matches(status: 400, body: outputBound), "output limit is not context capacity")
+        let conflictingCode = #"{"error":{"code":"rate_limit_exceeded","type":"invalid_request_error","message":"Your input exceeds the context window of this model (320k-token limit per conversation)."}}"#
+        check(!ProviderContextCapacityRejection.matches(status: 400, body: conflictingCode), "specific non-capacity code overrides generic type")
         check(ProviderCapacityNumbers.requested(in: "requested 350001 tokens; max 320000 tokens") == 350001, "own input phrase")
         check(ProviderCapacityNumbers.requested(in: "model_auto_compact_token_limit=300000; request_id=900000; 1118668 bytes") == nil, "no arbitrary numbers")
         check(ProviderCapacityNumbers.limit(in: "单会话token上限32万；教程model_auto_compact_token_limit=300000") == 320000, "Chinese bound")

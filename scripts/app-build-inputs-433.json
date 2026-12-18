@@ -9773,7 +9773,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/api_capacity_20261213.swift": {
-      "git_blob": "ae38ba31a6f039e08c77c413ae92e065ce32df1c",
+      "git_blob": "3354ae816911f5b7c8a36b8ee51023e227ed7bdf",
       "kind": "blob",
       "mode": "100644"
     },
@@ -9848,7 +9848,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/capacity_gate_20261214.swift": {
-      "git_blob": "c209f88170d3967f25a6ad81f4d2ca6dc15513a8",
+      "git_blob": "b7686cc888eaa44665229c1886964bb3e42fe636",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11468,7 +11468,7 @@
       "mode": "100644"
     },
     "scripts/test_api_capacity_20261213.py": {
-      "git_blob": "aa687b37c11d86fa026267461b693a7bd3bd667d",
+      "git_blob": "966a66f203fa981118844f03010e552a9337c73d",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11593,7 +11593,7 @@
       "mode": "100644"
     },
     "scripts/test_capacity_gate_20261214.py": {
-      "git_blob": "3726bffc5b3854a8277449e139f076aade17012c",
+      "git_blob": "3c4ecd1af6c3aefdd91e8204e18337d595d50504",
       "kind": "blob",
       "mode": "100644"
     },
@@ -20473,7 +20473,7 @@
       "mode": "100644"
     },
     "src/ios/Providers/ProviderChatAPI.swift": {
-      "git_blob": "39ddf57a5bedca7cb1d84fe493d368fc6ed316f6",
+      "git_blob": "50b9ec99201bc6eab14004a84dcfcdfea52020ba",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22703,6 +22703,6 @@
       "mode": "100644"
     }
   },
-  "parent": "fe5f3496bc479414b8511f8d113a507e5c961a6a",
+  "parent": "f238d6398c089b7ce9d66a5c3fb9716fbeb7930c",
   "schema": 1
 }

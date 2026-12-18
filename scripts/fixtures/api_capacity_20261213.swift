@@ -76,8 +76,10 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
 @MainActor @main struct CapacityTests {
     static var assertions = 0; static var labels = Set<String>()
     static func check(_ value: Bool, _ label: String) { precondition(value,label); assertions += 1 }
-    static func body(_ message: String, code: String = "context_length_exceeded") -> String {
-        let data = try! JSONSerialization.data(withJSONObject:["error":["code":code,"type":"invalid_request_error","message":message]])
+    static func body(_ message: String, code: String? = "context_length_exceeded") -> String {
+        var error: [String: String] = ["type": "invalid_request_error", "message": message]
+        if let code { error["code"] = code }
+        let data = try! JSONSerialization.data(withJSONObject: ["error": error])
         return String(data:data,encoding:.utf8)!
     }
     static func reject(_ vm: CapacityVM, _ run: ProviderTurnRun, _ budget: ProviderTurnTaskBudget,
@@ -91,11 +93,13 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
           "服务商报错：HTTP 400: code=context_length_exceeded: type=invalid_request_error: 本会话上下文已超过 32 万 token（单个会话上限），请输入 /compact 压缩后继续，或 /new 新开会话。想自动压缩：在 ~/.codex/config.toml 最上面加一行 model_auto_compact_token_limit = 300000，重启 Codex。教程：https://openminds.one/guide/ | Your input exceeds the context window of this model (320k-token limit per conversation): run /compact, or /new to start a new one. Guide: https://openminds.one/guide/"
         ]
         for (index,message) in specimens.enumerated() {
-            check(ProviderContextCapacityRejection.matches(status:400,body:body(message)),"recognized explicit capacity")
+            let code: String? = index == 1 ? nil : "context_length_exceeded"
+            let responseBody = body(message, code: code)
+            check(ProviderContextCapacityRejection.matches(status:400,body:responseBody), index == 1 ? "screenshot generic invalid_request_error recognized" : "recognized explicit capacity")
             let vm=CapacityVM(), run=ProviderTurnRun(), budget=ProviderTurnTaskBudget(); vm.activeTurnRecoveryRun=run
             budget.recordTurns(197)
             let origin = Origin()
-            guard var error=ProviderContextCapacityRejection.parse(status:400,body:body(message),safeMessage:"safe") else { preconditionFailure("missing rejection") }
+            guard var error=ProviderContextCapacityRejection.parse(status:400,body:responseBody,safeMessage:"safe") else { preconditionFailure("missing rejection") }
             error.originIsCurrent = { await origin.validate() }
             check(error.message=="safe" && error.limitTokens == [270000,320000][index],"ignore tutorial limits; preserve sanitized cause")
             let first=await reject(vm,run,budget,error)

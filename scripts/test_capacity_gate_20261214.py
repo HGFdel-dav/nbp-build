@@ -92,6 +92,7 @@ def build():
         'complete_answer_not_erased_by_learning': 'terminal = "restored"' in agent and 'complete_reply=retained' in agent and 'guard valid else' not in agent.split('let completeText =',1)[1].split('continuation.finish(); return',1)[0],
         'new_model_preserves_budget_not_old_provider': 'rebindLiveCompactionTask(paused, epoch: epoch)' in vm and 'taskBudget: ticket.taskBudget' in vm,
         'capacity_keeps_symbolic_classification': 'context_length_exceeded' in capacity and 'context_window_exceeded' in capacity,
+        'generic_capacity_requires_invalid_request_explicit_bound': all(x in capacity for x in ['code == nil || code == "invalid_request_error"','code == "invalid_request_error" || type == "invalid_request_error"','ProviderCapacityNumbers.limit(error: error) != nil','input exceeds the context window','input exceeded the context window','本会话上下文已超过','会话上下文已超过']),
         'underlying_error_metadata_only': 'NSUnderlyingErrorKey' in helper and 'error.localizedDescription' not in helper,
     }
     assert all(checks.values()), checks
@@ -168,7 +169,7 @@ def main():
                 if rc:break
                 # 431's verified 34 assertions plus six no-replay checks.
                 markers=[line for line in r.stdout.splitlines() if line.startswith('CAPACITY_GATE_NATIVE_PASS')]
-                if markers != ['CAPACITY_GATE_NATIVE_PASS assertions=40']:
+                if markers != ['CAPACITY_GATE_NATIVE_PASS assertions=48']:
                     result['native']='FAIL';result['native_reason']='missing or incomplete Swift '+version+' receipt';rc=1;break
                 result.setdefault('native_receipts',{})[version]=markers[0]
             if not rc:result['native']='PASS_SWIFT5_SWIFT6'

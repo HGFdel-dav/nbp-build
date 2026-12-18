@@ -29,10 +29,27 @@ struct ProviderContextCapacityRejection: LocalizedError, Sendable {
               let data = body.data(using: .utf8),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let error = root["error"] as? [String: Any] else { return false }
-        return [error["code"], error["type"]].contains {
-            guard let code = $0 as? String else { return false }
-            return code == "context_length_exceeded" || code == "context_window_exceeded"
+        let code = (error["code"] as? String)?.lowercased()
+        let type = (error["type"] as? String)?.lowercased()
+        let codes = [code, type].compactMap { $0 }
+        if codes.contains(where: { $0 == "context_length_exceeded" || $0 == "context_window_exceeded" }) {
+            return true
         }
+        // Some compatible relays use the generic OpenAI `invalid_request_error`
+        // type even when the message explicitly says that this input exceeds a
+        // numeric per-conversation context window. Accept only that narrow
+        // wording plus an independently parsed token upper bound; ordinary
+        // invalid requests, byte limits and rate/quota errors remain terminal.
+        // A more-specific `code` always wins over the generic `type`.
+        guard (code == nil || code == "invalid_request_error"),
+              code == "invalid_request_error" || type == "invalid_request_error",
+              let message = error["message"] as? String,
+              ProviderCapacityNumbers.limit(error: error) != nil else { return false }
+        let lowerMessage = message.lowercased()
+        return lowerMessage.contains("input exceeds the context window")
+            || lowerMessage.contains("input exceeded the context window")
+            || lowerMessage.contains("本会话上下文已超过")
+            || lowerMessage.contains("会话上下文已超过")
     }
 }
 

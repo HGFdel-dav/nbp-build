@@ -22,6 +22,7 @@ def build():
     negotiated=extract.function(agent,'    func streamChatAPINegotiated(')
     checks={
       'structured_capacity_status_and_code': all(x in capacity for x in ['[400, 413].contains(status)','body.utf8.count <= 16_384','root["error"]','context_length_exceeded','context_window_exceeded']),
+      'generic_relay_capacity_requires_explicit_numeric_limit': all(x in capacity for x in ['code == nil || code == "invalid_request_error"','code == "invalid_request_error" || type == "invalid_request_error"','ProviderCapacityNumbers.limit(error: error) != nil','input exceeds the context window','input exceeded the context window']),
       'raw_capacity_before_format_and_sanitized': raw.index('ProviderContextCapacityRejection.matches') < raw.index('let target=ProviderChatEndpointRejection.target') and 'mapHTTPError(statusCode: statusCode, body: body).errorDescription' in raw,
       'format_correction_preserves_capacity': 'catch let error as ProviderContextCapacityRejection { throw error }' in negotiated and 'else if let rejection = error as? ProviderContextCapacityRejection' in negotiated,
       'working_format_before_long_term_cache': 'var format=context.workingFormat ?? ProviderChatAPIHistory.shared.cached(context.scope)' in negotiated and negotiated.count('context.acceptWorkingFormat(format)')==2,
