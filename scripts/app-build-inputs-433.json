@@ -9943,7 +9943,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/compact_resume_20261212.swift": {
-      "git_blob": "c7d2476a6409e5c7aeb18498474cb7ae06b586e6",
+      "git_blob": "1cec22efdd209179e5750b2e8e9a4b4895dfb401",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22718,6 +22718,6 @@
       "mode": "100644"
     }
   },
-  "parent": "edc6e66d6815b9a9acf65894f838765b73b2e801",
+  "parent": "5c2228e84442f7ab6697d7688ab6b4620b627089",
   "schema": 1
 }

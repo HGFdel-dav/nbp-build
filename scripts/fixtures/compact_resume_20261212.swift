@@ -424,18 +424,24 @@ func result(_ id: String) -> Part { .toolResult(id, "done", false, nil, nil, nil
             expect(!h.resumeAfterSuccessfulCompaction(), "reject " + name)
         }
         do {
-            let h = makeHarness()
-            h.messages[3].blocks = [
+            for badStatus in [FixtureToolBlock.Status.running, .streaming(bytes: 12), .cancelled] {
+                let h = makeHarness()
+                h.messages[3].blocks = [FixtureToolBlock(toolUseId: "t3", toolStatus: badStatus)]
+                expect(h.compactionResumeTarget() == nil, "incomplete tool status clears target")
+                expect(!h.resumeAfterSuccessfulCompaction(), "incomplete tool status blocks resume")
+            }
+            let nilBlock = makeHarness()
+            nilBlock.messages[3].blocks = [FixtureToolBlock(toolUseId: "t4", toolStatus: nil)]
+            expect(nilBlock.compactionResumeTarget() == nil, "nil tool status clears target")
+            expect(!nilBlock.resumeAfterSuccessfulCompaction(), "nil tool status blocks resume")
+
+            let paired = makeHarness()
+            paired.messages[3].blocks = [
                 FixtureToolBlock(toolUseId: "t1", toolStatus: .success),
                 FixtureToolBlock(toolUseId: "t2", toolStatus: .failed(message: "exit 1")),
             ]
-            expect(h.compactionResumeToolsArePaired(), "paired success and failed(message:) tools may resume")
-            for badStatus in [FixtureToolBlock.Status.running, .streaming(bytes: 12), .cancelled] {
-                h.messages[3].blocks = [FixtureToolBlock(toolUseId: "t3", toolStatus: badStatus)]
-                expect(!h.compactionResumeToolsArePaired(), "incomplete tool status blocks resume")
-            }
-            h.messages[3].blocks = [FixtureToolBlock(toolUseId: "t4", toolStatus: nil)]
-            expect(!h.compactionResumeToolsArePaired(), "nil tool status blocks resume")
+            expect(paired.compactionResumeTarget() != nil, "paired success and failed(message:) tools keep target")
+            expect(paired.resumeAfterSuccessfulCompaction(), "paired success and failed(message:) tools may resume")
         }
         do {
             let h = makeHarness()
