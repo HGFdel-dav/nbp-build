@@ -94,6 +94,44 @@ private final class ProbeBoundary: @unchecked Sendable {
     }
 }
 
+// A one-shot test barrier suspends the task, never its executor thread. It
+// deliberately stays parked after cancellation until the test releases it:
+// the production scoped probe, not this barrier, must reject pre-cancellation.
+private actor PrecancelProbeGate {
+    private var entered = false
+    private var released = false
+    private var entryWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    func arriveAndWait() async {
+        precondition(!entered, "pre-cancel gate entered twice")
+        entered = true
+        let observer = entryWaiter
+        entryWaiter = nil
+        observer?.resume()
+        if released { return }
+        await withCheckedContinuation { continuation in
+            releaseWaiter = continuation
+        }
+    }
+
+    func waitUntilEntered() async {
+        if entered { return }
+        precondition(entryWaiter == nil, "pre-cancel gate observed twice")
+        await withCheckedContinuation { continuation in
+            entryWaiter = continuation
+        }
+    }
+
+    func release() {
+        precondition(entered && !released, "pre-cancel gate released out of order")
+        released = true
+        let suspended = releaseWaiter
+        releaseWaiter = nil
+        suspended?.resume()
+    }
+}
+
 #endif
 
 private struct TestLog: Sendable {
@@ -389,13 +427,14 @@ private func AppLocalized(_ value: String) -> String { value }
                      "scope failure should be inconclusive, not force read-only")
         await clean(manager)
         boundary.reset()
-        let started = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
+        let gate = PrecancelProbeGate()
         let task = Task.detached { () -> Bool? in
-            started.signal(); gate.wait()
+            await gate.arriveAndWait()
             return MountedFoldersManager.scopedProbeForTest(URL(fileURLWithPath: "/pre-cancel"))
         }
-        await wait("pre-cancel gate", until: { started.wait(timeout: .now()) == .success })
-        task.cancel(); gate.signal()
+        await gate.waitUntilEntered()
+        task.cancel()
+        await gate.release()
         let value = await task.value
         precondition(value == nil && boundary.state().attempts == 0 && boundary.state().calls.isEmpty)
         print("PASS failed scope preserves permission; pre-cancel never enters scope or IPC")

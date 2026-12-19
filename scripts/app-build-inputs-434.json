@@ -10608,7 +10608,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/mount_writability_20261219.swift": {
-      "git_blob": "52f94a93af7fb778c4a99887b64afeff6e5a6b96",
+      "git_blob": "93562d897a64aa04f97af4fdc874e366623a5304",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22778,6 +22778,6 @@
       "mode": "100644"
     }
   },
-  "parent": "c8521effaddcb5dc8e7dde24712e367a397e7ca3",
+  "parent": "f98ed18dce35dfecab4084a01ce9ada73cce5d7e",
   "schema": 1
 }
