@@ -16,7 +16,7 @@ def entries(raw):
   rows[path]={'mode':mode,'kind':kind,'git_blob':oid}
  return rows
 def verify():
- cfg=json.loads((ROOT/'scripts/app-release.json').read_text());build=cfg['build'];require(type(build) is int and build in (427,428,429,430,431,432,433),'wrong reviewed release build')
+ cfg=json.loads((ROOT/'scripts/app-release.json').read_text());build=cfg['build'];require(type(build) is int and build in (427,428,429,430,431,432,433,434),'wrong reviewed release build')
  name=f'scripts/app-build-inputs-{build}.json';manifest=json.loads((ROOT/name).read_text())
  require(set(manifest)=={'schema','build','parent','excluded_manifest_path','files'} and manifest['schema']==1 and manifest['build']==build and manifest['excluded_manifest_path']==name,'invalid input declaration')
  head=git('rev-parse','HEAD').decode().strip();require(re.fullmatch('[a-f0-9]{40}',head) is not None,'invalid HEAD')

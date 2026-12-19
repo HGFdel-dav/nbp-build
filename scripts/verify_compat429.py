@@ -21,6 +21,12 @@ def check_permissions(actual):
     need('dynamic-codesigning' not in actual, 'unexpected runtime signing permission')
     need(actual==baseline,'signed application permissions differ from build 427')
 
+def check_app_identity(info):
+    # Current candidate only; historical engine/permissions pins stay intact.
+    build = info.get('MinisBuildNumber')
+    need(info.get('CFBundleIdentifier')=='com.openminis.app'
+         and type(build) in (int,str) and str(build)=='434','wrong app or build')
+
 def main():
     need(len(sys.argv) in (1,2),'usage: verify_compat429.py [signed app]')
     for name,expected in PINS.items():
@@ -33,7 +39,7 @@ def main():
     evidence={'baseline':427,'engine':ISH,'source':'PASS','signed_app':'NOT_RUN','device':'NOT_RUN'}
     if len(sys.argv)==2:
         app=Path(sys.argv[1]);info=plistlib.loads((app/'Info.plist').read_bytes())
-        need(info['CFBundleIdentifier']=='com.openminis.app' and str(info['MinisBuildNumber'])=='433','wrong app or build')
+        check_app_identity(info)
         parsed=plistlib.loads(subprocess.check_output(['codesign','-d','--entitlements',':-',str(app)]))
         check_permissions(parsed);evidence['signed_app']='PASS_EXACT_427_PERMISSIONS'
     print(json.dumps(evidence,sort_keys=True))
