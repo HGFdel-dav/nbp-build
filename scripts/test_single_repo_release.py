@@ -412,6 +412,71 @@ class SingleReleaseTests(unittest.TestCase):
         self.assertFalse((self.root/'env').exists())
         self.assertEqual(self.host.events, [])
 
+    def test_macos_system_var_alias_accepted_while_other_symlinks_rejected(self):
+        # Simulate macOS root alias (/var -> /private/var) and ensure arbitrary symlinks stay rejected.
+        real_lexists, real_islink, real_realpath = os.path.lexists, os.path.islink, os.path.realpath
+        def resolve_alias(path):
+            q = Path(path)
+            if q == Path('/var') or q.is_relative_to(Path('/var')):
+                rel = q.relative_to(Path('/var'))
+                return Path('/private/var') if str(rel) == '.' else Path('/private/var') / rel
+            return Path(real_realpath(q))
+        def lexists_alias(path):
+            text = os.fspath(path)
+            if text in ('/var', '/var/folders', '/var/folders/out', '/private', '/private/var', '/private/var/folders', '/private/var/folders/out'):
+                return True
+            return real_lexists(path)
+        def islink_alias(path):
+            text = os.fspath(path)
+            if text == '/var':
+                return True
+            if text.startswith(('/var/', '/private/')):
+                return False
+            return real_islink(path)
+        def isdir_alias(path):
+            text = os.fspath(path)
+            if text in ('/var/folders/out', '/private/var/folders/out'):
+                return True
+            return os.path.isdir(path)
+        # Also check that a path equal to or inside source via /var alias is rejected,
+        # and candidate() resolves aliased staging paths cleanly while keeping leaf symlinks rejected.
+        with patch.object(s.Path, 'resolve', resolve_alias), \
+             patch.object(s.os.path, 'lexists', lexists_alias), \
+             patch.object(s.os.path, 'islink', islink_alias), \
+             patch.object(s.os.path, 'realpath', lambda path: str(resolve_alias(path))), \
+             patch.object(s.Path, 'is_symlink', lambda self: islink_alias(self)), \
+             patch.object(s.Path, 'is_dir', lambda self: isdir_alias(self)), \
+             patch.object(s.Path, 'mkdir', lambda self, parents=False, exist_ok=False: None):
+            self.assertEqual(s._work('/var/folders/out'), Path('/private/var/folders/out'))
+            self.assertEqual(s._outside_source('/var/folders/out/single-mode.env', 'env', allow_existing_dir=False),
+                             Path('/private/var/folders/out/single-mode.env'))
+            with self.assertRaises(ValueError):
+                s._outside_source('/var/folders/out/../../etc/bad', 'bad')
+            with patch.object(s.p, 'ROOT', Path('/private/var/folders/out/repo')):
+                with self.assertRaises(ValueError):
+                    s._outside_source('/var/folders/out/repo/sub', 'inside source')
+        with self.assertRaises(ValueError):
+            req = self.request()
+            bad = self.root / 'bad-link.ipa'
+            bad.symlink_to(req['ipa'])
+            req['ipa'] = str(bad)
+            s.candidate(req)
+        # Also test non-system intermediate symlinks and leaf symlinks with real filesystem symlinks.
+        real_sub = self.root / 'sub' / 'target'
+        real_sub.mkdir(parents=True)
+        user_link = self.root / 'alias'
+        user_link.symlink_to('sub')
+        with self.assertRaises(ValueError):
+            s._work(user_link / 'target')
+        leaf_link = self.root / 'leaf-link'
+        leaf_link.symlink_to(real_sub)
+        with self.assertRaises(ValueError):
+            s._work(leaf_link)
+        source_link = self.root / 'into-source'
+        source_link.symlink_to(self.checkout)
+        with self.assertRaises(ValueError):
+            s._work(source_link / 'sub')
+
     def test_lost_bootstrap_activation_response_retains_no_feed_then_resumes(self):
         original = self.host.rename
         lost = [False]

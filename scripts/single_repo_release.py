@@ -397,10 +397,37 @@ def _save_stream(response, target, meta):
     p.need(size == meta['size'] and digest.hexdigest() == meta['sha256'], 'artifact ZIP digest/size mismatch')
 
 
+def _outside_source(path, reason, *, allow_existing_dir=True):
+    """Ensure a path stays outside source; reject symlinks on the target or its
+    components inside our control while allowing OS root aliases (/var -> /private/var).
+    """
+    raw = Path(os.fspath(path))
+    p.need('..' not in raw.parts and not any(part in ('', '.') for part in raw.parts[1:]), reason)
+    raw = raw.absolute()
+    p.need('..' not in raw.parts, reason)
+    resolved = raw.resolve()
+    root = Path(p.ROOT).resolve()
+    p.need(not resolved.is_relative_to(root) and not root.is_relative_to(resolved), reason)
+    parts = raw.parts
+    prefix = Path(parts[0])
+    for index, part in enumerate(parts[1:], 1):
+        prefix = prefix / part
+        if os.path.lexists(prefix) and prefix.is_symlink():
+            # Allow canonical macOS root system alias (/var -> /private/var, /tmp -> /private/tmp)
+            # only at depth 1 when the full target resolves outside source.
+            target = Path(os.path.realpath(prefix))
+            p.need(index == 1 and str(prefix) in ('/var', '/tmp')
+                   and (target == Path('/private' + str(prefix))
+                        or target.is_relative_to(Path('/private' + str(prefix)))), reason)
+    if os.path.lexists(raw):
+        p.need(not raw.is_symlink(), reason)
+        if allow_existing_dir:
+            p.need(raw.is_dir(), 'unsafe release output')
+    return resolved
+
+
 def _work(output):
-    output = Path(output).absolute()
-    p.need(output == output.resolve() and not output.is_relative_to(Path(p.ROOT).resolve()),
-           'release output must be outside source; clean source is never relaxed')
+    output = _outside_source(output, 'release output must be outside source; clean source is never relaxed')
     output.mkdir(parents=True, exist_ok=True)
     p.need(output.is_dir() and not output.is_symlink(), 'unsafe release output')
     return output
@@ -461,12 +488,11 @@ def candidate(request):
     p.need((host.transaction_repository, host.transaction_channel, host.access_scope) == (PUBLIC, CHANNEL, 'public'),
            'candidate host destination mismatch')
     source = _source_snapshot(e)
-    work = Path(request['ipa']).parent
-    p.need(work == work.resolve() and not work.is_relative_to(Path(p.ROOT).resolve())
-           and not work.is_symlink() and work.is_dir(), 'candidate staging must stay outside source')
-    p.need(Path(request['ipa']) == work / p.ipa_name(source['config'])
-           and Path(request['evidence']) == work / 'ipa-verification.json'
-           and Path(request['sums']) == work / 'SHA256SUMS', 'candidate path mismatch')
+    work = _outside_source(Path(request['ipa']).parent, 'candidate staging must stay outside source')
+    p.need(work.is_dir(), 'candidate staging must stay outside source')
+    for key, name in (('ipa', p.ipa_name(source['config'])), ('evidence', 'ipa-verification.json'), ('sums', 'SHA256SUMS')):
+        item = _outside_source(request[key], 'candidate path mismatch', allow_existing_dir=False)
+        p.need(item == work / name, 'candidate path mismatch')
     ids = {'ipa': request['artifact_id'], 'evidence': request['evidence_artifact_id']}
     proof = provenance(host, e, ids)
     ipa, m = _verify_files(work, source, proof)
@@ -577,9 +603,8 @@ def decision(host, source):
 def prepare(env, output, env_file, *, host=None):
     e = context(env)
     source = _source_snapshot(e)
-    for path in (Path(output).absolute(), Path(env_file).absolute()):
-        p.need(path == path.resolve() and not path.is_relative_to(Path(p.ROOT).resolve()),
-               'prepare output/env file must stay outside source')
+    _outside_source(output, 'prepare output/env file must stay outside source')
+    _outside_source(env_file, 'prepare output/env file must stay outside source', allow_existing_dir=False)
     host = host or Host()
     identity(host, e)
     mode, _, _ = decision(host, source)
