@@ -1,4 +1,5 @@
 name: OpenMinis App — Build, Verify and Update
+run-name: "OpenMinis build ${{ inputs.release_request || github.sha }}"
 
 on:
   workflow_dispatch:
@@ -11,6 +12,11 @@ on:
         options:
           - smart
           - full
+      release_request:
+        description: 'Private cloud coordinator correlation only; no secrets or publication permission'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read # Candidate validation cannot mutate releases/tags/update feed.
@@ -52,6 +58,7 @@ jobs:
           python3 scripts/test_cm406_effective_sdk_public_recipe.py
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_public_gecko_pipeline.py
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_app_workflow.py
+          "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_cloud_release_workflow.py
           python3 scripts/ci_select_tests.py --linux-preflight
   build:
     needs: [preflight-linux]

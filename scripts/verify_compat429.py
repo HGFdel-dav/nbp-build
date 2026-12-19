@@ -25,7 +25,7 @@ def check_app_identity(info):
     # Current candidate only; historical engine/permissions pins stay intact.
     build = info.get('MinisBuildNumber')
     need(info.get('CFBundleIdentifier')=='com.openminis.app'
-         and type(build) in (int,str) and str(build)=='434','wrong app or build')
+         and type(build) in (int,str) and str(build)=='435','wrong app or build')
 
 def main():
     need(len(sys.argv) in (1,2),'usage: verify_compat429.py [signed app]')

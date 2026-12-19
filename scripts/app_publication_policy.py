@@ -13,6 +13,12 @@ def authorize(action, request=None):
     m = json.loads(marker.read_text())
     p.need(m.get('publication_allowed') is False and m.get('mode') == 'build-verify-only',
            'BUILD_VALIDATION_ONLY: marker semantics')
+    if action == 'publish-cloud-verified':
+        p.need(isinstance(request, dict) and request.get('action') == action
+               and 'source_api' in request and 'host' in request,
+               'exact private cloud handoff request required')
+        import cloud_release_candidate as entry
+        return entry.candidate(request['source_api'], request['host'], request)
     if action == 'publish-verified-app427':
         p.need(m.get('build') == 427, 'BUILD_VALIDATION_ONLY: 427 marker required')
         p.need(isinstance(request, dict) and set(request) == {

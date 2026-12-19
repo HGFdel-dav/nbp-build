@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 434,
+  "build": 435,
   "publication_allowed": false,
-  "reason": "434 automatic compaction continuation and picker/foreground performance candidate: build and verify only. No feed, release, or installation."
+  "reason": "435 public builder remains build-and-verify only. The separate trusted private cloud controller verifies existing original bytes and publishes the private feed; no install."
 }

@@ -1,0 +1,109 @@
+name: OpenMinis Cloud — Build to Private Update Feed
+run-name: "OpenMinis private delivery ${{ github.sha }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_mode:
+        description: 'One public build; all required source/native/package gates remain enforced'
+        type: choice
+        options: [full, smart]
+        default: full
+        required: true
+      source_run_id:
+        description: 'Optional successful public run to resume publication without recompiling'
+        type: string
+        default: ''
+        required: false
+      source_attempt:
+        description: 'Exact source run attempt; never rerun the compiler implicitly'
+        type: string
+        default: '1'
+        required: false
+
+permissions:
+  contents: read
+
+# This is private-repository concurrency, shared with its existing feed publishers.
+# Identically named groups in the public repository are NOT a cross-repo lock.
+concurrency:
+  group: openminis-app-beta-latest
+  cancel-in-progress: false
+
+jobs:
+  cloud-delivery:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Niubiprass/OpenMinis' &&
+      github.repository_id == '1392495730' &&
+      github.ref == 'refs/heads/ios15-160652-four-features'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - name: Require existing cloud tools and build credentials without displaying values
+        env:
+          CLOUD_BUILD_TOKEN: ${{ secrets.CLOUD_BUILD_TOKEN }}
+        run: |
+          set -euo pipefail
+          command -v python3
+          command -v openssl
+          command -v curl
+          test -n "$CLOUD_BUILD_TOKEN"
+      - name: Verify exact reviewed source before any build or publication
+        run: python3 -B scripts/verify_app_release_inputs.py
+      - name: Offline cloud handoff and existing recovery regressions
+        run: |
+          set -euo pipefail
+          python3 -B scripts/test_cloud_release_controller.py
+          python3 -B scripts/test_cloud_release_candidate.py
+          python3 -B scripts/test_cloud_release_host.py
+          python3 -B scripts/test_app_release.py
+          python3 -B scripts/test_private_release.py
+          python3 -B scripts/test_app_release_recovery.py
+      - name: Start exactly one correlated build or select a successful existing run
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUD_BUILD_TOKEN: ${{ secrets.CLOUD_BUILD_TOKEN }}
+          CLOUD_TEST_MODE: ${{ inputs.test_mode }}
+          CLOUD_SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          CLOUD_SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+        run: python3 -B scripts/cloud_release_controller.py start --output "$RUNNER_TEMP/cloud-release"
+      - name: Wait for that run and its normal protected build environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUD_BUILD_TOKEN: ${{ secrets.CLOUD_BUILD_TOKEN }}
+        run: python3 -B scripts/cloud_release_controller.py wait --output "$RUNNER_TEMP/cloud-release"
+      - name: Verify original cloud bytes and publish the private update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUD_BUILD_TOKEN: ${{ secrets.CLOUD_BUILD_TOKEN }}
+          ORIGIN_IPA_RECIPIENT_KEY: ${{ secrets.ORIGIN_IPA_RECIPIENT_KEY }}
+        run: python3 -B scripts/cloud_release_controller.py release --output "$RUNNER_TEMP/cloud-release"
+      - name: Retain sanitized durable handoff outcome only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cloud-private-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cloud-release/DISPATCH.intent.json
+            ${{ runner.temp }}/cloud-release/DISPATCH.receipt.json
+            ${{ runner.temp }}/cloud-release/run.json
+            ${{ runner.temp }}/cloud-release/last-run.json
+            ${{ runner.temp }}/cloud-release/APPROVAL.intent.json
+            ${{ runner.temp }}/cloud-release/APPROVAL.receipt.json
+            ${{ runner.temp }}/cloud-release/COMPLETE.json
+            ${{ runner.temp }}/cloud-release/publication/publication.json
+            ${{ runner.temp }}/cloud-release/publication/update-build*.transaction.json
+          if-no-files-found: ignore
+          retention-days: 30
