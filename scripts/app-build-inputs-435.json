@@ -37,6 +37,11 @@
       "kind": "blob",
       "mode": "100644"
     },
+    ".github/archived-workflows/openminis-cloud-release.yml.disabled": {
+      "git_blob": "0ff6ec89e3b720784f4e5315119cd777574d727b",
+      "kind": "blob",
+      "mode": "100644"
+    },
     ".github/archived-workflows/port-and-build.yml.disabled": {
       "git_blob": "3204d2cb43eb96a3c129b7ba17cdcbf9eb39b6a1",
       "kind": "blob",
@@ -53,12 +58,7 @@
       "mode": "100644"
     },
     ".github/workflows/openminis-app.yml": {
-      "git_blob": "c370bba24e9b8bfbe51b764465f6eb39c8993b3d",
-      "kind": "blob",
-      "mode": "100644"
-    },
-    ".github/workflows/openminis-cloud-release.yml": {
-      "git_blob": "0ff6ec89e3b720784f4e5315119cd777574d727b",
+      "git_blob": "ba7147e96073bc728fe36f1f78bd674151d7ad40",
       "kind": "blob",
       "mode": "100644"
     },
@@ -8908,7 +8908,7 @@
       "mode": "100644"
     },
     "docs/cloud-private-release.md": {
-      "git_blob": "010a99c099a3dcb8e39ff3fe848be955a51a1c7e",
+      "git_blob": "bbc30ae18d9f02ca37d3bbc52c9a020d5bd1c23d",
       "kind": "blob",
       "mode": "100644"
     },
@@ -9532,6 +9532,11 @@
       "kind": "blob",
       "mode": "100644"
     },
+    "docs/single-repo-release.md": {
+      "git_blob": "8c8f2418f70d5dd7c18415f9df85c6961f41a510",
+      "kind": "blob",
+      "mode": "100644"
+    },
     "docs/specs/debug-server-api.md": {
       "git_blob": "52d743ad67d1db61e66c491e785e35cbe7ac615d",
       "kind": "blob",
@@ -9638,12 +9643,12 @@
       "mode": "100644"
     },
     "scripts/app-release.json": {
-      "git_blob": "7286742f6c6bf3b24a380fba01226f6b8dad6aa1",
+      "git_blob": "9b284962f684c38e6a35f8d7c046a3e442fd578e",
       "kind": "blob",
       "mode": "100644"
     },
     "scripts/app_publication_policy.py": {
-      "git_blob": "133526c3e381947d832549483a61459a09a91471",
+      "git_blob": "47ea2031b67338c60949025b18c743b077f726e1",
       "kind": "blob",
       "mode": "100644"
     },
@@ -9653,7 +9658,7 @@
       "mode": "100644"
     },
     "scripts/app_release_transaction.py": {
-      "git_blob": "23c4046d931b65293c362e3c99e1360276223e7e",
+      "git_blob": "ad61d2213c5bfdfa14e161e271451c272cc1d744",
       "kind": "blob",
       "mode": "100644"
     },
@@ -9693,7 +9698,7 @@
       "mode": "100755"
     },
     "scripts/ci_select_tests.py": {
-      "git_blob": "635e3dcfe5976ed0f63820f022702e60ef6903b8",
+      "git_blob": "581718ea0629bd7aa9a21cd6b56cff5c715bdae4",
       "kind": "blob",
       "mode": "100644"
     },
@@ -10852,6 +10857,11 @@
       "kind": "blob",
       "mode": "100644"
     },
+    "scripts/fixtures/single_repo435_projection.json": {
+      "git_blob": "904bd31f5066cb7e7076dc5bdc75f7bd25dc5163",
+      "kind": "blob",
+      "mode": "100644"
+    },
     "scripts/fixtures/subscription_billing_harness.swift": {
       "git_blob": "33d95f6407804374468057154c1344f74ba2fb26",
       "kind": "blob",
@@ -11537,6 +11547,21 @@
       "kind": "blob",
       "mode": "100644"
     },
+    "scripts/single_repo_legacy_projection.py": {
+      "git_blob": "93b3a9cbeec9991c86b28c46974e42f51de5a0f7",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/single_repo_release.py": {
+      "git_blob": "02a30890e99d881d24535ffcd2d4ad7479366b40",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/single_repo_update_fixtures/NativeFixture.swift": {
+      "git_blob": "584135432812124ec87dc529b938753601e65a9c",
+      "kind": "blob",
+      "mode": "100644"
+    },
     "scripts/strip_ios15_incompatible_extensions.py": {
       "git_blob": "16acea24e2c3847fe0cbc638c608ac000155e5b5",
       "kind": "blob",
@@ -11583,7 +11608,7 @@
       "mode": "100644"
     },
     "scripts/test_app_release_validation.py": {
-      "git_blob": "9c6fd351e40742ff9a9521c947994e69342738da",
+      "git_blob": "b51d99d2377fb111d9484a7b091815e208c02051",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11638,7 +11663,7 @@
       "mode": "100644"
     },
     "scripts/test_batch427_required_gates.py": {
-      "git_blob": "dad6e658efa24b22774ba48303d1bd0ad7021a7b",
+      "git_blob": "21d2d52290b606a0bacd589900e92025f7b178d3",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11648,7 +11673,7 @@
       "mode": "100644"
     },
     "scripts/test_batch428_required_gates.py": {
-      "git_blob": "a0079010d25458459d7d77d60513b944841b6d2c",
+      "git_blob": "18ad783f35af4985cf7aafbcf882228af35a9742",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11728,7 +11753,7 @@
       "mode": "100644"
     },
     "scripts/test_cloud_release_workflow.py": {
-      "git_blob": "fe53854fe5063fa17a90364042e3be2732c3d94e",
+      "git_blob": "041e8e745e87754ae16ffd49d4e0681d008e78a9",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12023,12 +12048,12 @@
       "mode": "100644"
     },
     "scripts/test_inapp_update_160652.py": {
-      "git_blob": "36baa7ece811511dcdb27394cce221a87b7a96ba",
+      "git_blob": "950a93eb240aee8d0154fd314b759b96f025841c",
       "kind": "blob",
       "mode": "100644"
     },
     "scripts/test_inapp_update_20261106.py": {
-      "git_blob": "2e44324032aebaef5911e84aad6f2cfd469e9c79",
+      "git_blob": "a94b47cadd6ecf685d91e6ee21b6669ab987425c",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12618,12 +12643,12 @@
       "mode": "100644"
     },
     "scripts/test_plugin_workbench_160651.py": {
-      "git_blob": "b556e559e7214d094a9d2007b6463091b2c7e31c",
+      "git_blob": "8c6e569cbb9a5529e532a8cfbc898dde4aa297f1",
       "kind": "blob",
       "mode": "100644"
     },
     "scripts/test_private_inapp_update.py": {
-      "git_blob": "981e6543b914a88ab1442838e8fa4916caff6b12",
+      "git_blob": "3c9bcd0a64bc62e927745e3196d78a09a97b6d9f",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12633,12 +12658,12 @@
       "mode": "100644"
     },
     "scripts/test_private_update_no_consent_20261213.py": {
-      "git_blob": "9a42eabfd1444ec914bdad250f8ca38345539c2e",
+      "git_blob": "b45d605ffb02079192c4d499f84bca749c0187b2",
       "kind": "blob",
       "mode": "100644"
     },
     "scripts/test_private_update_response_fields_20261214.py": {
-      "git_blob": "6871bc5b779555947583c13b934950971a54fa14",
+      "git_blob": "b6fb77c2685cd68f1c92dd9143d3e71f45426a8f",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12673,7 +12698,7 @@
       "mode": "100644"
     },
     "scripts/test_public_gecko_pipeline.py": {
-      "git_blob": "b530c371ef02709e47df9a3866aa2d640a48eadd",
+      "git_blob": "5eae0337af809427deaa0498ff37ed49cf9bc7b1",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12768,7 +12793,7 @@
       "mode": "100644"
     },
     "scripts/test_rhythm_release_pair_20261126.py": {
-      "git_blob": "436b16e5e5487c6ec169d0f4680f42e961c6ff02",
+      "git_blob": "cb4b14cfddb1a1104ef74eea12701685fb41e031",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12833,7 +12858,22 @@
       "mode": "100644"
     },
     "scripts/test_single_app_workflow.py": {
-      "git_blob": "83c8682143a229a6920a963f48454f7ad08c70ff",
+      "git_blob": "8f63c99b9f75a7cb2139d95b2a24c1e14fce663e",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/test_single_repo_release.py": {
+      "git_blob": "0ababb3ce0bf51b9992194a961a863b281220446",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/test_single_repo_updater.py": {
+      "git_blob": "a7809c2bb482535746c0d2fc46cff00c1bc0c836",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/test_single_repo_workflow.py": {
+      "git_blob": "959246cfffa34f87cf25a09bd63e3cd390aafae9",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22248,7 +22288,7 @@
       "mode": "100644"
     },
     "src/ios/Views/Settings/AboutView.swift": {
-      "git_blob": "9d4f8e4c1b1dd4069c7af57678ba64303a024669",
+      "git_blob": "8a1c9724567c94ce9d67b1af248aa648a07e5992",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22828,6 +22868,6 @@
       "mode": "100644"
     }
   },
-  "parent": "88c7fb9ba8c3c83f046342c75991ac6f7c2dc30f",
+  "parent": "9960eff8ca12f7f2616ea4b1ad77533824eb1960",
   "schema": 1
 }

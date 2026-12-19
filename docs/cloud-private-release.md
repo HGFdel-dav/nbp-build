@@ -1,4 +1,6 @@
-# OpenMinis 云端出包 → 私有应用更新通道
+# OpenMinis 云端出包 → 私有应用更新通道（历史方案）
+
+> 自 build 435 单仓迁移候选起，该双仓控制方案已停用；对应 workflow 归档为 `.github/archived-workflows/openminis-cloud-release.yml.disabled`，不再由 Actions 发现。当前流程见 [单公开仓更新通道](single-repo-release.md)。以下仅保留旧实现与审计背景，不能作为当前操作步骤。
 
 ## 用户看到的结果
 

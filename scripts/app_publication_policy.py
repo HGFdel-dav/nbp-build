@@ -13,6 +13,11 @@ def authorize(action, request=None):
     m = json.loads(marker.read_text())
     p.need(m.get('publication_allowed') is False and m.get('mode') == 'build-verify-only',
            'BUILD_VALIDATION_ONLY: marker semantics')
+    if action == 'publish-single-repo-verified':
+        p.need(isinstance(request, dict) and request.get('action') == action,
+               'explicit fixed single-repository publication required')
+        import single_repo_release as entry
+        return entry.candidate(request)
     if action == 'publish-cloud-verified':
         p.need(isinstance(request, dict) and request.get('action') == action
                and 'source_api' in request and 'host' in request,

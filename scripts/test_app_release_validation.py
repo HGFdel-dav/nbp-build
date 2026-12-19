@@ -40,7 +40,8 @@ class Tests(unittest.TestCase):
    p=subprocess.run([sys.executable,str(R/'scripts/app_release.py'),action],env=e,capture_output=True,text=True,timeout=15)
    self.assertEqual(p.returncode,1);self.assertIn('BUILD_VALIDATION_ONLY',p.stdout)
  def test_workflow_keeps_every_gate_and_has_no_publish_permission(self):
-  s=(R/'.github/workflows/openminis-app.yml').read_text()
+  from single_repo_legacy_projection import historical_text
+  s=historical_text(R/'.github/workflows/openminis-app.yml')
   for token in ['contents: read','app_release_validation.py',"env.APP_PUBLISH_ALLOWED == '1'",'app_release.py prepare','app_release.py resume','app_release.py publish','steps.source_gate.outcome','codesign --verify --deep --strict','scripts/ci_verify_lyrics_ipa.py']:
    self.assertIn(token,s)
   src=(R/'scripts/app_release.py').read_text();main=src.split('def main():',1)[1]

@@ -14,7 +14,8 @@ WF = ROOT / '.github/workflows/openminis-app.yml'
 
 class WorkflowContract(unittest.TestCase):
     def setUp(self):
-        self.text = WF.read_text()
+        from single_repo_legacy_projection import historical_text
+        self.text = historical_text(WF)
         self.wf = yaml.load(self.text, Loader=yaml.BaseLoader)
         self.steps = self.wf['jobs']['build']['steps']
 

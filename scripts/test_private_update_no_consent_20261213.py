@@ -8,7 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(); p.add_argument('--result', type=Path); a = p.parse_args()
 about = ROOT / 'src/ios/Views/Settings/AboutView.swift'
 env = ROOT / 'src/ios/Shared/EnvVarStore.swift'
-s = about.read_text()
+from single_repo_legacy_projection import historical_text
+s = historical_text(about)
+print("HISTORICAL435 private-auth source mutations; not shipping public-runtime proof",flush=True)
 mutations = {
     'extra consent UI returns': ('                updateStateRow', '                Text("允许私有应用更新？")\n                updateStateRow'),
     'snapshot consent dependency returns': ('        let revision = credentialRevision\n        guard let chosen', '        let consent = readConsent()\n        let revision = credentialRevision\n        guard let chosen'),

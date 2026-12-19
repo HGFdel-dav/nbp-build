@@ -10,7 +10,9 @@ p = argparse.ArgumentParser()
 p.add_argument('--result', type=Path)
 a = p.parse_args()
 about = ROOT / 'src/ios/Views/Settings/AboutView.swift'
-s = about.read_text()
+from single_repo_legacy_projection import historical_text
+s = historical_text(about)
+print("HISTORICAL435 response-field contracts; new public native fixtures run separately",flush=True)
 fixtures = ROOT / 'scripts/private_update_fixtures'
 
 

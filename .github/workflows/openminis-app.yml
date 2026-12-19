@@ -13,13 +13,14 @@ on:
           - smart
           - full
       release_request:
-        description: 'Private cloud coordinator correlation only; no secrets or publication permission'
+        description: 'Optional build correlation label; not a publication credential'
         required: false
         default: ''
         type: string
 
 permissions:
-  contents: read # Candidate validation cannot mutate releases/tags/update feed.
+  contents: read # Build jobs cannot write; only the same-repo publish job may write releases.
+  actions: read # Read this workflow/run metadata during the GET-only prepare gate.
 
 # One group across every ref; an old rerun cannot race a new release.
 # Do not cancel a job in the middle of switching the live update manifest.
@@ -58,7 +59,7 @@ jobs:
           python3 scripts/test_cm406_effective_sdk_public_recipe.py
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_public_gecko_pipeline.py
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_app_workflow.py
-          "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_cloud_release_workflow.py
+          "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_repo_workflow.py
           python3 scripts/ci_select_tests.py --linux-preflight
   build:
     needs: [preflight-linux]
@@ -66,6 +67,10 @@ jobs:
     runs-on: macos-15
     environment: private-build
     timeout-minutes: 360
+    outputs:
+      mode: ${{ steps.prepare.outputs.mode }}
+      ipa_artifact_id: ${{ steps.original_ipa.outputs.artifact-id }}
+      evidence_artifact_id: ${{ steps.evidence.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,24 +79,17 @@ jobs:
       - name: Verify exact reviewed release inputs
         run: python3 scripts/verify_app_release_inputs.py
       - name: Validate single-channel release version
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test -f scripts/app-release-validation-only.json # this test build may never fall through to publication
-          if [ -f scripts/app-release-validation-only.json ]; then
-            python3 scripts/app_release_validation.py
-          else
-            echo 'APP_PUBLISH_ALLOWED=1' >> "$GITHUB_ENV"
-            python3 scripts/app_release.py prepare
-          fi
-      - name: Resume verified publication without rebuilding
-        if: env.APP_MODE == 'resume'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python3 scripts/app_release.py resume
+          test -f scripts/app-release-validation-only.json
+          python3 -B scripts/single_repo_release.py prepare --output "$RUNNER_TEMP/single-prepare" --env-file "$RUNNER_TEMP/single-mode.env"
+          cat "$RUNNER_TEMP/single-mode.env" >> "$GITHUB_ENV"
+          mode=$(sed -n 's/^APP_MODE=//p' "$RUNNER_TEMP/single-mode.env")
+          test "$mode" = build || test "$mode" = resume
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - name: Select pinned App Xcode 26.0.1
         if: env.APP_MODE == 'build'
         uses: maxim-lobanov/setup-xcode@v1
@@ -115,7 +113,7 @@ jobs:
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" -m pip install --disable-pip-version-check PyYAML==6.0.3 Pillow==12.0.0
       - name: Verify private in-app update implementation
         if: env.APP_MODE == 'build'
-        run: python3 scripts/test_private_inapp_update.py --require-native
+        run: python3 -B scripts/test_single_repo_updater.py --require-native
       - name: Fail fast on native music monitor runtime
         if: env.APP_MODE == 'build'
         run: python3 scripts/test_minisight_music_monitor_20261116.py --require-native
@@ -305,6 +303,8 @@ jobs:
           python3 scripts/test_private_release.py
           python3 scripts/test_app_release_recovery.py
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_app_workflow.py
+          "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_repo_workflow.py
+          python3 scripts/test_single_repo_release.py
           # The cross-tree settings audit runs locally with both repositories;
           # this independent runner checks the new settings in the liveliness gate.
           python3 scripts/test_minisight_action_import.py --require-native
@@ -503,15 +503,15 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :MinisBuildNumber' "$IPA_VERIFY_DIR/Payload/Minis.app/Info.plist")" = "${APP_BUILD}"
           shasum -a 256 "$APP_IPA" > SHA256SUMS
           python3 scripts/ci_verify_lyrics_ipa.py "$APP_IPA" ipa-verification.json "$APP_BUILD"
-      - name: Seal verified IPA for private delivery
-        if: env.APP_MODE == 'build'
-        run: bash scripts/seal_origin_ipa.sh "$APP_IPA" "$RUNNER_TEMP/openminis-private.cms"
+      # The user-selected repository and its update packages are PUBLIC.
+      # Never copy private-repo tokens, CMS receiver keys or account secrets here.
       - name: Upload IPA delivery envelope
+        id: original_ipa
         if: env.APP_MODE == 'build'
         uses: actions/upload-artifact@v4
         with:
-          name: OpenMinis-private-${{ github.sha }}
-          path: ${{ runner.temp }}/openminis-private.cms
+          name: OpenMinis-original-${{ github.sha }}
+          path: ${{ env.APP_IPA }}
           if-no-files-found: error
           retention-days: 7
       - name: Record verified package as next comparison base
@@ -524,6 +524,7 @@ jobs:
           path: ${{ runner.temp }}/openminis-verified/last.json
           key: verified-app-v1-${{ runner.arch }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload build evidence
+        id: evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -537,20 +538,64 @@ jobs:
             SHA256SUMS
           if-no-files-found: ignore
           retention-days: 14
-      # Keep the original release/tag and old IPA assets. Publish is incomplete
-      # until anonymous, App-equivalent latest.json and IPA URLs are verified.
-      - name: Publish beta release for the in-app updater
-        if: success() && env.APP_MODE == 'build' && env.APP_PUBLISH_ALLOWED == '1'
-        env:
-          GH_TOKEN: ${{ github.token }}
+
+  publish:
+    needs: [build]
+    if: >-
+      always() && needs.build.result == 'success' &&
+      (needs.build.outputs.mode == 'build' || needs.build.outputs.mode == 'resume') &&
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'HGFdel-dav/nbp-build' &&
+      github.repository_id == '1485508175' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: write
+      actions: read
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - name: Verify exact reviewed release inputs
+        run: python3 -B scripts/verify_app_release_inputs.py
+      - name: Require tools without secrets or package installation
         run: |
           set -euo pipefail
-          python3 scripts/app_release.py publish
-      - name: Upload publication evidence
+          command -v python3
+          command -v curl
+      - name: Verify single-repository publication and existing recovery regressions
+        run: |
+          set -euo pipefail
+          python3 -B scripts/test_single_repo_release.py
+          python3 -B scripts/test_app_release.py
+          python3 -B scripts/test_app_release_recovery.py
+      - name: Publish original package to the same repository updater
+        if: needs.build.outputs.mode == 'build'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IPA_ARTIFACT_ID: ${{ needs.build.outputs.ipa_artifact_id }}
+          EVIDENCE_ARTIFACT_ID: ${{ needs.build.outputs.evidence_artifact_id }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/single_repo_release.py publish --artifact-id "$IPA_ARTIFACT_ID" --evidence-artifact-id "$EVIDENCE_ARTIFACT_ID" --output "$RUNNER_TEMP/single-release"
+      - name: Resume same verified transaction without a second compilation
+        if: needs.build.outputs.mode == 'resume'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/single_repo_release.py resume --output "$RUNNER_TEMP/single-release"
+      - name: Retain publication outcome only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: OpenMinis-publication-build${{ env.APP_BUILD }}
-          path: release-evidence/
+          name: OpenMinis-single-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/single-release/publication.json
+            ${{ runner.temp }}/single-release/*transaction.json
+            ${{ runner.temp }}/single-release/COMPLETE.json
           if-no-files-found: ignore
           retention-days: 30

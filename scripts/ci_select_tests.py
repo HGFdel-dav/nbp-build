@@ -21,6 +21,8 @@ LINUX_PREFLIGHT = [
     'scripts/test_cloud_release_controller.py',
     'scripts/test_cloud_release_candidate.py',
     'scripts/test_cloud_release_host.py',
+    'scripts/test_single_repo_release.py',
+    'scripts/test_single_repo_updater.py',
     'scripts/test_official_soul_3000_port_20261213.py',
     'scripts/test_official_envvar_transfer_port_20261213.py',
     'scripts/test_appstore115_lowrisk_160651.py',
@@ -58,6 +60,9 @@ MACOS_ALWAYS = [
     'python3 scripts/test_private_release.py',
     'python3 scripts/test_app_release_recovery.py',
     '"$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_app_workflow.py',
+    '"$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_repo_workflow.py',
+    'python3 scripts/test_single_repo_release.py',
+    'python3 scripts/test_single_repo_updater.py --require-native',
     'python3 scripts/test_rhythm_release_pair_20261126.py',
     'python3 scripts/test_minisight_vad_identity_20261117.py --portable-only',
 ]

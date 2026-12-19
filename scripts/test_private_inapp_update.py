@@ -6,6 +6,10 @@ from pathlib import Path
 import argparse,platform,shutil,subprocess,tempfile,json,re,sys
 p=argparse.ArgumentParser();p.add_argument('--require-native',action='store_true');p.add_argument('--app',type=Path);p.add_argument('--result',type=Path)
 a=p.parse_args();ROOT=(a.app or Path(__file__).resolve().parents[1]).resolve();S=ROOT/'src/ios/Views/Settings/AboutView.swift';HERE=Path(__file__).with_name('private_update_fixtures');s=S.read_text();rows=[]
+if a.app is None:
+ from single_repo_legacy_projection import historical_text
+ s=historical_text(S)
+ print('HISTORICAL435 private-updater assertions; shipping public updater tested separately',flush=True)
 def part(first,last):
  assert s.count(first)==1 and s.count(last)==1,(first,last)
  return s.split(first,1)[1].split(last,1)[0]

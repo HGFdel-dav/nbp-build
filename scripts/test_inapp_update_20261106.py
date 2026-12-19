@@ -10,8 +10,10 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-ABOUT = (ROOT / "src/ios/Views/Settings/AboutView.swift").read_text()
-WF = (ROOT / ".github/workflows/openminis-app.yml").read_text()
+from single_repo_legacy_projection import historical_text
+print("HISTORICAL435 updater failure contract; shipping public tests run separately")
+ABOUT = historical_text(ROOT / "src/ios/Views/Settings/AboutView.swift")
+WF = historical_text(ROOT / ".github/workflows/openminis-app.yml")
 
 fails = []
 

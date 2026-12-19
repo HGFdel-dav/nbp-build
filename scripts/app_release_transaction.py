@@ -11,6 +11,22 @@ import signal
 import app_release as p
 
 
+def destination(host):
+    """Two explicitly reviewed targets; legacy hosts retain their original channel.
+
+    This is destination binding, not authorization. Public entry policy still
+    validates the exact workflow/source/bytes before a host can mutate a feed.
+    Never obtain a target from artifact content or workflow caller input.
+    """
+    repository = getattr(host, 'transaction_repository', None)
+    channel = getattr(host, 'transaction_channel', None)
+    if repository is None and channel is None:
+        return p.REPOSITORY, p.CHANNEL
+    p.need((repository, channel) == ('HGFdel-dav/nbp-build', 'beta-latest'),
+           'unreviewed transaction destination')
+    return repository, channel
+
+
 def raw_manifest(m):
     return (json.dumps(m, ensure_ascii=False, sort_keys=True, separators=(',', ':')) + '\n').encode()
 
@@ -36,7 +52,8 @@ def record(host, c, commit):
     raw = host.content(a)
     p.check_asset(a, len(raw), digest(raw))
     t = json.loads(raw)
-    p.need(t['repository'] == p.REPOSITORY and t['channel'] == p.CHANNEL, 'wrong transaction destination')
+    repository, channel = destination(host)
+    p.need(t['repository'] == repository and t['channel'] == channel, 'wrong transaction destination')
     p.need(t['commit'] == commit and re.fullmatch('[a-f0-9]{40}', commit) is not None, 'transaction source mismatch')
     m = p.validate_manifest(t['manifest'])
     p.need(all(m[k] == c[k] for k in ('build', 'version', 'notes')) and m['ipa'] == p.ipa_name(c), 'transaction build/config mismatch')
@@ -132,7 +149,7 @@ def verify_online(host, t, output):
                'already-online feed changed during revalidation')
         return save_state(output, phase=('PUBLISHED_PRIVATE_FEED_VERIFIED' if getattr(host, 'access_scope', '') == 'private_authenticated' else 'PUBLISHED_PUBLIC_FEED_VERIFIED'), build=m['build'], commit=t['commit'],
                           mode='verify_only_already_online',
-                          manifest_url=f'https://github.com/{p.REPOSITORY}/releases/download/{p.CHANNEL}/latest.json',
+                          manifest_url=f'https://github.com/{destination(host)[0]}/releases/download/{destination(host)[1]}/latest.json',
                           ipa_sha256=m['sha256'], ipa_bytes=m['size'], old_assets_retained=True)
     except BaseException:
         try:
@@ -185,7 +202,7 @@ def activate(host, t, output):
         _, final, final_raw, final_manifest = p.live(host)
         p.need(final['id'] == ready['id'] and final_raw == raw and final_manifest == m, 'final feed mismatch')
         return save_state(output, phase=('PUBLISHED_PRIVATE_FEED_VERIFIED' if getattr(host, 'access_scope', '') == 'private_authenticated' else 'PUBLISHED_PUBLIC_FEED_VERIFIED'), build=m['build'], commit=t['commit'],
-                          manifest_url=f'https://github.com/{p.REPOSITORY}/releases/download/{p.CHANNEL}/latest.json',
+                          manifest_url=f'https://github.com/{destination(host)[0]}/releases/download/{destination(host)[1]}/latest.json',
                           ipa_sha256=m['sha256'], ipa_bytes=m['size'], old_assets_retained=True)
     except BaseException:
         outcome = 'recovery_required_next_authorized_run'
@@ -219,7 +236,8 @@ def publish(host, ipa, m, output, commit):
     ready = p.ensure_asset(host, ready_path, digest(ready_path.read_bytes()))
     # Stage immutable transaction before the first live-name mutation. Unlike a
     # local artifact this survives cancellation, runner loss and missing latest.
-    t = {'schema': 1, 'repository': p.REPOSITORY, 'channel': p.CHANNEL,
+    repository, channel = destination(host)
+    t = {'schema': 1, 'repository': repository, 'channel': channel,
          'release_id': r['id'], 'tag_object': tag, 'commit': commit, 'manifest': m,
         'old_asset_id': old_asset['id'], 'old_manifest_b64': base64.b64encode(old_raw).decode(),
          'old_metadata': {k: r.get(k, '' if k != 'prerelease' else True) for k in ('name', 'body', 'prerelease')},

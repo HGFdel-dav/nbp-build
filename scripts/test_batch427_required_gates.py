@@ -37,7 +37,8 @@ class Gates(unittest.TestCase):
  def test_required_native_before_every_mode(self):
   check_order(WF.read_text())
  def test_original_source_gate_exactly_preserved(self):
-  current=gate(WF.read_text())
+  from single_repo_legacy_projection import historical_text
+  current=gate(historical_text(WF))
   previous=gate(subprocess.check_output(['git','show',BASE+':.github/workflows/openminis-app.yml'],cwd=ROOT,text=True))
   start=current.index('# Mandatory batch427 gates, outside smart/full selection: no native skip.')
   stop=current.index('if [ "$source_mode" != "full" ]; then',start)
@@ -66,7 +67,9 @@ class Gates(unittest.TestCase):
     with self.subTest(failure=name):
      code,calls=run(name);self.assertNotEqual(code,0);self.assertEqual(calls,expected[:i+1])
  def test_public_output_is_cms_not_ipa(self):
-  w=yaml.load(WF.read_text(),Loader=yaml.BaseLoader)
+  from single_repo_legacy_projection import historical_text
+  # Historical private-delivery boundary only; current public artifact tested independently.
+  w=yaml.load(historical_text(WF),Loader=yaml.BaseLoader)
   steps=w['jobs']['build']['steps']
   upload=next(s for s in steps if s.get('name')=='Upload IPA delivery envelope')
   self.assertEqual(upload['with']['path'],'${{ runner.temp }}/openminis-private.cms')

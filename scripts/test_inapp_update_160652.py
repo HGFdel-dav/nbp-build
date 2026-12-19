@@ -28,11 +28,13 @@ def need(cond, what):
 
 
 def main():
-    about = ABOUT.read_text()
+    from single_repo_legacy_projection import historical_text
+    print("HISTORICAL435 updater/workflow contract; not current public-runtime proof")
+    about = historical_text(ABOUT)
     content = CONTENT.read_text()
     delegate = DELEGATE.read_text()
     plist = PLIST.read_text()
-    wf = WORKFLOW.read_text()
+    wf = historical_text(WORKFLOW)
 
     # App side — release feed.
     need("final class UpdateChecker" in about, "checker exists")

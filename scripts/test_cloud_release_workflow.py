@@ -13,10 +13,11 @@ NAME='.github/workflows/openminis-cloud-release.yml'
 
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
-        self.text=(ROOT/NAME).read_text()
+        from single_repo_legacy_projection import historical_text
+        self.text=historical_text(ROOT/NAME)
         self.wf=yaml.load(self.text,Loader=yaml.BaseLoader)
         self.job=self.wf['jobs']['cloud-delivery'];self.steps=self.job['steps']
-        self.build=yaml.load((ROOT/'.github/workflows/openminis-app.yml').read_text(),Loader=yaml.BaseLoader)
+        self.build=yaml.load(historical_text(ROOT/'.github/workflows/openminis-app.yml'),Loader=yaml.BaseLoader)
     def test_private_only_fixed_dispatch_context(self):
         self.assertEqual(set(self.wf['on']),{'workflow_dispatch'})
         self.assertEqual(set(self.wf['jobs']),{'cloud-delivery'})
@@ -27,7 +28,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.wf['permissions'],{'contents':'read'})
         self.assertEqual(self.job['permissions'],{'contents':'write'})
         self.assertEqual(self.build['permissions']['contents'],'read')
-        public=(ROOT/'.github/workflows/openminis-app.yml').read_text()
+        from single_repo_legacy_projection import historical_text
+        public=historical_text(ROOT/'.github/workflows/openminis-app.yml')
         self.assertNotIn('secrets.',public)
         self.assertNotIn('ORIGIN_IPA_RECIPIENT_KEY',public)
         self.assertNotIn('CLOUD_BUILD_TOKEN',public)

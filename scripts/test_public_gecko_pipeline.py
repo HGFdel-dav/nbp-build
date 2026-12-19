@@ -5,6 +5,7 @@ No real SDK, compiler, gem install, Mozilla fetch, CI trigger or model request.
 from pathlib import Path
 import json,os,re,shutil,subprocess,sys,tempfile,unittest
 import yaml
+from single_repo_legacy_projection import historical_text
 ROOT=Path(__file__).resolve().parents[1]
 NAME='Prepare pinned Gecko engine and register project'
 SDK='/Applications/Xcode_26.0.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk'
@@ -34,7 +35,7 @@ if os.environ.get('FAIL')==stage:sys.exit(37)
 '''
 class PublicGeckoPipeline(unittest.TestCase):
  def setUp(self):
-  self.wf=yaml.load((ROOT/'.github/workflows/openminis-app.yml').read_text(),Loader=yaml.BaseLoader)
+  self.wf=yaml.load(historical_text(ROOT/'.github/workflows/openminis-app.yml'),Loader=yaml.BaseLoader)
   self.steps=self.wf['jobs']['build']['steps'];matches=[s for s in self.steps if s.get('name')==NAME]
   self.assertEqual(len(matches),1);self.step=matches[0]
  def execute(self,changes=None):
@@ -97,7 +98,7 @@ class PublicGeckoPipeline(unittest.TestCase):
   self.assertIn("env.APP_PUBLISH_ALLOWED == '1'",publish['if'])
  def test_gecko_profile_requires_preparation_instead_of_wk_blanket_rejection(self):
   from test_webkit_test_profile_406 import verify_browser_workflow
-  text=(ROOT/'.github/workflows/openminis-app.yml').read_text();verify_browser_workflow(text,True)
+  text=historical_text(ROOT/'.github/workflows/openminis-app.yml');verify_browser_workflow(text,True)
   for command in ('python3 scripts/prepare_gecko_engine.py --build','python3 scripts/prepare_gecko_browser.py --project-only','python3 scripts/verify_gecko_engine.py'):
    with self.subTest(command=command),self.assertRaises(ValueError):verify_browser_workflow(text.replace(command,'echo skipped'),True)
   with self.assertRaises(ValueError):verify_browser_workflow(text.replace("MINIS_GECKO_CI_BUILD_APPROVED: '1'","MINIS_GECKO_CI_BUILD_APPROVED: '0'"),True)

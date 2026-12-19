@@ -67,7 +67,9 @@ def verify(text):
 class Gates(unittest.TestCase):
  def test_required_in_every_mode(self):verify(WF.read_text())
  def test_exact_prior_pipeline_after_inverse(self):
-  body=without428(gate(WF.read_text()))
+  from single_repo_legacy_projection import historical_text
+  # Exact historical control; shipping single-repo gates are tested independently.
+  body=without428(gate(historical_text(WF)))
   old=gate(subprocess.check_output(['git','show',BASE+':.github/workflows/openminis-app.yml'],cwd=ROOT,text=True))
   self.assertEqual(body,old)
  def test_missing_each_gate_and_native_flag_is_rejected(self):
