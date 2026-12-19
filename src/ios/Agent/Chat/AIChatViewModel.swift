@@ -2891,6 +2891,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     // task so cancel() can stop it. [T-compact-queued-drain]
     var currentTask: Task<Void, Never>?
     var compactTask: Task<Void, Never>?
+    var compactReservationToken: UUID?
+    var compactOperationToken: UUID?
     var activeCompactionTrace: CompactLifecycleTrace?
     var activeTurnRecoveryRun: ProviderTurnRun?
     var turnExpectedBinding: SessionModelBinding?
@@ -3051,9 +3053,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     var activeCompactionTaskBudget: ProviderTurnTaskBudget?
     var activeCompactionTaskToken: UUID?
     var compactionResumeTicket: CompactionResumeTicket?
+    var compactionResumeExpectedAnchor: String?
     var compactionContinuationEpoch = UUID()
 
     func invalidateCompactionResume() {
+        compactionResumeExpectedAnchor = nil
         if let sessionId { Self.liveCompactionTasks[sessionId] = nil }
         compactionResumeTicket = nil
         compactionContinuationEpoch = UUID()
@@ -3062,6 +3066,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Reload is not Stop. Suspend local permission while ChatStore is read,
     /// then restore ONLY the registered run with identical persisted contents.
     func suspendCompactionResumeForReload() {
+        compactionResumeExpectedAnchor = nil
         compactionResumeTicket = nil
         compactionContinuationEpoch = UUID()
     }
@@ -3200,10 +3205,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Keep the unfinished task and its already-completed tool results native.
     func compactionResumeTarget() -> (uiId: UUID, rawId: String)? {
         guard let ticket = currentCompactionResumeTicket(), compactionResumeToolsArePaired() else { return nil }
-        return budgetCompactionTarget(before: ticket.userRawId)
+        return budgetCompactionTarget(before: ticket.userRawId) ?? withinTurnCompactionTarget(before: ticket.userRawId)
     }
 
-    private func compactionResumeToolsArePaired() -> Bool {
+    func compactionResumeToolsArePaired() -> Bool {
         // A running/streaming/cancelled tool has unknown or interrupted state.
         // A completed tool (.success or .failed) whose toolResult is already
         // paired in agentHistory will not be re-executed when replaying the LLM request.
@@ -3248,7 +3253,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
               marker.id != ticket.markerIdBefore,
               let anchor = marker.lastCompactedMessageId,
               let anchorIndex = agentHistory.firstIndex(where: { $0.dbMessageId == anchor }),
-              anchorIndex < taskIndex, compactionResumeToolsArePaired() else {
+              (anchorIndex < taskIndex || (anchor == compactionResumeExpectedAnchor
+                  && anchorIndex > taskIndex && anchorIndex < ticket.historyCount - 4)),
+              compactionResumeToolsArePaired() else {
             logger.info("[CompactResume] handoff=refused reason=scope_marker_tools_or_busy")
             return false
         }
@@ -3436,8 +3443,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         #else
         logger.info("🔑DRAFT [vm=\(self.vmInstanceId)] send() text=\(text.count)ch attachments=\(pendingAttachments.count) isProcessing=\(self.isProcessing) sessionId=\(self.sessionId ?? "nil") draftId=\(self.draftId ?? "nil")")
         #endif
-        guard !text.isEmpty || !pendingAttachments.isEmpty, !isProcessing else {
-            logger.warning("🔑DRAFT [vm=\(self.vmInstanceId)] send() GUARD FAILED — text.isEmpty=\(text.isEmpty) attachments.isEmpty=\(pendingAttachments.isEmpty) isProcessing=\(self.isProcessing)")
+        guard !text.isEmpty || !pendingAttachments.isEmpty, !isProcessing, !isCompacting else {
+            logger.warning("🔑DRAFT [vm=\(self.vmInstanceId)] send() GUARD FAILED — text.isEmpty=\(text.isEmpty) attachments.isEmpty=\(pendingAttachments.isEmpty) isProcessing=\(self.isProcessing) isCompacting=\(self.isCompacting)")
             return
         }
         // [T-user-ask] A new user message in this session replaces a pending
@@ -3931,7 +3938,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Retry the next agent loop iteration (continue from where the error occurred,
     /// keeping all previously completed tool blocks and conversation history).
     func retry() {
-        guard !isProcessing else { return }
+        guard !isProcessing, !isCompacting else { return }
         guard let lastMsg = messages.last, lastMsg.role == .assistant else { return }
 
         // [T-ios-retry-keyboard] This turn exists because the user re-sent an
@@ -4148,7 +4155,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
 
     private func resume(afterCompaction: Bool, inheritedTaskBudget: ProviderTurnTaskBudget? = nil) {
         guard !afterCompaction || inheritedTaskBudget != nil else { return }
-        guard !isProcessing, canResume else { return }
+        guard !isProcessing, !isCompacting, canResume else { return }
         // [T-auto-compact-entry] User-initiated recovery is a new turn: re-arm
         // the entry auto-compact check for the next session visit.
         didCheckAutoCompactOnEntry = false
@@ -4167,12 +4174,20 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         let lastContent = afterCompaction ? messages.last(where: {
             $0.role != .compactDivider && $0.role != .systemInfo && !$0.isQueued
         }) : messages.last
-        guard let lastMsg = lastContent else { return }
+        guard var lastMsg = lastContent else { return }
         if lastMsg.role != .assistant {
             guard lastMsg.role == .user else { return }
             invalidateCompactionResume()
             resumeUnansweredUserTurn(afterCompaction: afterCompaction, inheritedTaskBudget: inheritedTaskBudget)
             return
+        }
+        if afterCompaction && lastMsg.isCompactedHistory {
+            lastMsg.isAwaitingModelResponse = false
+            let fresh = ChatMessage(role: .assistant, content: "", blocks: [])
+            messages.append(fresh)
+            lastMsg = fresh
+            committedBlockCount = 0
+            self.committedBlockCount = 0
         }
         invalidateCompactionResume()
         let automaticTaskBudget = afterCompaction ? inheritedTaskBudget : nil
@@ -4546,7 +4561,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     }
 
     func retryFromMessage(_ messageId: UUID, replacementAttachments: [InputAttachment]? = nil) async {
-        guard !isProcessing else { return }
+        guard !isProcessing, !isCompacting else { return }
         guard let targetIdx = messages.firstIndex(where: { $0.id == messageId }),
               messages[targetIdx].role == .user else { return }
 
@@ -5367,6 +5382,15 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// the switch to the next request rather than the next turn.
     @MainActor
     func cancelWorkBoundToPreviousModel(reason: String) {
+        if compactReservationToken != nil {
+            compactTask?.cancel()
+            if compactOperationToken == nil {
+                compactReservationToken = nil
+                compactTask = nil
+                compactOrigin = nil
+                isCompacting = false
+            }
+        }
         let paused = !isProcessing && !isCompacting && !userDidCancel ? compactionResumeTicket : nil
         invalidateCompactionResume()
         if let paused {
@@ -5532,9 +5556,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // will update the status message and clean up state.
         if isCompacting {
             let origin = compactOrigin
+            let hadPendingReservation = compactReservationToken != nil && compactOperationToken == nil
+            compactReservationToken = nil
             compactTask?.cancel()
             compactTask = nil
             compactOrigin = nil
+            if hadPendingReservation { isCompacting = false }
             // [T-ios-compact-task-binding] Roll the queue back ONLY for the
             // entry point that created it.
             //
@@ -7013,10 +7040,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             guard self.compactionResumeToolsArePaired() else {
                 recoveryRun?.noteCompactionFailure(.brokenTools); return nil
             }
-            guard let target = self.budgetCompactionTarget(before: budgetProtectedRawId),
+            guard let target = self.budgetCompactionTarget(before: budgetProtectedRawId)
+                    ?? self.withinTurnCompactionTarget(before: budgetProtectedRawId),
                   let taskIndex = self.agentHistory.firstIndex(where: { $0.dbMessageId == budgetProtectedRawId }),
                   let anchorIndex = self.agentHistory.firstIndex(where: { $0.dbMessageId == target.rawId }),
-                  anchorIndex < taskIndex else {
+                  anchorIndex < taskIndex || (anchorIndex > taskIndex && anchorIndex < self.agentHistory.count - 4) else {
                 recoveryRun?.noteCompactionFailure(.noSafeCut); return nil
             }
             guard let summaryEntry = self.resolveCurrentEntry(),
@@ -7349,14 +7377,16 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             let safetyVerdict = checkContextBeforeSend(site: "in-loop")
             let budgetOnly = safetyVerdict == .ok && !budgetCompactionMadeNoProgress
                 && budgetCompactionsThisLoop < Self.maxInLoopCompactions && shouldCompactForBudget()
-            let budgetTarget = budgetOnly ? budgetCompactionTarget(before: budgetProtectedRawId) : nil
+            let budgetTarget = budgetOnly ? (budgetCompactionTarget(before: budgetProtectedRawId) ?? withinTurnCompactionTarget(before: budgetProtectedRawId)) : nil
             switch budgetOnly && budgetTarget != nil ? .needsCompact : safetyVerdict {
             case .ok:
                 break
             case .needsCompact:
                 // Both safety and optional-budget recovery preserve the live
-                // task STRICTLY after the same completed/tool-paired prefix.
-                let safeTarget = budgetOnly ? budgetTarget : budgetCompactionTarget(before: budgetProtectedRawId)
+                // task STRICTLY after the same completed/tool-paired prefix, or
+                // fold completed earlier rounds inside a single long turn when
+                // no pre-task uncompacted history remains.
+                let safeTarget = budgetOnly ? budgetTarget : (budgetCompactionTarget(before: budgetProtectedRawId) ?? withinTurnCompactionTarget(before: budgetProtectedRawId))
                 let compactAnchorId = safeTarget?.uiId
                 // [T-ctx-measure-outbound] A compaction that did not shrink the
                 // outbound request is not retried: the loop used to spend its
@@ -7395,9 +7425,22 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     if budgetOnly {
                         budgetCompactionMadeNoProgress = sizeAfter >= sizeBefore
                         logger.info("[Context] Soft budget compact: measured \(sizeBefore) → \(sizeAfter), noProgress=\(budgetCompactionMadeNoProgress)")
-                        // Always re-check the REAL window after await, even if
-                        // the summary grew or the active model changed. The raw
-                        // anchor precedes this turn, so do not seal its bubble.
+                        // A soft-budget cut can also land inside this turn.
+                        // Keep subsequent output below its committed divider.
+                        if let sealedIdx = messages.firstIndex(where: { $0.id == runMsgId }),
+                           messages[sealedIdx].isCompactedHistory {
+                            let sealed = messages[sealedIdx]
+                            sealed.isAwaitingModelResponse = false
+                            if sealed.blocks.isEmpty && sealed.content.isEmpty { messages.remove(at: sealedIdx) }
+                            let fresh = ChatMessage(role: .assistant, content: "", blocks: [])
+                            fresh.isAwaitingModelResponse = true
+                            messages.append(fresh)
+                            msgIdx = messages.count - 1
+                            runMsgId = fresh.id
+                            committedBlockCount = 0
+                            self.committedBlockCount = 0
+                        }
+                        // Always re-check the real window after the await.
                         turnCount -= 1
                         continue
                     } else {
@@ -7648,6 +7691,23 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 await learnContextCapacityLimit(rejection, entryId: activeEntryId)
                 try await recoverContextCapacity(rejection, before: budgetProtectedRawId,
                     taskBudget: taskBudget, run: learnedRun)
+                // If capacity recovery compacted inside the active turn's own
+                // bubble, seal that compacted bubble and continue below the divider.
+                if let sealedIdx = messages.firstIndex(where: { $0.id == runMsgId }),
+                   messages[sealedIdx].isCompactedHistory {
+                    let sealed = messages[sealedIdx]
+                    sealed.isAwaitingModelResponse = false
+                    if sealed.blocks.isEmpty && sealed.content.isEmpty {
+                        messages.remove(at: sealedIdx)
+                    }
+                    let fresh = ChatMessage(role: .assistant, content: "", blocks: [])
+                    fresh.isAwaitingModelResponse = true
+                    messages.append(fresh)
+                    msgIdx = messages.count - 1
+                    runMsgId = fresh.id
+                    committedBlockCount = 0
+                    self.committedBlockCount = 0
+                }
                 // Re-enter only this loop iteration, using the now-persisted summary.
                 // The shared task budget and all completed tool results remain unchanged.
                 turnCount -= 1
@@ -7759,6 +7819,18 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 throw CancellationError()
             }
             msgIdx = recoveredMsgIndex
+            if messages[msgIdx].isCompactedHistory {
+                let sealed = messages[msgIdx]
+                sealed.isAwaitingModelResponse = false
+                if sealed.blocks.isEmpty && sealed.content.isEmpty { messages.remove(at: msgIdx) }
+                let fresh = ChatMessage(role: .assistant, content: "", blocks: [])
+                fresh.isAwaitingModelResponse = true
+                messages.append(fresh)
+                msgIdx = messages.count - 1
+                runMsgId = fresh.id
+                committedBlockCount = 0
+                self.committedBlockCount = 0
+            }
             scrollToBottomSignal.send()
 
             // Helper: check if a StreamResult is empty (no content produced).
@@ -7917,6 +7989,21 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 await learnContextCapacityLimit(rejection, entryId: activeEntryId)
                 try await recoverContextCapacity(rejection, before: budgetProtectedRawId,
                     taskBudget: taskBudget, run: learnedRun)
+                if let sealedIdx = messages.firstIndex(where: { $0.id == runMsgId }),
+                   messages[sealedIdx].isCompactedHistory {
+                    let sealed = messages[sealedIdx]
+                    sealed.isAwaitingModelResponse = false
+                    if sealed.blocks.isEmpty && sealed.content.isEmpty {
+                        messages.remove(at: sealedIdx)
+                    }
+                    let fresh = ChatMessage(role: .assistant, content: "", blocks: [])
+                    fresh.isAwaitingModelResponse = true
+                    messages.append(fresh)
+                    msgIdx = messages.count - 1
+                    runMsgId = fresh.id
+                    committedBlockCount = 0
+                    self.committedBlockCount = 0
+                }
                 turnCount -= 1
                 continue loopLabel
             } catch let streamError as LLMError where streamError.isRetryable || streamError.isFallbackable {

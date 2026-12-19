@@ -110,6 +110,20 @@ extension AIChatViewModel {
         return (index, row.sourceSortOrder == raw.sortOrder ? "exact" : "merged")
     }
 
+    /// Only an exact result row whose calls are in this already-built bubble
+    /// may split a merged run. Generic hidden/tool rows still get no UI anchor.
+    static func isPairedCompactToolBoundary(_ result: AgentMessage, assistant: ChatMessage) -> Bool {
+        guard result.role == .user, !result.parts.isEmpty else { return false }
+        let callIDs = Set(assistant.blocks.compactMap { $0.toolUseId }.map { pairingKey($0) })
+        var results = Set<String>()
+        for part in result.parts {
+            guard case .toolResult(let id, _, _, _, _, _, _, _, _) = part else { return false }
+            let key = pairingKey(id)
+            guard !key.isEmpty, callIDs.contains(key), results.insert(key).inserted else { return false }
+        }
+        return !results.isEmpty
+    }
+
     /// [T-ios-longsession-coldload #278] How many trailing assistant messages
     /// Phase 2b pre-renders during a cold session load.
     ///
@@ -379,6 +393,8 @@ extension AIChatViewModel {
 
         // Clear stale compact/pending state from previous lifecycle
         skipCompactCheck = false
+        compactReservationToken = nil
+        compactOperationToken = nil
         if isCompacting {
             compactTask?.cancel()
             compactTask = nil
@@ -427,6 +443,10 @@ extension AIChatViewModel {
         let resolver = await ChatStore.shared.mediaFileURLResolver()
         logger.info("[SessionLoad] \(sessionId) — Phase 1 DB load: \(String(format: "%.1f", dbElapsed))ms (\(rawMessages.count) messages)")
 
+        // Read the marker before merging UI bubbles: an exact paired-result
+        // anchor can end a long tool chain inside one real user task.
+        let compactMarker = remoteDeviceId == nil ? await ChatStore.shared.latestCompactMarker(sessionId: sessionId) : nil
+        var compactToolBoundaryUIIndex: Int?
         // Phase 2: Build UI messages and agent history
         let buildStart = CFAbsoluteTimeGetCurrent()
         let phase2aStart = CFAbsoluteTimeGetCurrent()
@@ -464,6 +484,13 @@ extension AIChatViewModel {
                 // Tool-result user messages: apply results to the current assistant's tool blocks
                 if let assistant = currentAssistant {
                     Self.applyToolResults(from: raw, to: assistant, mediaResolver: resolver)
+                    if let marker = compactMarker, marker.version >= 2,
+                       marker.lastCompactedMessageId == raw.id,
+                       Self.isPairedCompactToolBoundary(agentMsg, assistant: assistant) {
+                        compactToolBoundaryUIIndex = loadedUIMessages.firstIndex { $0.id == assistant.id }
+                        assistant.lastSourceSortOrder = raw.sortOrder
+                        currentAssistant = nil
+                    }
                 }
                 // Don't create a UI message for tool results
                 continue
@@ -609,7 +636,6 @@ extension AIChatViewModel {
         //
         // Fallback chain for legacy markers (no firstKeptMessageId):
         //   firstKeptMessageId → boundaryMessageId → firstKeptSortOrder
-        let compactMarker = remoteDeviceId == nil ? await ChatStore.shared.latestCompactMarker(sessionId: sessionId) : nil
         self.cachedLatestMarker = compactMarker
         if let marker = compactMarker {
             logger.info("[Compact] ━━━ Phase 2.5: restore (Phase B id-first) ━━━")
@@ -619,8 +645,13 @@ extension AIChatViewModel {
             // One lookup for the diagnostic and the actual divider. Checking
             // only sourceSortOrder here used to report a false MISS on merges.
             let lcmRaw = marker.lastCompactedMessageId.flatMap { id in rawMessages.first(where: { $0.id == id }) }
-            let lcmUI = lcmRaw.map {
-                Self.restoredCompactAnchor($0, from: rawMessages, in: loadedUIMessages, allowMerged: marker.version >= 2)
+            let lcmUI = lcmRaw.map { raw -> (index: Int?, reason: String) in
+                if marker.version >= 2, raw.isToolResultOnly,
+                   let index = compactToolBoundaryUIIndex,
+                   !rawMessages.contains(where: { $0.sortOrder == raw.sortOrder && $0.id != raw.id }) {
+                    return (index, "paired_result_boundary")
+                }
+                return Self.restoredCompactAnchor(raw, from: rawMessages, in: loadedUIMessages, allowMerged: marker.version >= 2)
             }
             if let lcmRaw, let lcmUI {
                 logger.info("[Compact] marker.lcmId → raw.sortOrder=\(lcmRaw.sortOrder) role=\(lcmRaw.role) → UIIdx=\(lcmUI.index.map(String.init) ?? "MISS") reason=\(lcmUI.reason)")
@@ -2347,6 +2378,20 @@ extension AIChatViewModel {
             }
             logger.verbose("[CompactDiag] eAH v2 layout: preAnchorSent=[\(preAnchorTags.joined(separator: ","))] | SUMMARY injected into first postAnchor user | postAnchorAbsIdx=[\(postAnchorTags.joined(separator: ","))]")
 
+            // Mid-task cuts keep the real user request verbatim, once, ahead
+            // of the summary and recent paired tools. A runtime reminder is not
+            // a newer user instruction. Finished/manual whole-chat compacts
+            // retain their existing warm-up behavior (postAnchor is empty).
+            if let first = postAnchor.first, !Self.isUserBubbleEntry(first),
+               let userIndex = agentHistory.lastIndex(where: { Self.isUserBubbleEntry($0) }),
+               userIndex <= anchorIdx {
+                var task = agentHistory[userIndex]
+                task.parts = task.parts.filter {
+                    switch $0 { case .toolUse, .toolResult: return false; default: return true }
+                }
+                task.parts.insert(.text(summaryText), at: 0)
+                return [task] + postAnchor
+            }
             // Tool results use the user role too. Keep the entire answer group
             // adjacent to its calls; insert at the next user message without results.
             if let firstUserOffset = postAnchor.firstIndex(where: { message in
@@ -2355,26 +2400,32 @@ extension AIChatViewModel {
                     return false
                 }
             }) {
-                // Splice: copy prefix as-is, mutate the first user, copy rest.
-                if firstUserOffset > 0 {
-                    result.append(contentsOf: postAnchor[0..<firstUserOffset])
+                if firstUserOffset == 0 {
+                    var injected = postAnchor[0]
+                    injected.parts.insert(.text(summaryText), at: 0)
+                    result.append(injected)
+                    if postAnchor.count > 1 {
+                        result.append(contentsOf: postAnchor[1...])
+                    }
+                } else {
+                    // Mid-turn compaction: postAnchor starts with assistant /
+                    // toolResult turns before any later plain user / reminder row.
+                    // Place the summary at the anchor boundary before postAnchor
+                    // so the wire history keeps chronological order and starts
+                    // with a user role when preAnchor is empty.
+                    result.append(AgentMessage(role: .user, parts: [.text(summaryText)]))
+                    result.append(contentsOf: postAnchor)
                 }
-                var injected = postAnchor[firstUserOffset]
-                injected.parts.insert(.text(summaryText), at: 0)
-                result.append(injected)
-                if firstUserOffset + 1 < postAnchor.count {
-                    result.append(contentsOf: postAnchor[(firstUserOffset + 1)...])
-                }
-            } else {
-                // No user message after anchor — append everything, then a
-                // standalone summary user turn at the end. The new user input
-                // about to be added by the caller will follow it as the last
-                // user, but two user turns at the tail will be merged by the
-                // existing mergeConsecutiveSameRole pass downstream. (Rare:
-                // only happens when compact ran but no new user prompt exists
-                // yet.)
-                result.append(contentsOf: postAnchor)
+            } else if postAnchor.isEmpty {
+                // No user message after anchor — append a standalone summary
+                // user turn at the end. The new user input about to be added
+                // by the caller will follow it as the last user.
                 result.append(AgentMessage(role: .user, parts: [.text(summaryText)]))
+            } else {
+                // Mid-turn compaction with no plain user turn after the anchor:
+                // place the summary before the kept assistant/tool tail.
+                result.append(AgentMessage(role: .user, parts: [.text(summaryText)]))
+                result.append(contentsOf: postAnchor)
             }
 
             return result

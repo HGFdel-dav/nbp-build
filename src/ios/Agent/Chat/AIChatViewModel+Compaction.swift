@@ -5,6 +5,10 @@ import UIKit
 
 private let logger = AppLogger(category: "AIChatVM")
 
+private enum CompactTaskReservation {
+    @TaskLocal static var token: UUID?
+}
+
 // MARK: - Context Compaction
 
 extension AIChatViewModel {
@@ -88,6 +92,69 @@ extension AIChatViewModel {
                   $0.role != .compactDivider && $0.role != .systemInfo && !$0.isCompactedHistory
               }) else { return nil }
         return (target.id, rawId)
+    }
+
+    /// Fallback when a single user prompt has accumulated hundreds of tool
+    /// rounds after the previous compact marker (no uncompacted history exists
+    /// strictly before `protectedRawId`). Finds the latest completed, tool-paired
+    /// message strictly after any prior marker anchor while keeping a trailing
+    /// live window (6 messages preferred, at least 4) untouched so the active
+    /// task keeps its immediate context and resumes smoothly in place.
+    func withinTurnCompactionTarget(before protectedRawId: String?) -> (uiId: UUID, rawId: String)? {
+        guard let protectedRawId,
+              let turnStart = agentHistory.firstIndex(where: { $0.dbMessageId == protectedRawId }),
+              compactionResumeToolsArePaired() else { return nil }
+        let prevMarkerIdx: Int
+        if let marker = cachedLatestMarker {
+            guard marker.version >= 2, let anchorId = marker.lastCompactedMessageId,
+                  let idx = agentHistory.lastIndex(where: { $0.dbMessageId == anchorId }) else { return nil }
+            prevMarkerIdx = idx
+        } else {
+            prevMarkerIdx = -1
+        }
+        let minFoldEnd = max(turnStart + 1, prevMarkerIdx + 2)
+        for keepTail in [6, 4] {
+            let maxCandidate = agentHistory.count - 1 - keepTail
+            guard maxCandidate >= minFoldEnd else { continue }
+            var pending = Set<String>()
+            var seen = Set<String>()
+            var pairingValid = true
+            var latestRawId: String?
+            for i in 0...maxCandidate {
+                for part in agentHistory[i].parts {
+                    switch part {
+                    case .toolUse(let id, _, _, _):
+                        let key = Self.pairingKey(id)
+                        guard !key.isEmpty, seen.insert(key).inserted else {
+                            pairingValid = false
+                            break
+                        }
+                        pending.insert(key)
+                    case .toolResult(let id, _, _, _, _, _, _, _, _):
+                        guard pending.remove(Self.pairingKey(id)) != nil else {
+                            pairingValid = false
+                            break
+                        }
+                    default: break
+                    }
+                }
+                guard pairingValid else { break }
+                if i >= minFoldEnd, pending.isEmpty,
+                   let id = agentHistory[i].dbMessageId,
+                   !id.isEmpty {
+                    latestRawId = id
+                }
+            }
+            if pairingValid, let rawId = latestRawId,
+               let target = messages.last(where: {
+                   $0.role != .compactDivider && $0.role != .systemInfo && !$0.isCompactedHistory && !$0.isQueued
+               }),
+               let targetIdx = messages.firstIndex(where: { $0.id == target.id }),
+               targetIdx > 0 {
+                return (target.id, rawId)
+            }
+        }
+        return nil
     }
 
     /// Budget checks are additive and never change the safety verdict above.
@@ -265,7 +332,7 @@ extension AIChatViewModel {
               activeTurnRecoveryRun === run, await run.ownsTurn(),
               let sid = sessionId, let entry = resolveCurrentEntry(),
               let instance = ProviderConfigStore.shared.instance(for: entry.providerInstanceId),
-              let target = budgetCompactionTarget(before: protectedRawId) else { throw veto("scope_or_safe_prefix") }
+              let target = budgetCompactionTarget(before: protectedRawId) ?? withinTurnCompactionTarget(before: protectedRawId) else { throw veto("scope_or_safe_prefix") }
         let binding = ProviderConfigStore.shared.binding(for: sid)
         let revision = ProviderConfigStore.shared.authRevision
         let epoch = compactionContinuationEpoch
@@ -547,15 +614,28 @@ extension AIChatViewModel {
         origin: CompactOrigin,
         _ body: @escaping @MainActor () async -> Void
     ) -> Task<Void, Never> {
+        if let compactTask { return compactTask }
+        guard !isProcessing, !isCompacting else { return Task {} }
+        let token = UUID()
+        let reservedSession = sessionId
+        compactReservationToken = token
+        compactOrigin = origin
+        isCompacting = true
         let task = Task { @MainActor [weak self] in
-            await body()
-            // Clear the origin only if this task still owns the slot; a newer
-            // compaction may already have replaced it.
-            guard let self, self.compactTask == nil else { return }
-            self.compactOrigin = nil
+            guard let self else { return }
+            defer {
+                if self.compactReservationToken == token {
+                    self.compactReservationToken = nil
+                    self.compactTask = nil
+                    self.compactOrigin = nil
+                    self.isCompacting = false
+                }
+            }
+            guard !Task.isCancelled, self.compactReservationToken == token,
+                  self.sessionId == reservedSession else { return }
+            await CompactTaskReservation.$token.withValue(token) { await body() }
         }
         compactTask = task
-        compactOrigin = origin
         return task
     }
 
@@ -656,7 +736,7 @@ extension AIChatViewModel {
     /// mutated. The kept tail (live anchor for the next turn) is whatever the
     /// user types next — there is no "auto-keep last N user turns" magic.
     func compactAll() {
-        guard !isProcessing else {
+        guard !isProcessing, !isCompacting else {
             appendSystemInfo("Cannot compact while processing.", icon: "arrow.down.right.and.arrow.up.left")
             return
         }
@@ -667,6 +747,7 @@ extension AIChatViewModel {
                 appendSystemInfo("没有可安全整理的更早历史，原任务和工具结果已保留。", icon: "arrow.down.right.and.arrow.up.left")
                 return
             }
+            compactionResumeExpectedAnchor = target.rawId
             startCompactTask(origin: .slashCommand) { [self] in
                 await compactBefore(target.uiId, explicitRawAnchor: target.rawId)
             }
@@ -676,8 +757,17 @@ extension AIChatViewModel {
         let activeMessages = messages.filter {
             $0.role != .compactDivider && $0.role != .systemInfo && !$0.isCompactedHistory && !$0.isQueued
         }
-        guard activeMessages.count > 1 else {
+        let withinTurnFallback = activeMessages.count == 1
+            ? withinTurnCompactionTarget(before: agentHistory.last(where: { Self.isUserBubbleEntry($0) })?.dbMessageId)
+            : nil
+        guard activeMessages.count > 1 || withinTurnFallback != nil else {
             appendSystemInfo("Not enough messages to compact.", icon: "arrow.down.right.and.arrow.up.left")
+            return
+        }
+        if let withinTurnFallback {
+            startCompactTask(origin: .slashCommand) { [self] in
+                await compactBefore(withinTurnFallback.uiId, explicitRawAnchor: withinTurnFallback.rawId)
+            }
             return
         }
         guard let lastActive = activeMessages.last else { return }
@@ -743,7 +833,9 @@ extension AIChatViewModel {
         let activeMessages = messages.filter {
             $0.role != .compactDivider && $0.role != .systemInfo && !$0.isCompactedHistory && !$0.isQueued
         }
-        guard activeMessages.count > 1 else { return }
+        let hasWithinTurnTarget = activeMessages.count == 1
+            && withinTurnCompactionTarget(before: agentHistory.last(where: { Self.isUserBubbleEntry($0) })?.dbMessageId) != nil
+        guard activeMessages.count > 1 || hasWithinTurnTarget else { return }
         if let ticket = entryRepairTicket, !ticket.taskBudget.takeEntryRepair() { return }
         didCheckAutoCompactOnEntry = true
         logger.info("[Context] Near capacity on session entry — auto-compacting (autoCompactEnabled, no prompt)")
@@ -1053,11 +1145,24 @@ extension AIChatViewModel {
             appendSystemInfo("Cannot compact while processing.", icon: "arrow.down.right.and.arrow.up.left")
             return recordOutcome(.skipped)
         }
-        guard !isCompacting else {
+        let ownsReservation = CompactTaskReservation.token != nil
+            && CompactTaskReservation.token == compactReservationToken && compactOperationToken == nil
+        guard !isCompacting || ownsReservation else {
             logger.info("[Compact] Compaction already in progress")
             return recordOutcome(.skipped)
         }
-        guard let sessionId else { return recordOutcome(.skipped) }
+        let operationToken = UUID()
+        compactOperationToken = operationToken
+        isCompacting = true
+        let wasProcessingOnEntry = isProcessing
+        defer {
+            if compactOperationToken == operationToken {
+                compactOperationToken = nil
+                isCompacting = false
+                if !Task.isCancelled, validity?() != false { isProcessing = wasProcessingOnEntry }
+            }
+        }
+        guard !Task.isCancelled, let sessionId else { return recordOutcome(.cancelled) }
         // Own the failure list in this invocation. Different view models may
         // compact across the same await; starting one must not reset another.
         let summaryRun = CompactSummaryRunState()
@@ -1071,8 +1176,10 @@ extension AIChatViewModel {
         logger.info("[Compact] ━━━ BEGIN compactBefore (Phase B id-first) ━━━")
         logger.info("[Compact] session=\(sessionId.prefix(8)) boundaryIndex=\(boundaryIndex) totalUIMessages=\(self.messages.count) totalHistory=\(self.agentHistory.count)")
 
-        // Collect active UI messages before the boundary (for count/display only).
-        let toCompactUI = messages[0..<boundaryIndex].filter {
+        // Collect active UI messages before (or including, for explicit mid-turn
+        // anchors) the boundary (for count/display only).
+        let uiUpper = explicitRawAnchor != nil ? (boundaryIndex + 1) : boundaryIndex
+        let toCompactUI = messages[0..<uiUpper].filter {
             $0.role != .compactDivider && $0.role != .systemInfo && !$0.isCompactedHistory
         }
         guard !toCompactUI.isEmpty else {
@@ -1198,7 +1305,6 @@ extension AIChatViewModel {
         // every later round persisted to DB but never rendered, and the real
         // loop end became a false→false no-op (no snapshot replay, tracker
         // never cleared → false ⏸️ badge). Restore the entry value instead.
-        let wasProcessingOnEntry = isProcessing
         isProcessing = true
 
         // Sweep stale compact-status rows from prior attempts (e.g. a leftover
@@ -1222,9 +1328,6 @@ extension AIChatViewModel {
                 statusMsg.isCompactLoading = false
                 statusMsg.content = "Compaction cancelled."
             }
-            isCompacting = false
-            if validity?() != false { isProcessing = wasProcessingOnEntry }
-            compactTask = nil
         }
 
         // Slice to compact. Skip messages already folded by the previous
@@ -1518,7 +1621,11 @@ extension AIChatViewModel {
         } else {
             activeModel = selectedModel
         }
-        offloadContextIfNeeded(model: activeModel, lastContextTokens: 0, force: true)
+        // A recovery validates an unchanged transcript across summary/commit.
+        // Its next loop iteration offloads the newly effective slice instead.
+        if !wasProcessingOnEntry && currentCompactionResumeTicket() == nil {
+            offloadContextIfNeeded(model: activeModel, lastContextTokens: 0, force: true)
+        }
 
         // [T-ctx-measure-outbound] The glow still shows the last report — the
         // size of the context we just replaced. Show what will actually be sent.

@@ -271,18 +271,26 @@ def ui_typecheck(directory):
  # Extract the actual reused loader and new badge, with synthetic dependencies.
  provider=(I/'Views/Providers/ProviderInstancesView.swift').read_text()
  stub=(R/'scripts/fixtures/provider_quota_row_projection.swift').read_text().split('// PRODUCTION_LOADER',1)[0]
- stub=stub.replace('    var revision = 0 // test writes on MainActor only','    @Published var revision = 0 // test writes on MainActor only')
  badge=decl(S,'@MainActor private struct SessionPickerQuotaBadge: View')
+ legacy=decl(S,'    private var legacyQuotaChanges:')
  loader=decl(provider,'@MainActor final class ProviderQuotaRowProjectionLoader:')
  worker=S.split('// BEGIN SESSION_PICKER_CREDENTIAL_WORKER',1)[1].split('// END SESSION_PICKER_CREDENTIAL_WORKER',1)[0]
  stub=stub.replace('struct ProviderInstance {','struct ProviderInstance: Sendable {\n    func computeHasAnyCredential() -> Bool { true }')
  fixture=Path(directory)/'PickerUI.swift'
  fixture.write_text('import SwiftUI\n'+stub+'\n'+worker+'\n'+loader+'\n'+badge+'''
 @MainActor struct PickerCallSite: View {
+ struct Config { let useSessionDisplaySnapshots: Bool }
+ let config = Config(useSessionDisplaySnapshots: true)
+ let quotaService = ProviderQuotaService.shared
  let scope: ProviderQuotaRowProjectionLoader.Scope
- var body: some View { SessionPickerQuotaBadge(scope: scope, inHeader: true) }
-}
-''')
+ @State private var legacyQuotaRevision = 0
+ var body: some View {
+  SessionPickerQuotaBadge(scope: scope, inHeader: true)
+   .onReceive(legacyQuotaChanges) { revision in
+    if !config.useSessionDisplaySnapshots { legacyQuotaRevision = revision }
+   }
+ }
+''' + legacy + '\n}\n')
  sdk=subprocess.check_output(['xcrun','--sdk','iphoneos','--show-sdk-path'],text=True).strip()
  subprocess.run(['xcrun','--sdk','iphoneos','swiftc','-swift-version','5','-typecheck','-sdk',sdk,'-target','arm64-apple-ios15.5',str(fixture)],check=True,timeout=120)
  print('PASS iOS15.5 actual badge + reused loader typecheck, no rendered UI claim')
@@ -290,14 +298,17 @@ def ui_typecheck(directory):
 def main():
  p=argparse.ArgumentParser();p.add_argument('--require-native',action='store_true');a=p.parse_args()
  contracts()
+ from test_picker_quota_20261219 import source_checks, run_native
+ source_checks()
  if not shutil.which('swiftc'):
-  print('NATIVE NOTRUN: swiftc unavailable')
-  return 1 if a.require_native or os.getenv('V64R_REQUIRE_SWIFT')=='1' else 0
+  print('NATIVE NOTRUN: swiftc unavailable (picker worker, quota events and iOS SwiftUI)')
+  return 1 if a.require_native or os.getenv('V64R_REQUIRE_SWIFT')=='1' or platform.system()=='Darwin' else 0
  with tempfile.TemporaryDirectory() as d:
   s=Path(d)/'main.swift';s.write_text(native_source());b=Path(d)/'worker'
   for mode in ['5','6']:
    subprocess.run(['swiftc','-swift-version',mode,'-parse-as-library',str(s),'-o',str(b)],check=True,timeout=120)
    subprocess.run([str(b)],check=True,timeout=30)
+  run_native(d, require_native=True)
   ui_typecheck(d)
  return 0
 if __name__=='__main__':raise SystemExit(main())

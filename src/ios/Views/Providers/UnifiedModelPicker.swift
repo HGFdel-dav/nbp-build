@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import Combine
 
 private let pickerLog = AppLogger(category: "UnifiedPicker")
 
@@ -453,6 +454,7 @@ private actor SessionPickerCredentialWorker {
     let inHeader: Bool
     @StateObject private var loader = ProviderQuotaRowProjectionLoader()
     @State private var visible = false
+    @State private var lastThreshold = ProviderQuotaService.lowThresholdUSD
     private let quotaService = ProviderQuotaService.shared
 
     init(scope: ProviderQuotaRowProjectionLoader.Scope, inHeader: Bool) {
@@ -462,7 +464,7 @@ private actor SessionPickerCredentialWorker {
 
     private func project() {
         guard visible else { return }
-        loader.project(scope: scope, quotaRevision: quotaService.revision)
+        loader.project(scope: scope, quotaRevision: quotaService.displayRevision(for: scope.instanceId))
     }
 
     var body: some View {
@@ -482,9 +484,18 @@ private actor SessionPickerCredentialWorker {
         .onAppear { visible = true; project() }
         .onDisappear { visible = false; loader.cancel() }
         .onChange(of: scope) { _ in project() }
-        .onReceive(quotaService.$revision.receive(on: DispatchQueue.main)) { _ in project() }
+        .onReceive(NotificationCenter.default.publisher(for: ProviderQuotaService.displayDidChange)
+            .receive(on: DispatchQueue.main)) { note in
+            guard note.object == nil || note.object as? String == scope.instanceId else { return }
+            project()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
-            .receive(on: DispatchQueue.main)) { _ in project() }
+            .receive(on: DispatchQueue.main)) { _ in
+            let current = ProviderQuotaService.lowThresholdUSD
+            guard current != lastThreshold else { return }
+            lastThreshold = current
+            project()
+        }
     }
 }
 
@@ -499,6 +510,14 @@ struct UnifiedModelPicker: View {
     /// [T-115-quota] Provider quota pills (yellow when low).
     private let quotaService = ProviderQuotaService.shared
     @State private var legacyQuotaRevision = 0
+    /// Keep the legacy picker refresh path without subscribing session pickers
+    /// to the global stream. Session badges consume scoped post-commit notices.
+    private var legacyQuotaChanges: AnyPublisher<Int, Never> {
+        if config.useSessionDisplaySnapshots {
+            return Empty<Int, Never>().eraseToAnyPublisher()
+        }
+        return quotaService.$revision.receive(on: DispatchQueue.main).eraseToAnyPublisher()
+    }
     @State private var sessionCredentialGeneration: UInt = 0
     @State private var sessionCredentials: SessionPickerCredentialSnapshot?
     @Environment(\.dismiss) private var dismiss
@@ -1028,18 +1047,22 @@ struct UnifiedModelPicker: View {
             loadSections()
             seedCollapse()
             SystemVoiceCatalog.startObservingVoiceChanges()
-            // [T-115-quota] Warm the quota cache for every configured instance
-            // (missing entries only; results cached 5 min).
-            quotaService.refreshAllIfNeeded(instances: store.instances)
             if config.useSessionDisplaySnapshots {
                 sessionCredentialGeneration = ProviderRowCredentialCache.shared.generation
             }
+        }
+        .task {
+            // [T-115-quota] Defer quota warm until after the initial presentation.
+            // The service retains its existing TTL and request scheduling.
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            quotaService.refreshAllIfNeeded(instances: store.instances)
         }
         .onDisappear {
             refreshGeneration &+= 1; refreshTask?.cancel()
             sessionCredentials = nil
         }
-        .onReceive(quotaService.$revision.receive(on: DispatchQueue.main)) { revision in
+        .onReceive(legacyQuotaChanges) { revision in
             if !config.useSessionDisplaySnapshots { legacyQuotaRevision = revision }
         }
         .onReceive(NotificationCenter.default.publisher(for: ProviderRowCredentialCache.didInvalidate)

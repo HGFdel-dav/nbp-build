@@ -161,4 +161,7 @@ class RenderContracts(unittest.TestCase):
         self.assertEqual(accept([('text-A',491,267,0),('text-B',267,491,0.5),('text-A',491,267,1)]), [True,True,True])
 
 if __name__ == '__main__':
+    import subprocess, sys
+    subprocess.run([sys.executable, str(ROOT/'scripts/test_table_refresh_20261219.py'),
+                    '--require-native' if sys.platform == 'darwin' else '--source-only'], check=True)
     unittest.main()

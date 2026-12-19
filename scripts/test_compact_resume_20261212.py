@@ -79,7 +79,7 @@ def fragments(v, c, p):
         'PAIRING_KEY': function(p, '    static func pairingKey('),
         'UI_RANGE': function(c, '    static func uiIndexForAnchorRaw('),
         'RESTORED_ANCHOR': function(p, '    static func restoredCompactAnchor('),
-        'BUDGET_TARGET': function(c, '    func budgetCompactionTarget('),
+        'BUDGET_TARGET': function(c, '    func budgetCompactionTarget(') + '\n\n' + function(c, '    func withinTurnCompactionTarget('),
         'DRAIN': function(c, '    func schedulePostCompactDrain()'),
         'ENTRY': function(c, '    func autoCompactOnEntryIfNeeded()'),
         'COMPACT_ALL': function(c, '    func compactAll()'),
@@ -143,7 +143,7 @@ def safety_review(v, c, p):
             'automaticScopeValid()' in after_acquire and
             'automaticScopeValid()' in before_acquire)
     gate = function(f['RESUME_REGION'], '    func resumeAfterSuccessfulCompaction()')
-    pairing = function(f['RESUME_REGION'], '    private func compactionResumeToolsArePaired()')
+    pairing = function(f['RESUME_REGION'], '    func compactionResumeToolsArePaired()')
     target = function(f['RESUME_REGION'], '    func compactionResumeTarget()')
     # Source wiring only: runtime pairing checks use the extracted helper.
     findings['tool_ids_tracked_after_completion'] = (

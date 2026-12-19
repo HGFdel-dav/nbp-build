@@ -9773,7 +9773,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/api_capacity_20261213.swift": {
-      "git_blob": "3354ae816911f5b7c8a36b8ee51023e227ed7bdf",
+      "git_blob": "c929f5acf4196acd8540925495be8cfbc6368a5a",
       "kind": "blob",
       "mode": "100644"
     },
@@ -9943,7 +9943,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/compact_resume_20261212.swift": {
-      "git_blob": "1cec22efdd209179e5750b2e8e9a4b4895dfb401",
+      "git_blob": "8a1e790b40dcc867d89c06a4ea4080cdc7547fd9",
       "kind": "blob",
       "mode": "100644"
     },
@@ -9954,6 +9954,16 @@
     },
     "scripts/fixtures/compact_summary_task_safety_20261212.swift": {
       "git_blob": "bd0cac75f807d676d2e4be9b1e1ced8fadfdd475",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/fixtures/compaction_outbound_20261219.swift": {
+      "git_blob": "d0f62a174138bcd70a4b2660066e99adfa1a9e2d",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/fixtures/compaction_task_20261219.swift": {
+      "git_blob": "8d05272511bc2198cc1991ac0cc8d40e823d0ba9",
       "kind": "blob",
       "mode": "100644"
     },
@@ -9999,6 +10009,11 @@
     },
     "scripts/fixtures/error_preservation433.projection.json": {
       "git_blob": "a48e3c4b50c8d94b318e485a14794c615cf06fca",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/fixtures/error_preservation433_autocompact.projection.json": {
+      "git_blob": "51d6fd47d2d4ee030f9a97dca8cb50a523e4d179",
       "kind": "blob",
       "mode": "100644"
     },
@@ -10587,6 +10602,11 @@
       "kind": "blob",
       "mode": "100644"
     },
+    "scripts/fixtures/mount_writability_20261219.swift": {
+      "git_blob": "52f94a93af7fb778c4a99887b64afeff6e5a6b96",
+      "kind": "blob",
+      "mode": "100644"
+    },
     "scripts/fixtures/multikey_membership_cases_20261207.swift": {
       "git_blob": "cabe1a15ad966e875971c4a77dd7ad0151cc7882",
       "kind": "blob",
@@ -10609,6 +10629,16 @@
     },
     "scripts/fixtures/openminis428.integration.json": {
       "git_blob": "590cfc3704e3ed0da2ba7240007fcacef6abab68",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/fixtures/picker_quota_events_20261219.swift": {
+      "git_blob": "f07603303b57cdc9a84205a4877b66540464fb30",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/fixtures/picker_quota_projection_20261219.json": {
+      "git_blob": "f8ed4bd31dbf86d0813d22ddd7407bad5fc65333",
       "kind": "blob",
       "mode": "100644"
     },
@@ -10678,7 +10708,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/provider_quota_row_projection.swift": {
-      "git_blob": "3535496274a590578bd47f08dcd3386113c9dd54",
+      "git_blob": "5c0715ef2cf38f59035d105325b7d0a0020a69eb",
       "kind": "blob",
       "mode": "100644"
     },
@@ -10799,6 +10829,11 @@
     },
     "scripts/fixtures/subscription_checkin_runtime_harness.swift": {
       "git_blob": "57ab8fef6ac561cb53eb4a1b37027b2fdf649fe6",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/fixtures/table_refresh_20261219.swift": {
+      "git_blob": "4092da61fff77ff85bd46e6baabcdcb6ab41f401",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11483,7 +11518,7 @@
       "mode": "100644"
     },
     "scripts/test_api_capacity_20261213.py": {
-      "git_blob": "966a66f203fa981118844f03010e552a9337c73d",
+      "git_blob": "2699f096f1ea35a9172b51d05302fd2f5d0cdbe9",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11548,7 +11583,7 @@
       "mode": "100644"
     },
     "scripts/test_auto_compact_continue_20261213.py": {
-      "git_blob": "afff5a779ae0f83a0c99f7418fe9aa922a5e5426",
+      "git_blob": "db288ce7dc637a8ce7a88bd0b462edc88222b4ff",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11738,7 +11773,7 @@
       "mode": "100755"
     },
     "scripts/test_compact_resume_20261212.py": {
-      "git_blob": "7545d5459f4d4f5af0bf05177bb7c659f33317cf",
+      "git_blob": "719bca69cee117b7dc29785df4dbc8e69ee8fb67",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11754,6 +11789,11 @@
     },
     "scripts/test_compact_trace_seams_20261128.py": {
       "git_blob": "9c30036dfc4de38c33e12a85f597d47d285a520a",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/test_compaction_progress_20261219.py": {
+      "git_blob": "1afbdcd59e82c4a0b3cd83a436116326c5dd256b",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11833,7 +11873,7 @@
       "mode": "100644"
     },
     "scripts/test_error_preservation432_projection.py": {
-      "git_blob": "4275c891f2c2b23fef381f7e0665659722908076",
+      "git_blob": "a1a1b5f173049ed6db0551ca1fef332fac14aa47",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11848,7 +11888,7 @@
       "mode": "100644"
     },
     "scripts/test_folder_runtime_160651.py": {
-      "git_blob": "6a586945ec70e50e130260018a85452ec342ada5",
+      "git_blob": "3dabae03c0e52db5bdbd865a0f72137668868f70",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12283,12 +12323,17 @@
       "mode": "100644"
     },
     "scripts/test_model_group_picker_toolbar_160651.py": {
-      "git_blob": "23b1222663d1dc6debe08615d74c85f613cadf55",
+      "git_blob": "00d0c86f92a03d58d3cc8b9b73508a5673cfde7f",
       "kind": "blob",
       "mode": "100644"
     },
     "scripts/test_model_refresh_authoritative_160652.py": {
       "git_blob": "1649979929159187c9930fb42ee9e5c5b0a1e262",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/test_mount_writability_20261219.py": {
+      "git_blob": "49045d660e1780c8d19ffd0017dcc190f0cc17ff",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12512,6 +12557,11 @@
       "kind": "blob",
       "mode": "100644"
     },
+    "scripts/test_picker_quota_20261219.py": {
+      "git_blob": "b6a5ce2879a08864237044f1fc097e3d5d8ed0ed",
+      "kind": "blob",
+      "mode": "100644"
+    },
     "scripts/test_plugin_workbench_160651.py": {
       "git_blob": "b556e559e7214d094a9d2007b6463091b2c7e31c",
       "kind": "blob",
@@ -12703,7 +12753,7 @@
       "mode": "100644"
     },
     "scripts/test_session_picker_display_20261127.py": {
-      "git_blob": "6a2bef91662866b519814397a269ae9f782a7922",
+      "git_blob": "92bd5d0ff7c1598d6d6816a7925ad14a6549618b",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12779,6 +12829,11 @@
     },
     "scripts/test_subscription_checkin_no_participation_20261116.py": {
       "git_blob": "1bd9ffc01cbd6b9dadcfe87dbc5098102adfd7f2",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/test_table_refresh_20261219.py": {
+      "git_blob": "83886e821da89235f8797e9c14488c4ce711aa88",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12873,7 +12928,7 @@
       "mode": "100755"
     },
     "scripts/test_v64r_autocompress.py": {
-      "git_blob": "71df069b6d7e785f258b3ff694a88edfc91352ba",
+      "git_blob": "cbb55a61bcaac29667a8fc16bffcf39fcd420233",
       "kind": "blob",
       "mode": "100755"
     },
@@ -12883,7 +12938,7 @@
       "mode": "100644"
     },
     "scripts/test_v64r_render_contracts.py": {
-      "git_blob": "93dba9cdb833a35ebaa3362e1eac776f7773cd86",
+      "git_blob": "260d530902c47783de679dcc771aeecf37caaec6",
       "kind": "blob",
       "mode": "100755"
     },
@@ -17203,7 +17258,7 @@
       "mode": "100644"
     },
     "src/ios/Agent/Chat/AIChatViewModel+Compaction.swift": {
-      "git_blob": "18012b95a43b34fde6723b0d320563ac0b9e4381",
+      "git_blob": "3500e9436f16cbb159cc479395e47f4389d56d16",
       "kind": "blob",
       "mode": "100755"
     },
@@ -17243,12 +17298,12 @@
       "mode": "100644"
     },
     "src/ios/Agent/Chat/AIChatViewModel+Offloading.swift": {
-      "git_blob": "ed8753568ac5d104712f8a95804ce7edadc89a52",
+      "git_blob": "ac4057250df19c278254b3e198399377bb057601",
       "kind": "blob",
       "mode": "100644"
     },
     "src/ios/Agent/Chat/AIChatViewModel+Persistence.swift": {
-      "git_blob": "91cc7fec0bb7e61df38b77bd56530a853ed7121f",
+      "git_blob": "f7909e98bd71863b396634959192c2972f18b2a1",
       "kind": "blob",
       "mode": "100644"
     },
@@ -17298,7 +17353,7 @@
       "mode": "100644"
     },
     "src/ios/Agent/Chat/AIChatViewModel.swift": {
-      "git_blob": "c161172b19e7ce3d5d330a1244be52fa6a8d575b",
+      "git_blob": "2357d1f087e798b3048d2723d03164662ab48943",
       "kind": "blob",
       "mode": "100755"
     },
@@ -21893,7 +21948,7 @@
       "mode": "100644"
     },
     "src/ios/Views/Chat/SelectableMarkdownView.swift": {
-      "git_blob": "0e0c7c312d519ed783244b2a6a6b0d8837f87251",
+      "git_blob": "eaaf3e9fe391cd3d9c2dd487fb7f76a3c6022c81",
       "kind": "blob",
       "mode": "100755"
     },
@@ -22098,7 +22153,7 @@
       "mode": "100644"
     },
     "src/ios/Views/Providers/UnifiedModelPicker.swift": {
-      "git_blob": "06fb3ecf8fd37d830e9194d883c09f3e46310bee",
+      "git_blob": "db3bab10282ee066522c0d4ca4f51ef314a68108",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22298,7 +22353,7 @@
       "mode": "100644"
     },
     "src/ios/Views/Settings/MountedFoldersManager.swift": {
-      "git_blob": "861cc8be39903ce93e40e56bad02ad686dd26a74",
+      "git_blob": "2af7571d57713a1ac5d585d0e73f4febe4fe7d96",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22718,6 +22773,6 @@
       "mode": "100644"
     }
   },
-  "parent": "5c2228e84442f7ab6697d7688ab6b4620b627089",
+  "parent": "5f74dca86480ab6bf7c840d7ea10b6beb92ce544",
   "schema": 1
 }

@@ -38,7 +38,7 @@ def vm_fragments(vm, compact, persist, sse):
         'RESUME_WRAPPER': resume.function(vm, '    private func runAgentLoop(resumingAt'),
         'RESUME_REGION': resume.section(vm, '    // BEGIN COMPACTION RESUME', '    // END COMPACTION RESUME'),
         'USER_BUBBLE': resume.function(vm, '    static func isUserBubbleEntry('),
-        'TARGET': resume.function(compact, '    func budgetCompactionTarget('),
+        'TARGET': resume.function(compact, '    func budgetCompactionTarget(') + '\n\n' + resume.function(compact, '    func withinTurnCompactionTarget('),
     }
 
 def build(source_only=False):
@@ -178,6 +178,13 @@ def main():
     result={'status':'BLOCKED','native':'NOTRUN','native_versions':{},'source_contracts':{},'swift_mutants':'NOTRUN','exit_code':1}
     try:
         checks, source, fragments=build(source_only=(args.source_only and not args.require_native) or not shutil.which('swiftc'))
+        from test_compaction_progress_20261219 import verify_source
+        verify_source()
+        if not args.source_only:
+            extra = [__import__('sys').executable, str(ROOT/'scripts/test_compaction_progress_20261219.py'), '--require-native']
+            if args.result:
+                extra += ['--emit-dir', str(args.result.parent/'compaction-progress-20261219')]
+            subprocess.run(extra, check=True, timeout=660)
         result['source_contracts']=checks
         result['mutants_rejected']=mutation_checks(checks)
         result['fragments']={k:{'sha256':hashlib.sha256(v.encode()).hexdigest(),'lines':len(v.splitlines())} for k,v in fragments.items()}

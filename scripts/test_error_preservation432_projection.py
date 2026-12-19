@@ -12,10 +12,12 @@ API = 'src/ios/Providers/ProviderChatAPI.swift'
 VM = 'src/ios/Agent/Chat/AIChatViewModel.swift'
 VM_FIXTURE_SHA = '65d7b074044a3326e045de71e31e6d21ba32edb440fbd402ca29a75cfabcde7a'
 VM_BUILD23_FIXTURE_SHA = '00a7b6609e04838a93b0d4b4fc4f764f8db6079e7a100daba7e5e77fbca053ad'
+VM_AUTOCOMPACT_FIXTURE_SHA = 'c4cac0b60631010ea04153ab311b10a94801cdac8a8ae6b334308c892462efaa'
 VM_PRE_BUILD23_SHA = '697fe52be57afa9a7eae90fe3027c122703179292abaec976bef802d8b0db6a5'
+VM_PRE_AUTOCOMPACT_SHA = '2f56d36fb137aa37fb438e55e32a623c91dc15c6a3139ce5ce50b96c368579e1'
 LIVE_SHA = {
     API: '7385c1c371b0e739dfe55089d42cc2c1688d65cb201684843e0325e0b7756c97',
-    VM: '2f56d36fb137aa37fb438e55e32a623c91dc15c6a3139ce5ce50b96c368579e1',
+    VM: '630184dc44db4ed7bf499205a2d2b3033c5d430e0bcab35f598e2eb6ac036b31',
 }
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,11 +83,21 @@ def reviewed433(path, row):
     assert b23['schema'] == 1 and b23['path'] == path
     assert b23['parent_commit'] == 'edc6e66d6815b9a9acf65894f838765b73b2e801'
     assert b23['prior_fixture_sha256'] == VM_FIXTURE_SHA
-    assert b23['prior_sha256'] == VM_PRE_BUILD23_SHA and b23['current_sha256'] == LIVE_SHA[path]
+    assert b23['prior_sha256'] == VM_PRE_BUILD23_SHA and b23['current_sha256'] == VM_PRE_AUTOCOMPACT_SHA
     assert len(b23['hunks']) == 1
     prior_blob = subprocess.check_output(['git', 'show', b23['parent_commit'] + ':' + path], cwd=ROOT)
     assert digest(prior_blob) == VM_PRE_BUILD23_SHA, (path, b23['parent_commit'])
-    return b23['hunks'] + data['hunks']
+    ac_raw = (FIXTURE.parent / 'error_preservation433_autocompact.projection.json').read_bytes()
+    assert digest(ac_raw) == VM_AUTOCOMPACT_FIXTURE_SHA, 'Unreviewed 433 autocompact chat fixture'
+    ac = json.loads(ac_raw)
+    assert ac['schema'] == 1 and ac['path'] == path
+    assert ac['parent_commit'] == '5f74dca86480ab6bf7c840d7ea10b6beb92ce544'
+    assert ac['prior_fixture_sha256'] == VM_BUILD23_FIXTURE_SHA
+    assert ac['prior_sha256'] == VM_PRE_AUTOCOMPACT_SHA and ac['current_sha256'] == LIVE_SHA[path]
+    assert len(ac['hunks']) == 18
+    ac_prior_blob = subprocess.check_output(['git', 'show', ac['parent_commit'] + ':' + path], cwd=ROOT)
+    assert digest(ac_prior_blob) == VM_PRE_AUTOCOMPACT_SHA, (path, ac['parent_commit'])
+    return ac['hunks'] + b23['hunks'] + data['hunks']
 
 
 def restore_live433(path, text, row, changes):
@@ -174,7 +186,7 @@ def main():
                     rejected += 1
                 else:
                     raise AssertionError('mutated error hunk accepted: ' + path)
-    assert (hunks, rejected, new_rejected) == (27, 90, 32), (hunks, rejected, new_rejected)
+    assert (hunks, rejected, new_rejected) == (27, 90, 104), (hunks, rejected, new_rejected)
     print(f'ERROR_PRESERVATION_433_INVERSE_PASS files={len(LIVE_SHA)} rejected={new_rejected}')
     print(f'ERROR_PRESERVATION_INVERSE_PASS files={len(PATHS)} hunks={hunks} rejected={rejected}; exact byte proof only')
 

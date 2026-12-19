@@ -233,10 +233,12 @@ func result(_ id: String) -> Part { .toolResult(id, "done", false, nil, nil, nil
         else if mode == "known-defects" { knownDefects() }
         else if mode == "preflight" { await preflight() }
         else if mode == "entry-budget" { await entryBudget() }
+        else if mode == "within-turn" { await withinTurn() }
         else { fatalError("unknown mode") }
         print("PASS native " + mode)
     }
     @MainActor static func entryBudget() async {
+        await withinTurn()
         let h = makeHarness()
         let budget = h.activeCompactionTaskBudget!
         budget.recordTurns(199)
@@ -272,6 +274,63 @@ func result(_ id: String) -> Part { .toolResult(id, "done", false, nil, nil, nil
             expect(shared.takeRecovery() && !shared.takeRecovery(), "task recovery budget bounded")
             shared.recordTurns(190); shared.recordTurns(3)
             expect(shared.turns == 190, "task budget monotonic")
+        }
+    }
+    @MainActor static func withinTurn() async {
+        func longTask() -> ResumeHarness {
+            let h = makeHarness()
+            h.agentHistory = [AgentMessage(role: .user, parts: [.text("keep current request verbatim")], dbMessageId: "task")]
+            for i in 0..<120 {
+                h.agentHistory.append(AgentMessage(role: .assistant, parts: [call("long-\(i)|item")], dbMessageId: "call-\(i)"))
+                h.agentHistory.append(AgentMessage(role: .user, parts: [result("long-\(i)")], dbMessageId: "result-\(i)"))
+            }
+            h.messages = [ChatMessage(role: .user), ChatMessage(role: .assistant)]
+            h.cachedLatestMarker = CompactMarker(id: "previous", lastCompactedMessageId: "result-39")
+            h.armForTest()
+            return h
+        }
+        do {
+            let h = longTask()
+            expect(h.budgetCompactionTarget(before: "task") == nil, "one prompt has no older user-turn prefix")
+            expect(h.withinTurnCompactionTarget(before: "task")?.rawId == "result-116", "120 completed rounds keep latest three pairs")
+            expect(h.withinTurnCompactionTarget(before: "missing") == nil, "missing task anchor is rejected")
+            h.cachedLatestMarker = CompactMarker(id: "near-tail", lastCompactedMessageId: "result-118")
+            expect(h.withinTurnCompactionTarget(before: "task") == nil, "never recompact behind the previous marker")
+        }
+        do {
+            let h = longTask()
+            h.agentHistory[20].parts = [result("foreign-orphan")]
+            expect(h.withinTurnCompactionTarget(before: "task") == nil, "orphan result prevents single-turn cut")
+        }
+        do {
+            let h = longTask()
+            h.agentHistory.append(AgentMessage(role: .assistant, parts: [call("unanswered")], dbMessageId: "unanswered"))
+            expect(h.withinTurnCompactionTarget(before: "task") == nil, "no cut while a tool is unanswered")
+        }
+        do {
+            let h = longTask()
+            h.messages[1].blocks = [FixtureToolBlock(toolUseId: "unfinished", toolStatus: .running)]
+            expect(h.withinTurnCompactionTarget(before: "task") == nil, "running UI tool prevents cut")
+        }
+        do {
+            let h = longTask()
+            h.compactionQueueBlockedSessionId = "s"
+            let expected = h.compactionResumeTarget()!.rawId
+            let before = h.agentHistory.map(\.dbMessageId)
+            h.compactAll(); await settle(h); await settle(h)
+            expect(h.targets.first?.1 == expected, "paused same-turn compact uses exact paired raw anchor")
+            expect(h.resumed == 1 && h.agentHistory.map(\.dbMessageId) == before, "one successful handoff without tool replay/history deletion")
+        }
+        do {
+            let h = longTask()
+            h.cachedLatestMarker = CompactMarker(id: "unscheduled", lastCompactedMessageId: "result-116")
+            expect(!h.resumeAfterSuccessfulCompaction(), "arbitrary mid-task marker never grants a handoff")
+        }
+        do {
+            let h = longTask()
+            h.compactHook = { h.stopBoundary() }
+            h.compactAll(); await settle(h)
+            expect(h.resumed == 0, "Stop during same-turn summary cancels handoff")
         }
     }
     @MainActor static func core() async {

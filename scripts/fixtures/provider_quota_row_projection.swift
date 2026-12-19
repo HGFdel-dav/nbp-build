@@ -51,8 +51,22 @@ final class ProviderRowCredentialCache: @unchecked Sendable {
 }
 final class ProviderQuotaService: @unchecked Sendable {
     static let shared = ProviderQuotaService()
-    var revision = 0 // test writes on MainActor only
-    @MainActor func displayRevision(for id: String) -> Int { revision }
+    static let displayDidChange = Notification.Name("ProviderQuotaDisplayDidChange")
+    static var lowThresholdUSD: Double { shared.readThreshold() }
+    @MainActor @Published var revision = 0 // synthetic legacy stream only
+    @MainActor private var globalDisplayRevision = 0
+    @MainActor private var displayRevisions: [String: Int] = [:]
+    @MainActor func displayRevision(for id: String) -> Int {
+        max(globalDisplayRevision, displayRevisions[id] ?? 0)
+    }
+    @MainActor func advanceDisplayRevision(for id: String?) {
+        revision += 1
+        if let id { displayRevisions[id] = revision }
+        else { globalDisplayRevision = revision; displayRevisions.removeAll() }
+    }
+    @MainActor func resetDisplayRevisions() {
+        revision = 0; globalDisplayRevision = 0; displayRevisions.removeAll()
+    }
     struct QuotaInfo {
         enum Kind { case balance, used }
         let displayText: String
@@ -64,6 +78,9 @@ final class ProviderQuotaService: @unchecked Sendable {
     private var threshold: Double = 3
     func set(amount: Double?, threshold: Double) {
         mutex.lock(); self.amount = amount; self.threshold = threshold; mutex.unlock()
+    }
+    private func readThreshold() -> Double {
+        mutex.lock(); defer { mutex.unlock() }; return threshold
     }
     func cachedQuota(instanceId: String) -> QuotaInfo? {
         precondition(!Thread.isMainThread, "synthetic read must run off-main")
@@ -205,14 +222,14 @@ final class RowReadGate: @unchecked Sendable {
         let store = ProviderConfigStore.shared
         let thresholdLoader = Loader()
         service.set(amount: 5, threshold: 3)
-        thresholdLoader.project(scope: scope(), quotaRevision: service.revision)
+        thresholdLoader.project(scope: scope(), quotaRevision: service.displayRevision(for: scope().instanceId))
         await until("threshold initial") { thresholdLoader.display != nil }
         precondition(thresholdLoader.display?.highlighted == false)
         service.set(amount: 5, threshold: 9)
-        thresholdLoader.project(scope: scope(), quotaRevision: service.revision)
+        thresholdLoader.project(scope: scope(), quotaRevision: service.displayRevision(for: scope().instanceId))
         await until("threshold warning") { thresholdLoader.display?.highlighted == true }
         service.set(amount: nil, threshold: 9)
-        thresholdLoader.project(scope: scope(), quotaRevision: service.revision)
+        thresholdLoader.project(scope: scope(), quotaRevision: service.displayRevision(for: scope().instanceId))
         await until("default cache nil") { thresholdLoader.display == nil }
 
         // Live validation must also reject changes that precede view callbacks.
@@ -220,7 +237,7 @@ final class RowReadGate: @unchecked Sendable {
             store.instances = [ProviderInstance()]
             store.authRevision = 0; store.configRevision = 0; store.modelSnapshotRevision = 0
             ProviderRowCredentialCache.shared.generation = 0
-            service.revision = 0
+            service.resetDisplayRevisions()
             let validationGate = RowReadGate(); validationGate.blockNext()
             let checked = Loader(reader: { validationGate.read($0) })
             let captured = scope()
@@ -236,7 +253,7 @@ final class RowReadGate: @unchecked Sendable {
                 store.instances[0].subscriptionAccountIds = ["synthetic-account-B"]
                 store.instances[0].subscriptionActiveAccountId = "synthetic-account-B"
             case 6: ProviderRowCredentialCache.shared.generation = 1
-            default: service.revision = 1
+            default: service.advanceDisplayRevision(for: captured.instanceId)
             }
             validationGate.release()
             await until("live validation finished") { validationGate.counts().finished == 1 }

@@ -9,6 +9,7 @@ assert 'AutoContextCompactionSettingsView()' in ui
 assert 'AutoCompactionPreferences.enabledKey' in ui
 assert 'AutoCompactionBudget.parse(text)' in ui
 assert 'budgetCompactionTarget(before protectedRawId: String?)' in compaction
+assert 'withinTurnCompactionTarget(before protectedRawId: String?)' in compaction
 # The budget and safety paths now use the SAME completed, tool-paired prefix.
 # Neither the UI id nor the authoritative raw anchor may fall back to the tail.
 assert 'let budgetProtectedRawId = agentHistory.last(where: { Self.isUserBubbleEntry($0) })?.dbMessageId' in vm
@@ -16,9 +17,9 @@ loop = vm.split('let safetyVerdict = checkContextBeforeSend(site: "in-loop")', 1
 steps = [
     'let budgetOnly = safetyVerdict == .ok && !budgetCompactionMadeNoProgress',
     '&& budgetCompactionsThisLoop < Self.maxInLoopCompactions && shouldCompactForBudget()',
-    'let budgetTarget = budgetOnly ? budgetCompactionTarget(before: budgetProtectedRawId) : nil',
+    'let budgetTarget = budgetOnly ? (budgetCompactionTarget(before: budgetProtectedRawId) ?? withinTurnCompactionTarget(before: budgetProtectedRawId)) : nil',
     'switch budgetOnly && budgetTarget != nil ? .needsCompact : safetyVerdict {',
-    'let safeTarget = budgetOnly ? budgetTarget : budgetCompactionTarget(before: budgetProtectedRawId)',
+    'let safeTarget = budgetOnly ? budgetTarget : (budgetCompactionTarget(before: budgetProtectedRawId) ?? withinTurnCompactionTarget(before: budgetProtectedRawId))',
     'let compactAnchorId = safeTarget?.uiId',
     'let anchorId = compactAnchorId {',
     'let compactOutcome = await compactBefore(anchorId, allowDuringProcessing: true, explicitRawAnchor: safeTarget?.rawId)',

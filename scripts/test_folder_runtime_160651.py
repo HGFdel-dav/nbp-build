@@ -136,5 +136,9 @@ print("Real Foundation folder policy: PASS")
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             self.assertIn('Real Foundation folder policy: PASS',run.stdout)
 if __name__=='__main__':
+    import sys
+    extra = [sys.executable, str(ROOT/'scripts/test_mount_writability_20261219.py')]
+    if os.environ.get('V64R_REQUIRE_SWIFT') == '1' or sys.platform == 'darwin': extra += ['--require-native']
+    subprocess.run(extra, check=True)
     print('Source wiring + optional real Swift policy; not a whole-app or rootfs sandbox test.')
     unittest.main(verbosity=2)

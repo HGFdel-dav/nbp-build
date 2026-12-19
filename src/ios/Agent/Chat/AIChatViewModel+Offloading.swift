@@ -469,7 +469,7 @@ extension AIChatViewModel {
         // use a fast char-based estimate to avoid sending an oversized prompt.
         var effectiveTokens = lastContextTokens
         if lastContextTokens == 0 {
-            effectiveTokens = estimateContextTokens()
+            effectiveTokens = measureOutboundContextTokens()
             if !force {
                 if effectiveTokens < policy.offloadThreshold {
                     let remaining = contextWindow - effectiveTokens
@@ -508,10 +508,30 @@ extension AIChatViewModel {
         }
         logger.info("  Agent history: \(self.agentHistory.count) messages")
 
-        // Protect the last 4 messages from offloading
+        // Use the exact outbound slice, including any retained warm-up. A row
+        // behind the marker may still contribute small warm-up parts; a large
+        // result removed by pre-anchor pruning must never spend offload budget.
         let protectedCount = min(4, agentHistory.count)
         let candidateRange = 0..<(agentHistory.count - protectedCount)
-        logger.info("  Scanning messages 0..<\(candidateRange.upperBound) (last \(protectedCount) protected)")
+        let outbound = effectiveAgentHistoryUncounted()
+        let sentToolParts = Set(outbound.flatMap { message -> [String] in
+            guard let rawId = message.dbMessageId else { return [] }
+            return message.parts.compactMap { part -> String? in
+                switch part {
+                case .toolUse(let id, _, _, _): return rawId + ":use:" + Self.pairingKey(id)
+                case .toolResult(let id, _, _, _, _, _, _, _, _): return rawId + ":result:" + Self.pairingKey(id)
+                default: return nil
+                }
+            }
+        })
+        var sentImages: [String: [AgentContentPart]] = [:]
+        for message in outbound {
+            guard let id = message.dbMessageId else { continue }
+            sentImages[id, default: []].append(contentsOf: message.parts.filter {
+                if case .imageData = $0 { return true }; return false
+            })
+        }
+        logger.info("  Scanning outbound parts in 0..<\(candidateRange.upperBound) (last \(protectedCount) protected)")
 
         // Collect offload candidates: (messageIndex, partIndex, tokenCount, byteCount)
         struct OffloadCandidate {
@@ -550,6 +570,23 @@ extension AIChatViewModel {
         for msgIdx in candidateRange {
             let msg = agentHistory[msgIdx]
             for (partIdx, part) in msg.parts.enumerated() {
+                switch part {
+                case .toolUse(let id, _, _, _):
+                    guard let rawId = msg.dbMessageId,
+                          sentToolParts.contains(rawId + ":use:" + Self.pairingKey(id)) else { continue }
+                case .toolResult(let id, _, _, _, _, _, _, _, _):
+                    guard let rawId = msg.dbMessageId,
+                          sentToolParts.contains(rawId + ":result:" + Self.pairingKey(id)) else { continue }
+                case .imageData(let data, let mime, let path):
+                    guard let rawId = msg.dbMessageId,
+                          (sentImages[rawId] ?? []).contains(where: {
+                              if case .imageData(let other, let otherMime, let otherPath) = $0 {
+                                  return mime == otherMime && path == otherPath && data == other
+                              }
+                              return false
+                          }) else { continue }
+                case .text: continue
+                }
                 switch part {
                 case .toolResult(let id, let name, let content, _, let imgData, _, _, _, let isReadback):
                     // [T-offload-readback-loop] GH#343. Skip content this
@@ -709,8 +746,10 @@ extension AIChatViewModel {
                 continue
             }
 
-            currentTokens -= candidate.tokens
-            freedTokens += candidate.tokens
+            // Count the request that will actually be sent, including stub
+            // overhead/calibration, rather than subtracting dead/raw history.
+            currentTokens = measureOutboundContextTokens()
+            freedTokens = max(0, beforeTokens - currentTokens)
             offloadedCount += 1
             let afterPct = Int(Double(currentTokens) / Double(contextWindow) * 100)
             logger.info("  ✂ Offloaded #\(offloadedCount): [\(candidate.toolName)] id:\(candidate.toolId.prefix(8)) ~\(candidate.tokens) tokens (\(candidate.bytes) bytes) → \(linuxPath) [now \(currentTokens) (\(afterPct)%)]")

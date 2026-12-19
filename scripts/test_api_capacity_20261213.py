@@ -74,7 +74,7 @@ def build():
     assert all(checks.values()),checks
     sources={}
     for name,values in {
-       'api_capacity_20261213.swift':{'CAPACITY_TYPE':shared,'TASK_BUDGET':budget,'CAPACITY_TARGET':'\n'.join([outcome,pairing,target]),'CAPACITY_TICKET_BRIDGE':ticket_bridge,'RECOVER_HELPER':helper},
+       'api_capacity_20261213.swift':{'CAPACITY_TYPE':shared,'TASK_BUDGET':budget,'CAPACITY_TARGET':'\n'.join([outcome,pairing,target,extract.function(comp,'    func withinTurnCompactionTarget(')]),'CAPACITY_TICKET_BRIDGE':ticket_bridge,'CAPACITY_PAIRING':extract.function(vm,'    func compactionResumeToolsArePaired('),'RECOVER_HELPER':helper},
        'api_format_task_20261213.swift':{'API_DECLARATIONS':shared+'\n'+decls,'API_CONTEXT':context,'API_RUN_STATE':run_state,'API_STREAM_EVENTS':stream_events,'NEGOTIATED_METHOD':negotiated},
     }.items():
         text=(ROOT/'scripts/fixtures'/name).read_text()
@@ -127,6 +127,8 @@ def main():
                             if stage=='run':
                                 marker='CAPACITY_HELPER_NATIVE_PASS cases=28 assertions=63' if 'capacity' in name else 'FORMAT_TASK_NATIVE_PASS cases=28 assertions=49'
                                 assert r.stdout.splitlines().count(marker)==1
+                                if 'capacity' in name:
+                                    assert r.stdout.splitlines().count('CAPACITY_SINGLE_TURN_PASS cases=3') == 1
                 result['native']='PASS_SWIFT5_SWIFT6';rc=0
     if a.result:a.result.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
     print(json.dumps(result,ensure_ascii=False,indent=2));return rc

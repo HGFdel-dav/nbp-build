@@ -6540,6 +6540,29 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
     private var codeBlockViewCache: [Int: UIView] = [:]
     /// Tracks the last textContainer width used for layout, to detect rotation/size changes.
     private var lastLayoutWidth: CGFloat = 0
+
+    /// Consume a geometry change before invalidation can re-enter layout. A first
+    /// layout needs no second refresh only when UAV already built views at this
+    /// width. Missing views still take the recovery path; content/media changes
+    /// keep their independent generation and completion invalidations.
+    private static func consumeAttachmentWidthChange(
+        _ currentWidth: CGFloat,
+        lastWidth: inout CGFloat,
+        attachmentWidth: CGFloat,
+        hasAttachmentViews: Bool
+    ) -> Bool {
+        guard currentWidth.isFinite, currentWidth > 0 else { return false }
+        let isInitial = !lastWidth.isFinite || lastWidth <= 0
+        guard isInitial || abs(currentWidth - lastWidth) > 0.5 else { return false }
+        lastWidth = currentWidth
+        if isInitial, hasAttachmentViews,
+           attachmentWidth.isFinite, attachmentWidth > 0,
+           abs(currentWidth - attachmentWidth) <= 0.5 {
+            return false
+        }
+        return true
+    }
+
     /// Tracks the last computed intrinsic content height to detect when height changes
     /// and the parent collection view cell needs to re-self-size.
     fileprivate(set) var lastComputedHeight: CGFloat = 0
@@ -8230,7 +8253,7 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
     }
 
     private func performRefreshAttachmentViews() {
-        AppLogger(category: "AttachHotPath").info("[REFRESH] entry — async media-load callback fired (image/video/math finished loading); will run updateAttachmentViews + invalidateCellSize")
+        AppLogger(category: "AttachHotPath").info("[REFRESH] entry tv=\(String(describing: ObjectIdentifier(self))) tcW=\(String(format: "%.1f", textContainer.size.width)) — attachment refresh requested (width/media/recovery/interaction); will run updateAttachmentViews + invalidateCellSize")
         guard window != nil else {
             // Detached from window — defer the refresh until re-attach so an
             // async image load that completed mid-recycle still grows the
@@ -9225,15 +9248,18 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
         }
 
         let currentWidth = textContainer.size.width
+        let previousLayoutWidth = lastLayoutWidth
 
-        // If the textContainer width changed (rotation, size class change, etc.),
-        // fully rebuild attachment views so they get the new width via makeView(width:).
-        // Use a 0.5pt threshold — matching the sizeThatFits-path guard in
-        // `SelectableMarkdownView.sizeThatFits` — so sub-pt float jitter from
-        // cell self-sizing doesn't repeatedly kick `refreshAttachmentViews`.
-        let widthDelta = abs(currentWidth - lastLayoutWidth)
-        if currentWidth > 0 && widthDelta > 0.5 {
-            lastLayoutWidth = currentWidth
+        // UAV may finish before the first layout of a new text view. Do not
+        // clear its caches again for that same width. Keep the existing width
+        // correction/recovery path when no attachment views were built yet.
+        if Self.consumeAttachmentWidthChange(
+            currentWidth,
+            lastWidth: &lastLayoutWidth,
+            attachmentWidth: lastUAVWidth,
+            hasAttachmentViews: !attachmentViews.isEmpty
+        ) {
+            AppLogger(category: "AttachHotPath").info("[WIDTH-REFRESH] tv=\(String(describing: ObjectIdentifier(self))) previous=\(previousLayoutWidth) current=\(currentWidth) uav=\(self.lastUAVWidth) views=\(self.attachmentViews.count)")
             // [RotationFix] On a real width change (rotation / size class), the
             // Coordinator's per-width size cache may hold a stale entry for
             // this width that was written before content settled (e.g. while

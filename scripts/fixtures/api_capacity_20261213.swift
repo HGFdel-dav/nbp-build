@@ -38,9 +38,12 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
     var hook: (() -> Void)?; var anchors: [String] = []
     struct Row {
         enum Role { case user, assistant, compactDivider, systemInfo }
+        enum ToolStatus { case success, failed(message: String), running, streaming(bytes: Int), cancelled }
+        struct Block { var toolUseId: String?; var toolStatus: ToolStatus? }
         let role: Role, id = UUID(), isQueued = false, isCompactedHistory = false
+        var blocks: [Block] = []
     }
-    let messages = [Row(role:.user), Row(role:.assistant), Row(role:.user)]
+    var messages = [Row(role:.user), Row(role:.assistant), Row(role:.user)]
     var agentHistory: [AgentMessage] = [
         AgentMessage(role:.user,parts:[.text("prior task")],dbMessageId:"older"),
         AgentMessage(role:.assistant,parts:[.toolUse(id:"old|item",name:"echo",input:[:])],dbMessageId:"old-call"),
@@ -50,6 +53,11 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
         AgentMessage(role:.assistant,parts:[.toolUse(id:"completed-tool",name:"echo",input:[:])],dbMessageId:"call"),
         AgentMessage(role:.user,parts:[.toolResult(id:"completed-tool",name:"echo",content:"stored-result",isError:false)],dbMessageId:"result")
     ]
+    struct CompactMarker { var version = 2; var lastCompactedMessageId: String? = nil }
+    var cachedLatestMarker: CompactMarker? = nil
+    var expectedAnchor = "completed-prefix"
+    var preserveRaw = false
+/* CAPACITY_PAIRING */
     func resolveCurrentEntry() -> TestEntry? { ProviderConfigStore.shared.e }
 /* CAPACITY_TARGET */
     func measureOutboundContextTokens(ratio: Double? = nil) -> Int { size }
@@ -58,7 +66,7 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
     func compactBefore(_ chatMessageId: UUID, includesBoundary: Bool = false,
                        allowDuringProcessing: Bool = false, explicitRawAnchor: String? = nil,
                        validity: (() -> Bool)? = nil, recoveryRun: ProviderTurnRun? = nil) async -> CompactionOutcome {
-        precondition(!includesBoundary && recoveryRun == nil && allowDuringProcessing && explicitRawAnchor == "completed-prefix")
+        precondition(!includesBoundary && recoveryRun == nil && allowDuringProcessing && explicitRawAnchor == expectedAnchor)
         precondition(chatMessageId == messages[1].id && validity?() == true)
         calls += 1; anchors.append(explicitRawAnchor!)
         await Task.yield(); hook?(); hook = nil
@@ -66,7 +74,11 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
         if outcome == .success && shrink {
             let end = agentHistory.firstIndex { $0.dbMessageId == explicitRawAnchor }!
             // Persisted summary replaces only the prefix, never the live tool pair.
-            agentHistory.replaceSubrange(...end, with: [AgentMessage(role:.assistant,parts:[.text("summary")],dbMessageId:"completed-prefix")])
+            if preserveRaw {
+                cachedLatestMarker = CompactMarker(lastCompactedMessageId: explicitRawAnchor)
+            } else {
+                agentHistory.replaceSubrange(...end, with: [AgentMessage(role:.assistant,parts:[.text("summary")],dbMessageId:"completed-prefix")])
+            }
             size = 90000
         }
         return outcome
@@ -87,7 +99,43 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
         do { try await vm.recoverContextCapacity(error,before:"first-user",taskBudget:budget,run:run); return nil }
         catch { return error }
     }
+    static func singleTurnRecovery() async {
+        func make() -> CapacityVM {
+            let vm = CapacityVM()
+            vm.messages = [CapacityVM.Row(role:.user),CapacityVM.Row(role:.assistant)]
+            vm.agentHistory = [AgentMessage(role:.user,parts:[.text("current user instruction")],dbMessageId:"first-user")]
+            for i in 0..<120 {
+                vm.agentHistory.append(AgentMessage(role:.assistant,parts:[.toolUse(id:"s-\(i)|item",name:"echo",input:[:])],dbMessageId:"call-\(i)"))
+                vm.agentHistory.append(AgentMessage(role:.user,parts:[.toolResult(id:"s-\(i)",name:"echo",content:"completed-\(i)",isError:false)],dbMessageId:"result-\(i)"))
+            }
+            vm.expectedAnchor = "result-116"; vm.preserveRaw = true
+            return vm
+        }
+        let error = ProviderContextCapacityRejection(message:"safe",limitTokens:320000)
+        do {
+            let vm=make(),run=ProviderTurnRun(),budget=ProviderTurnTaskBudget();vm.activeTurnRecoveryRun=run
+            let before=vm.agentHistory.map(\.dbMessageId)
+            let failure=await reject(vm,run,budget,error)
+            precondition(failure == nil && vm.calls==1 && vm.size==90000)
+            precondition(vm.cachedLatestMarker?.lastCompactedMessageId==vm.expectedAnchor && vm.agentHistory.map(\.dbMessageId)==before)
+            precondition(vm.agentHistory.suffix(6).compactMap(\.dbMessageId)==["call-117","result-117","call-118","result-118","call-119","result-119"])
+        }
+        do {
+            let vm=make(),run=ProviderTurnRun(),budget=ProviderTurnTaskBudget();vm.activeTurnRecoveryRun=run
+            vm.agentHistory.append(AgentMessage(role:.assistant,parts:[.toolUse(id:"pending",name:"echo",input:[:])],dbMessageId:"pending"))
+            let failure=await reject(vm,run,budget,error)
+            precondition(failure is ProviderContextCapacityRejection && vm.calls==0 && budget.takeRecovery())
+        }
+        do {
+            let vm=make(),run=ProviderTurnRun(),budget=ProviderTurnTaskBudget();vm.activeTurnRecoveryRun=run
+            vm.hook={vm.userDidCancel=true}
+            let failure=await reject(vm,run,budget,error)
+            precondition(failure is CancellationError && vm.calls==1 && vm.size==350000 && vm.cachedLatestMarker == nil)
+        }
+        print("CAPACITY_SINGLE_TURN_PASS cases=3")
+    }
     static func main() async {
+        await singleTurnRecovery()
         let specimens = [
           "服务商报错：HTTP 400: code=context_length_exceeded: type=invalid_request_error: 这个会话已经超过 27 万 token 的上限。输入 /compact 让 Codex 浓缩前文后继续，或 /new 换个新会话。想让它自动浓缩：config.toml 开头加 model_auto_compact_token_limit = 250000 再重启 Codex。说明 https://jarvisai.to/guide/#ctx | This conversation exceeds the context window (270k tokens per conversation). Type /compact or /new. https://jarvisai.to/guide/#ctx",
           "服务商报错：HTTP 400: code=context_length_exceeded: type=invalid_request_error: 本会话上下文已超过 32 万 token（单个会话上限），请输入 /compact 压缩后继续，或 /new 新开会话。想自动压缩：在 ~/.codex/config.toml 最上面加一行 model_auto_compact_token_limit = 300000，重启 Codex。教程：https://openminds.one/guide/ | Your input exceeds the context window of this model (320k-token limit per conversation): run /compact, or /new to start a new one. Guide: https://openminds.one/guide/"

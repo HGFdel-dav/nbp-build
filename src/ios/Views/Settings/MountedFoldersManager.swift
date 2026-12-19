@@ -119,6 +119,17 @@ enum MountActivationState: Equatable {
     }
 }
 
+/// Immutable, Sendable input to the blocking writability worker. Kept outside
+/// the @MainActor manager so its value and Equatable conformance are nonisolated.
+private struct WritabilityRefreshTarget: Equatable, Sendable {
+    let id: UUID
+    let name: String
+    let bookmark: Data
+    let userAllowWrite: Bool
+    let url: URL
+    let revision: UUID
+}
+
 /// Singleton that owns mount metadata + active security scopes.
 ///
 /// All mutating operations are main-actor-isolated; read access (`list`,
@@ -331,33 +342,110 @@ final class MountedFoldersManager {
     func setUserAllowWrite(id: UUID, to allow: Bool) {
         guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
         guard entries[idx].userAllowWrite != allow else { return }
+        invalidateWritabilityRefresh(id: id)
         entries[idx].userAllowWrite = allow
         save()
         pushExternalMountSnapshot()
         mountLog.info("user allow-write for '\(entries[idx].name)' -> \(allow)")
     }
 
-    /// Re-probe the writability of a mount (useful if the user changed
-    /// permissions on the source folder in another app). Updates `isWritable`
-    /// and re-pushes the snapshot so iSH rebinds with the new mode.
-    func refreshWritability(id: UUID) {
-        guard let idx = entries.firstIndex(where: { $0.id == id }),
-              let url = activeURLs[id] else { return }
-        let writable = Self.probeWritable(at: url)
-        if entries[idx].isWritable != writable {
-            entries[idx].isWritable = writable
-            save()
-            pushExternalMountSnapshot()
-            mountLog.info("refreshed writability for '\(entries[idx].name)' -> \(writable ? "R/W" : "read-only")")
+    // MARK: - Writability refresh
+
+    private var writabilityRefreshTask: Task<Void, Never>?
+    private var inFlightWritabilityTarget: WritabilityRefreshTarget?
+    private var pendingWritabilityRefreshes: [UUID: WritabilityRefreshTarget] = [:]
+    /// Includes completed targets until the whole pass drains, so foreground
+    /// re-entry cannot keep re-queueing fast mounts ahead of a slow one.
+    private var joinedWritabilityRefreshes: [UUID: WritabilityRefreshTarget] = [:]
+    private var writabilityRevisions: [UUID: UUID] = [:]
+
+    private func writabilityTarget(for id: UUID) -> WritabilityRefreshTarget? {
+        guard let entry = entries.first(where: { $0.id == id }),
+              let url = activeURLs[id] else { return nil }
+        let revision = writabilityRevisions[id] ?? UUID()
+        writabilityRevisions[id] = revision
+        return WritabilityRefreshTarget(
+            id: id, name: entry.name, bookmark: entry.bookmark,
+            userAllowWrite: entry.userAllowWrite, url: url, revision: revision
+        )
+    }
+
+    /// Config changes cancel the result, NOT the occupied worker slot: a
+    /// synchronous FileProvider IPC cannot be interrupted by Task.cancel().
+    /// A fresh revision also rejects rename/permission/URL changes and ABA
+    /// changes (changed away and back before the old probe returned).
+    private func invalidateWritabilityRefresh(id: UUID) {
+        writabilityRevisions[id] = UUID()
+        pendingWritabilityRefreshes.removeValue(forKey: id)
+        joinedWritabilityRefreshes.removeValue(forKey: id)
+        if inFlightWritabilityTarget?.id == id {
+            writabilityRefreshTask?.cancel()
         }
     }
 
-    /// Re-probe all active mounts. Called when the app returns to foreground
-    /// so stale read-only state is corrected.
+    /// Re-probe a mount without blocking the main actor. Manual and foreground
+    /// requests join the same pass, as concurrent ensureActivated callers do.
+    func refreshWritability(id: UUID) {
+        guard let target = writabilityTarget(for: id),
+              joinedWritabilityRefreshes[id] != target else { return }
+        joinedWritabilityRefreshes[id] = target
+        pendingWritabilityRefreshes[id] = target
+        startNextWritabilityRefreshIfNeeded()
+    }
+
+    /// Coalesce foreground re-entry; never replace a still-running IPC with
+    /// another worker. The queue holds at most one current request per mount.
     func refreshAllWritability() {
         for entry in entries {
             refreshWritability(id: entry.id)
         }
+    }
+
+    private func startNextWritabilityRefreshIfNeeded() {
+        guard writabilityRefreshTask == nil else { return }
+        while let target = pendingWritabilityRefreshes.values.first {
+            pendingWritabilityRefreshes.removeValue(forKey: target.id)
+            guard writabilityTarget(for: target.id) == target else { continue }
+            inFlightWritabilityTarget = target
+            writabilityRefreshTask = Task.detached(priority: .utility) { [weak self] () -> Void in
+                let writable = Self.probeWritabilityWithScope(at: target.url)
+                // Always finish, even on cancellation, to release the slot
+                // only AFTER the synchronous probe and its scope have ended.
+                await self?.finishWritabilityRefresh(target: target, writable: writable)
+            }
+            return
+        }
+        joinedWritabilityRefreshes.removeAll()
+    }
+
+    private func finishWritabilityRefresh(target: WritabilityRefreshTarget, writable: Bool?) {
+        guard inFlightWritabilityTarget == target else { return }
+        defer {
+            inFlightWritabilityTarget = nil
+            writabilityRefreshTask = nil
+            startNextWritabilityRefreshIfNeeded()
+        }
+        guard !Task.isCancelled, let writable,
+              writabilityTarget(for: target.id) == target,
+              let idx = entries.firstIndex(where: { $0.id == target.id }),
+              entries[idx].isWritable != writable else { return }
+        entries[idx].isWritable = writable
+        save()
+        pushExternalMountSnapshot()
+        mountLog.info("refreshed writability for '\(entries[idx].name)' -> \(writable ? "R/W" : "read-only")")
+    }
+
+    /// Own an additional security scope for the entire synchronous call, so
+    /// removing a mount can release its lifetime scope without revoking this
+    /// worker's access mid-probe. Scope failure/cancellation is inconclusive;
+    /// keep the previous permission instead of silently making it read-only.
+    nonisolated private static func probeWritabilityWithScope(at url: URL) -> Bool? {
+        guard !Task.isCancelled,
+              url.startAccessingSecurityScopedResource() else { return nil }
+        defer { url.stopAccessingSecurityScopedResource() }
+        guard !Task.isCancelled else { return nil }
+        let writable = probeWritable(at: url)
+        return Task.isCancelled ? nil : writable
     }
 
     /// Rename a mount. Stops old symlink, creates new one.
@@ -367,6 +455,7 @@ final class MountedFoldersManager {
         guard isNameAvailable(name, excludingId: id) else { throw AddError.nameTaken }
         guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
         let oldName = entries[idx].name
+        invalidateWritabilityRefresh(id: id)
         entries[idx].name = name
         save()
         // Remove old symlink; recreate all.
@@ -379,6 +468,8 @@ final class MountedFoldersManager {
     func remove(id: UUID) {
         guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
         let entry = entries[idx]
+        invalidateWritabilityRefresh(id: id)
+        writabilityRevisions.removeValue(forKey: id)
 
         if let url = activeURLs[id] {
             url.stopAccessingSecurityScopedResource()
@@ -638,6 +729,7 @@ final class MountedFoldersManager {
             mountLog.warning("activate '\(entry.name)' [\(idPrefix)] scope denied for \(url.path) — bookmark resolved but startAccessingSecurityScopedResource() returned false")
             return
         }
+        invalidateWritabilityRefresh(id: entry.id)
         activeURLs[entry.id] = url
 
         if stale {
@@ -710,6 +802,7 @@ final class MountedFoldersManager {
                     // Drop from activeURLs so the next push excludes this
                     // entry — better to surface "unavailable" than to bind
                     // an empty path and let the shell return nothing.
+                    manager.invalidateWritabilityRefresh(id: id)
                     if let dropped = manager.activeURLs.removeValue(forKey: id) {
                         dropped.stopAccessingSecurityScopedResource()
                     }
@@ -918,6 +1011,7 @@ final class MountedFoldersManager {
             return state
         }
 
+        invalidateWritabilityRefresh(id: entry.id)
         activeURLs[entry.id] = url
 
         if stale {

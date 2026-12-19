@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "path": "src/ios/Views/Providers/UnifiedModelPicker.swift",
+  "baseline_commit": "5f74dca86480ab6bf7c840d7ea10b6beb92ce544",
+  "masked_before_sha256": "86d1255602cfb80aa9ee14d91b8b8d5aa77d2d1e5b1a27b38193eedf3ed53820",
+  "masked_after_sha256": "972026d9f65caf225d9ffe29d95671cb311c8c503b28051bb605f7d5eaf374fa",
+  "hunks": [
+    {
+      "name": "Combine import",
+      "before": "import SwiftUI\nimport AVFoundation\n",
+      "after": "import SwiftUI\nimport AVFoundation\nimport Combine\n",
+      "before_sha256": "b9718d640eb6848408a16a404080ea5cfe464c353223fa5ac512bda1a524ef2f",
+      "after_sha256": "d58c3c2628d02ac7ab8ff5e3e46e90e087c64e77d3e9ef00ae7e3060accca86a"
+    },
+    {
+      "name": "Scoped badge",
+      "before": "@MainActor private struct SessionPickerQuotaBadge: View {\n    let scope: ProviderQuotaRowProjectionLoader.Scope\n    let inHeader: Bool\n    @StateObject private var loader = ProviderQuotaRowProjectionLoader()\n    @State private var visible = false\n    private let quotaService = ProviderQuotaService.shared\n\n    init(scope: ProviderQuotaRowProjectionLoader.Scope, inHeader: Bool) {\n        self.scope = scope\n        self.inHeader = inHeader\n    }\n\n    private func project() {\n        guard visible else { return }\n        loader.project(scope: scope, quotaRevision: quotaService.revision)\n    }\n\n    var body: some View {\n        ZStack {\n            if let q = loader.value(for: scope) {\n                let tint: Color = q.kind == .balance ? (q.highlighted ? .yellow : .green) : .secondary\n                Text(q.displayText)\n                    .font(inHeader ? .system(size: 10.5, weight: .medium) : .caption2.weight(.medium))\n                    .foregroundStyle(tint)\n                    .padding(.horizontal, inHeader ? 6 : 5)\n                    .padding(.vertical, inHeader ? 2 : 1)\n                    .background(q.kind == .balance ? tint.opacity(0.16) : Color(UIColor.tertiarySystemFill))\n                    .clipShape(Capsule())\n                    .textCase(nil)\n            }\n        }\n        .onAppear { visible = true; project() }\n        .onDisappear { visible = false; loader.cancel() }\n        .onChange(of: scope) { _ in project() }\n        .onReceive(quotaService.$revision.receive(on: DispatchQueue.main)) { _ in project() }\n        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)\n            .receive(on: DispatchQueue.main)) { _ in project() }\n    }\n}",
+      "after": "@MainActor private struct SessionPickerQuotaBadge: View {\n    let scope: ProviderQuotaRowProjectionLoader.Scope\n    let inHeader: Bool\n    @StateObject private var loader = ProviderQuotaRowProjectionLoader()\n    @State private var visible = false\n    @State private var lastThreshold = ProviderQuotaService.lowThresholdUSD\n    private let quotaService = ProviderQuotaService.shared\n\n    init(scope: ProviderQuotaRowProjectionLoader.Scope, inHeader: Bool) {\n        self.scope = scope\n        self.inHeader = inHeader\n    }\n\n    private func project() {\n        guard visible else { return }\n        loader.project(scope: scope, quotaRevision: quotaService.displayRevision(for: scope.instanceId))\n    }\n\n    var body: some View {\n        ZStack {\n            if let q = loader.value(for: scope) {\n                let tint: Color = q.kind == .balance ? (q.highlighted ? .yellow : .green) : .secondary\n                Text(q.displayText)\n                    .font(inHeader ? .system(size: 10.5, weight: .medium) : .caption2.weight(.medium))\n                    .foregroundStyle(tint)\n                    .padding(.horizontal, inHeader ? 6 : 5)\n                    .padding(.vertical, inHeader ? 2 : 1)\n                    .background(q.kind == .balance ? tint.opacity(0.16) : Color(UIColor.tertiarySystemFill))\n                    .clipShape(Capsule())\n                    .textCase(nil)\n            }\n        }\n        .onAppear { visible = true; project() }\n        .onDisappear { visible = false; loader.cancel() }\n        .onChange(of: scope) { _ in project() }\n        .onReceive(NotificationCenter.default.publisher(for: ProviderQuotaService.displayDidChange)\n            .receive(on: DispatchQueue.main)) { note in\n            guard note.object == nil || note.object as? String == scope.instanceId else { return }\n            project()\n        }\n        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)\n            .receive(on: DispatchQueue.main)) { _ in\n            let current = ProviderQuotaService.lowThresholdUSD\n            guard current != lastThreshold else { return }\n            lastThreshold = current\n            project()\n        }\n    }\n}",
+      "before_sha256": "a342238e37b930a083e8e7f824a20a61017c0c791d191eb53110defa571d09e4",
+      "after_sha256": "9f7a5a72c8638320295a775ed64ac4f64210662b483f137c757d670fca905e66"
+    },
+    {
+      "name": "Legacy publisher",
+      "before": "    @State private var legacyQuotaRevision = 0\n",
+      "after": "    @State private var legacyQuotaRevision = 0\n    /// Keep the legacy picker refresh path without subscribing session pickers\n    /// to the global stream. Session badges consume scoped post-commit notices.\n    private var legacyQuotaChanges: AnyPublisher<Int, Never> {\n        if config.useSessionDisplaySnapshots {\n            return Empty<Int, Never>().eraseToAnyPublisher()\n        }\n        return quotaService.$revision.receive(on: DispatchQueue.main).eraseToAnyPublisher()\n    }\n",
+      "before_sha256": "958ad7e1d33b37b9afd0c3ddccfc8737b220b90f61e7abac5a0495097d4dd5f7",
+      "after_sha256": "8e2326e47fcb6c9f801d0f3b2be46af9a21e543a17d12e23c81853ca0579be2b"
+    },
+    {
+      "name": "Deferred quota warm",
+      "before": "        .onAppear {\n            // [T-picker-cache-first] Cache read is synchronous, so a warm open\n            // already has its rows on this first frame; the rebuild is deferred.\n            loadSections()\n            seedCollapse()\n            SystemVoiceCatalog.startObservingVoiceChanges()\n            // [T-115-quota] Warm the quota cache for every configured instance\n            // (missing entries only; results cached 5 min).\n            quotaService.refreshAllIfNeeded(instances: store.instances)\n            if config.useSessionDisplaySnapshots {\n                sessionCredentialGeneration = ProviderRowCredentialCache.shared.generation\n            }\n        }\n",
+      "after": "        .onAppear {\n            // [T-picker-cache-first] Cache read is synchronous, so a warm open\n            // already has its rows on this first frame; the rebuild is deferred.\n            loadSections()\n            seedCollapse()\n            SystemVoiceCatalog.startObservingVoiceChanges()\n            if config.useSessionDisplaySnapshots {\n                sessionCredentialGeneration = ProviderRowCredentialCache.shared.generation\n            }\n        }\n        .task {\n            // [T-115-quota] Defer quota warm until after the initial presentation.\n            // The service retains its existing TTL and request scheduling.\n            try? await Task.sleep(nanoseconds: 350_000_000)\n            guard !Task.isCancelled else { return }\n            quotaService.refreshAllIfNeeded(instances: store.instances)\n        }\n",
+      "before_sha256": "fa69bf76aa4612e2cab8ce37482d12bd35ad5120eddee677d8b481242002c5b0",
+      "after_sha256": "8a9fd925e2007c1c29fbb89a5ea6000160746d3a5f1dc90fb574cb51b7436a31"
+    },
+    {
+      "name": "Legacy subscription",
+      "before": ".onReceive(quotaService.$revision.receive(on: DispatchQueue.main)) { revision in",
+      "after": ".onReceive(legacyQuotaChanges) { revision in",
+      "before_sha256": "6c3b044249e7a6a4b49716afe30a771b4a7330e49d0c48f267f6672ef73b04bc",
+      "after_sha256": "1693ef28f2258afe11cd130bfc32562f974a3df752a32170441e627d502e2d94"
+    }
+  ]
+}
