@@ -587,8 +587,33 @@ class TransportTests(unittest.TestCase):
             self.host.download_artifact(dict(id=81,size=len(data),sha256=tx.digest(data)), target)
             self.assertEqual(target.read_bytes(), data)
         self.assertTrue(self.requests[0].has_header('Authorization'))
+        self.assertEqual(self.requests[0].get_header('Accept'), 'application/vnd.github+json')
         self.assertFalse(self.requests[1].has_header('Authorization'))
+        self.assertEqual(self.requests[1].get_header('Accept'), 'application/octet-stream')
         self.assertEqual([r.get_method() for r in self.requests], ['GET','GET'])
+
+    def test_artifact_direct_200_body_uses_json_accept_and_verifies(self):
+        data=b'direct archive bytes'
+        self.opener([Response(data)])
+        with tempfile.TemporaryDirectory() as root:
+            target=Path(root)/'evidence.zip'
+            self.host.download_artifact(dict(id=82,size=len(data),sha256=tx.digest(data)), target)
+            self.assertEqual(target.read_bytes(), data)
+        self.assertEqual(len(self.requests), 1)
+        self.assertTrue(self.requests[0].has_header('Authorization'))
+        self.assertEqual(self.requests[0].get_header('Accept'), 'application/vnd.github+json')
+
+    def test_artifact_415_fails_closed_without_cdn_followup(self):
+        body=b'{"message":"Unsupported Accept header"}'
+        self.opener([Response(body, status=415)])
+        with tempfile.TemporaryDirectory() as root:
+            target=Path(root)/'evidence.zip'
+            with self.assertRaisesRegex(ValueError, 'artifact GET refused'):
+                self.host.download_artifact(dict(id=82,size=100,sha256='a'*64), target)
+            self.assertFalse(target.exists())
+        self.assertEqual(len(self.requests), 1)
+        self.assertTrue(self.requests[0].has_header('Authorization'))
+        self.assertEqual(self.requests[0].get_header('Accept'), 'application/vnd.github+json')
 
 
 if __name__ == '__main__':

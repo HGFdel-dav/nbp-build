@@ -369,7 +369,10 @@ class Host:
         target = Path(target)
         p.need(not os.path.lexists(target), 'artifact target already exists')
         url = f'https://api.github.com/repos/{PUBLIC}/actions/artifacts/{meta["id"]}/zip'
-        with self._request(url, auth=True) as r:
+        # GitHub's Actions artifact archive endpoint requires the JSON media
+        # type even though the response redirects to a ZIP download. Keep the
+        # fresh CDN request below unauthenticated with the binary default.
+        with self._request(url, auth=True, accept='application/vnd.github+json') as r:
             p.need(r.status in (200, 302), 'artifact GET refused')
             location = r.headers.get('Location', '') if r.status == 302 else None
             if location is None:
