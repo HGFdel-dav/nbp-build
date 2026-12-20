@@ -513,6 +513,58 @@ enum RcloneRemoteStore {
         return all[i]
     }
 
+    private enum EditError: LocalizedError {
+        case changed, unreadable, notSaved, rollback
+        var errorDescription: String? {
+            switch self {
+            case .changed: return "目标配置已经变化。请返回并重新打开。"
+            case .unreadable: return "无法读取现有连接凭据，没有修改。"
+            case .notSaved: return "新配置未通过验证，已保留原连接。"
+            case .rollback: return "无法确认原连接已恢复，请检查目标配置。"
+            }
+        }
+    }
+
+    private static func checkedSecret(_ name: String) throws -> String? {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService, kSecAttrAccount as String: name,
+            kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &value)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = value as? Data,
+              let text = String(data: data, encoding: .utf8) else { throw EditError.unreadable }
+        return text
+    }
+
+    static func verifiedEdit(_ original: Remote, fields: [String: String], newSecret: String?) async throws -> Remote {
+        let name = original.name
+        guard remote(named: name) == original else { throw EditError.changed }
+        let prior = try checkedSecret(name)
+        guard let updated = try update(name: name, newParams: fields, newSecret: newSecret) else { throw EditError.changed }
+        do {
+            let expected = newSecret ?? prior
+            guard try checkedSecret(name) == (expected == "" ? nil : expected) else { throw EditError.notSaved }
+            await syncToRcloneAndWait()
+            guard remote(named: name) == updated else { throw EditError.changed }
+            try Task.checkCancellation()
+            try await Task.detached(priority: .userInitiated) { () throws -> Void in
+                _ = try RcloneBridge.rpc("operations/list", ["fs": RcloneRemoteStore.fsSpec(for: updated), "remote": updated.path])
+            }.value
+            try Task.checkCancellation()
+            guard remote(named: name) == updated else { throw EditError.changed }
+            return updated
+        } catch {
+            guard remote(named: name) == updated else { throw EditError.changed }
+            var rollback = original.params
+            for key in fields.keys where original.params[key] == nil { rollback[key] = "" }
+            guard let restored = try update(name: name, newParams: rollback, newSecret: newSecret == nil ? nil : (prior ?? "")),
+                  restored.params == original.params, try checkedSecret(name) == prior else { throw EditError.rollback }
+            await syncToRcloneAndWait()
+            throw EditError.notSaved
+        }
+    }
+
     static func setEnabled(_ name: String, _ on: Bool) {
         var all = remotes
         guard let i = all.firstIndex(where: { $0.name == name }) else { return }

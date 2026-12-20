@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 435,
+  "build": 436,
   "publication_allowed": false,
-  "reason": "435 public builder remains build-and-verify only. The separate trusted private cloud controller verifies existing original bytes and publishes the private feed; no install."
+  "reason": "436 build jobs remain read-only and build-and-verify only. Only the existing trusted same-repository publish job may publish verified original bytes to HGFdel-dav/nbp-build beta-latest after a separately authorized successful build. Local preparation does not trigger CI, publication or installation."
 }

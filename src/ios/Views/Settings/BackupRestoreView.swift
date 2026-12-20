@@ -20,6 +20,7 @@ struct BackupRestoreView: View {
     var initialPackageURL: URL?
     /// True when hosted inside `BackupAndRestoreView`, which owns the title.
     var embedded = false
+    var isVisible = true
 
     @State private var packageURL: URL?
     /// A copy we own. A URL from the document picker is security-scoped and
@@ -119,7 +120,10 @@ struct BackupRestoreView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Items from the backup are merged into your existing data. Nothing is deleted, and anything you've changed more recently is kept.")
+            Text("备份将与本机数据合并，保留本机独有项目。")
+            if selected.contains(.providers) {
+                Text("同一服务商和模型的设置以备份为准，同名模型组将合并。服务商身份或服务器地址冲突时会停止该分类。")
+            }
             if selected.contains(.providers) {
                 Text("Different API keys in the backup will replace those on this device. Empty or invalid backup values never clear an existing key.")
             }
@@ -127,6 +131,9 @@ struct BackupRestoreView: View {
         .onAppear {
             remotes = RcloneRemoteStore.remotes
             if let initialPackageURL, packageURL == nil { load(initialPackageURL) }
+        }
+        .onChange(of: isVisible) { visible in
+            if visible { remotes = RcloneRemoteStore.remotes }
         }
     }
 
@@ -522,17 +529,36 @@ struct BackupRestoreView: View {
         .foregroundStyle(.orange)
     }
 
+    private func restoreReasons(_ c: BackupImporter.CategoryReport) -> [String] {
+        let reasons: [(Int, String)] = [
+            (c.skippedRunning, "个会话正在运行，未覆盖其消息和文件"),
+            (c.localNewer, "项本机记录较新或相同，已保留"),
+            (c.missingParent, "项找不到所属会话，未恢复"),
+            (c.unsafePaths, "条文件路径或索引标识无效，已拒绝"),
+            (c.failedWrites, "个文件或目录无法写入"),
+            (c.sourceUnreadable, "个文件在制作备份时无法读取"),
+            (c.envWithoutValue, "个变量只有名称，需重新填写值"),
+            (c.unreadable, "项无法解码、验证或安全写入")
+        ]
+        return reasons.compactMap { amount, text in
+            amount > 0 ? "\(displayNameRaw(c.category))：\(amount) \(text)" : nil
+        }
+    }
+
     private func reportSection(_ r: BackupImporter.Report) -> some View {
         Section {
             LabeledContent("Restored", value: "\(r.totalImported)")
             if r.totalUpdated > 0 { LabeledContent("Updated", value: "\(r.totalUpdated)") }
             // "Skipped" is the expected outcome for anything already present,
             // so it is labelled as such rather than looking like a failure.
-            LabeledContent("Already up to date", value: "\(r.totalSkipped)")
+            LabeledContent("已跳过或保留本机", value: "\(r.totalSkipped)")
+            ForEach(r.warnings.indices, id: \.self) { index in
+                restoreNotice(Text(verbatim: r.warnings[index]))
+            }
             if r.totalUnreadable > 0 {
                 LabeledContent("Unreadable", value: "\(r.totalUnreadable)")
             }
-            let credsRestored = r.categories.reduce(0) { $0 + $1.credentialsRestored }
+            let credsRestored = r.categories.reduce(0) { $0 + $1.apiKeysRestored }
             if credsRestored > 0 {
                 LabeledContent("API keys restored", value: "\(credsRestored)")
             }
@@ -550,6 +576,9 @@ struct BackupRestoreView: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                 } else {
+                    ForEach(restoreReasons(c), id: \.self) { reason in
+                        restoreNotice(Text(verbatim: reason))
+                    }
                     // Was `.secondary`, which made a real gap look like fine print.
                     if c.sizeSkippedInPackage > 0 {
                         restoreNotice(Text("\(displayNameRaw(c.category)): \(c.sizeSkippedInPackage) file(s) weren't in the backup (size limit)"))
@@ -581,14 +610,16 @@ struct BackupRestoreView: View {
                 restoreNotice(Text("Rolled back: \(r.rolledBack.joined(separator: ", "))"))
             }
         } header: {
-            Text("Restore Complete")
+            if r.categories.contains(where: { $0.failed != nil || $0.failedWrites > 0 || $0.unreadable > 0 || $0.unsafePaths > 0 }) || !r.warnings.isEmpty {
+                Text("恢复结束，部分项目未恢复")
+            } else { Text("Restore Complete") }
         } footer: {
-            if let prov = r.categories.first(where: { $0.category == BackupCategory.providers.rawValue }) {
-                if prov.credentialsRestored > 0 {
+            if let prov = r.categories.first(where: { $0.category == BackupCategory.providers.rawValue }), prov.failed == nil {
+                if prov.apiKeysRestored > 0 {
                     Text("API keys were restored for \(prov.credentialsRestored) provider(s) along with their settings. Where a key in the backup differed, it replaced the key on this device. OAuth logins may still need to be renewed if their tokens have expired.")
-                } else if prov.credentialsKept > 0 {
+                } else if prov.apiKeysKept > 0 {
                     Text("Your existing API keys were kept — the backup's keys matched credentials already on this device, so nothing needed to be overwritten.")
-                } else if prov.unreadable == 0 {
+                } else if prov.unreadable == 0 && prov.credentialsRestored == 0 && prov.credentialsKept == 0 {
                     Text("This backup was created without API keys, so restored providers have no credentials — enter each API key or sign in again before use.")
                 }
                 if prov.apiKeysFailed > 0 {
@@ -1410,7 +1441,7 @@ struct ServerPackageListView: View {
         // this and this screen did not, so a remote that had been edited (or
         // added in this launch) could be listed against stale config — an
         // empty list or an auth error on a server that is perfectly fine.
-        RcloneRemoteStore.syncToRclone()
+        await RcloneRemoteStore.syncToRcloneAndWait()
         do {
             // rclone RPCs are blocking — keep them off the main actor.
             let found = try await Task.detached(priority: .userInitiated) {

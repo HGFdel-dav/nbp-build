@@ -60,6 +60,8 @@ jobs:
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_public_gecko_pipeline.py
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_app_workflow.py
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_single_repo_workflow.py
+          python3 -B scripts/test_priority_six_local_20261220.py
+          "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_priority_six_ci_436.py
           python3 scripts/ci_select_tests.py --linux-preflight
   build:
     needs: [preflight-linux]
@@ -114,6 +116,12 @@ jobs:
       - name: Verify private in-app update implementation
         if: env.APP_MODE == 'build'
         run: python3 -B scripts/test_single_repo_updater.py --require-native
+      - name: Verify first-six native recovery and secret-decoding policies
+        if: env.APP_MODE == 'build'
+        run: |
+          set -euo pipefail
+          python3 -B scripts/test_priority_six_local_20261220.py --require-native --emit-native ci-evidence/priority-six/main.swift --result ci-evidence/priority-six/native.json
+          "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_priority_six_ci_436.py
       - name: Fail fast on native music monitor runtime
         if: env.APP_MODE == 'build'
         run: python3 scripts/test_minisight_music_monitor_20261116.py --require-native

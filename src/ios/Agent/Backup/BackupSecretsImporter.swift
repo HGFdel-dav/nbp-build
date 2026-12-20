@@ -61,7 +61,7 @@ enum BackupSecretsImporter {
         // section is not. Validate before any credential is changed.
         let data = try Data(contentsOf: file)
         let secrets = try JSONDecoder().decode(BackupSecrets.self, from: data)
-        guard var result = restore(from: root) else {
+        guard var result = restore(from: root, includeEnvironment: false) else {
             throw NSError(domain: "BackupCredentialRestore", code: 1)
         }
         for secret in secrets.providers {
@@ -117,7 +117,8 @@ enum BackupSecretsImporter {
     /// which is the normal case for a "share copy" export (§3.3).
     @MainActor
     static func restore(from root: URL,
-                        apiKeyPolicy: BackupAPIKeyRestorePolicy = .useBackup) -> Result? {
+                        apiKeyPolicy: BackupAPIKeyRestorePolicy = .useBackup,
+                        includeEnvironment: Bool = true) -> Result? {
         let url = root.appendingPathComponent("secrets.json")
         guard let data = try? Data(contentsOf: url) else { return nil }
         guard let secrets = try? JSONDecoder().decode(BackupSecrets.self, from: data) else {
@@ -220,7 +221,7 @@ enum BackupSecretsImporter {
             }
         }
 
-        for e in secrets.envVars {
+        for e in secrets.envVars where includeEnvironment {
             guard let value = decode(e.value) else { continue }
             if EnvVarStore.loadValueSync(forKey: e.name) == nil {
                 EnvVarStore.saveValueSync(value, forKey: e.name)

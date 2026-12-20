@@ -29,6 +29,7 @@ struct BackupDestinationDetailView: View {
     @State private var testOK = false
     @State private var packages: [RcloneTransfer.RemotePackage] = []
     @State private var isLoadingPackages = false
+    @State private var packageGeneration = UUID()
     /// Live copy of the remote, so edits are reflected without leaving.
     @State private var edited: RcloneRemoteStore.Remote?
     @State private var showRename = false
@@ -79,12 +80,23 @@ struct BackupDestinationDetailView: View {
         } message: {
             Text("Letters, numbers, - and _ only.")
         }
-        .sheet(isPresented: $showConnectionEditor) {
+        .sheet(isPresented: $showConnectionEditor, onDismiss: {
+            // A rollback uses a fresh rclone revision. Do not keep testing the old section.
+            if let active = activeRemote, let latest = RcloneRemoteStore.remote(named: active.name), latest != active {
+                edited = latest
+                testResult = nil
+                onChanged()
+                Task { await loadPackages(latest) }
+            }
+        }) {
             if let r = activeRemote {
                 RcloneConnectionEditor(remote: r) { updated in
                     showConnectionEditor = false
                     edited = updated
+                    testResult = nil
+                    packages = []
                     onChanged()
+                    if let updated { Task { await loadPackages(updated) } }
                 }
             }
         }
@@ -155,7 +167,7 @@ struct BackupDestinationDetailView: View {
         isDeleting = true
         defer { isDeleting = false }
         do {
-            RcloneRemoteStore.syncToRclone()
+            await RcloneRemoteStore.syncToRcloneAndWait()
             try await Task.detached(priority: .utility) {
                 try RcloneTransfer.deletePackage(pkg, from: r)
             }.value
@@ -311,7 +323,7 @@ struct BackupDestinationDetailView: View {
             // states its current value, right beside the control, and the
             // section keeps one row per action.
             Button {
-                Task { await test(r) }
+                Task { await test(current) }
             } label: {
                 HStack {
                     Label {
@@ -404,14 +416,16 @@ struct BackupDestinationDetailView: View {
             }
         }
 
-        .task { await loadPackages(r) }
+        .task { await loadPackages(current) }
     }
 
     private func rename(_ r: RcloneRemoteStore.Remote) {
         errorText = nil
         do {
             edited = try RcloneRemoteStore.update(name: r.name, newName: draftName)
+            testResult = nil
             onChanged()
+            if let edited { Task { await loadPackages(edited) } }
         } catch {
             errorText = error.localizedDescription
         }
@@ -420,6 +434,7 @@ struct BackupDestinationDetailView: View {
     private func applyPath(_ r: RcloneRemoteStore.Remote, _ path: String) {
         errorText = nil
         do {
+            testResult = nil
             edited = try RcloneRemoteStore.update(name: r.name, newPath: path)
             onChanged()
             Task { await loadPackages(edited ?? r) }
@@ -494,28 +509,43 @@ struct BackupDestinationDetailView: View {
         isTesting = true
         testResult = nil
         defer { isTesting = false }
-        RcloneRemoteStore.syncToRclone()
+        await RcloneRemoteStore.syncToRcloneAndWait()
         do {
             _ = try await Task.detached(priority: .userInitiated) {
                 try RcloneBridge.rpc("operations/list",
                                      ["fs": RcloneRemoteStore.fsSpec(for: r),
                                       "remote": r.path])
             }.value
+            guard activeRemote == r, !Task.isCancelled else { return }
             testOK = true
             testResult = AppLocalized("Connected.")
         } catch {
+            guard activeRemote == r, !Task.isCancelled else { return }
             testOK = false
             testResult = error.localizedDescription
         }
     }
 
     private func loadPackages(_ r: RcloneRemoteStore.Remote) async {
+        guard activeRemote == r else { return }
+        let generation = UUID()
+        packageGeneration = generation
+        packages = []
         isLoadingPackages = true
-        defer { isLoadingPackages = false }
-        RcloneRemoteStore.syncToRclone()
-        packages = (try? await Task.detached(priority: .utility) {
-            try RcloneTransfer.listPackages(remote: r)
-        }.value) ?? []
+        defer { if packageGeneration == generation { isLoadingPackages = false } }
+        await RcloneRemoteStore.syncToRcloneAndWait()
+        guard !Task.isCancelled, activeRemote == r, packageGeneration == generation else { return }
+        do {
+            let result = try await Task.detached(priority: .utility) {
+                try RcloneTransfer.listPackages(remote: r)
+            }.value
+            guard !Task.isCancelled, activeRemote == r, packageGeneration == generation else { return }
+            packages = result
+        } catch {
+            if !Task.isCancelled, activeRemote == r, packageGeneration == generation {
+                errorText = error.localizedDescription
+            }
+        }
     }
 
     private func detail(for p: RcloneTransfer.RemotePackage) -> String {
@@ -816,6 +846,8 @@ struct RcloneConnectionEditor: View {
                     }
                 }
             }
+            .disabled(isTesting)
+            .interactiveDismissDisabled(isTesting)
             .navigationTitle("Edit Connection")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -831,6 +863,7 @@ struct RcloneConnectionEditor: View {
                 }
             }
             .onAppear { values = remote.params }
+            .disabled(isTesting)
         }
     }
 
@@ -845,28 +878,19 @@ struct RcloneConnectionEditor: View {
         errorText = nil
         defer { isTesting = false }
 
-        let previousParams = remote.params
         do {
-            let updated = try RcloneRemoteStore.update(
-                name: remote.name,
-                newParams: values,
+            guard let current = RcloneRemoteStore.remote(named: remote.name),
+                  current.backend == remote.backend, current.params == remote.params,
+                  current.path == remote.path else {
+                errorText = "目标配置已经变化，请重新打开。"
+                return
+            }
+            let updated = try await RcloneRemoteStore.verifiedEdit(current, fields: values,
                 newSecret: clearSecret ? "" : (secret.isEmpty ? nil : secret))
-            guard let updated else { dismiss(); return }
-
-            _ = try await Task.detached(priority: .userInitiated) {
-                try RcloneBridge.rpc("operations/list", [
-                    "fs": RcloneRemoteStore.fsSpec(for: updated),
-                    "remote": updated.path,
-                ])
-            }.value
             onSaved(updated)
             dismiss()
         } catch {
-            // Roll the connection fields back; the secret is left as typed
-            // because re-entering it is the more likely intent after a
-            // failure, and it cannot be read back to restore anyway.
-            _ = try? RcloneRemoteStore.update(name: remote.name, newParams: previousParams)
-            errorText = AppLocalized("Couldn't connect with these settings, so they weren't saved. \(error.localizedDescription)")
+            errorText = error.localizedDescription
         }
     }
 

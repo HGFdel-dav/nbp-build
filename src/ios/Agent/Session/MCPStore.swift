@@ -419,6 +419,14 @@ final class MCPStore: ObservableObject {
         noteSyncedLocalChange(names: [server.id])
     }
 
+    func matchesSavedAuthorization(_ config: MCPServerConfig) -> Bool {
+        guard config.isHTTP, let oauth = config.oauth,
+              let data = try? Data(contentsOf: serversFileURL),
+              let disk = try? JSONDecoder().decode(ServersFile.self, from: data),
+              let entry = disk.mcpServers[config.id] else { return false }
+        return entry.url == config.url && entry.oauth == oauth
+    }
+
     func update(_ server: MCPServerConfig) {
         add(server)
     }

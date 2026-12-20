@@ -67,6 +67,7 @@ actor BackupActivityLock {
     enum Activity: String {
         case export
         case restore
+        case temporaryCleanup
     }
 
     struct Busy: LocalizedError {
@@ -77,6 +78,8 @@ actor BackupActivityLock {
                 return AppLocalized("A backup is already in progress. Wait for it to finish and try again.")
             case .restore:
                 return AppLocalized("A restore is already in progress. Wait for it to finish and try again.")
+            case .temporaryCleanup:
+                return AppLocalized("Temporary file cleanup is in progress. Wait for it to finish and try again.")
             }
         }
     }

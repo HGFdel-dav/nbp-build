@@ -197,14 +197,16 @@ final class AgentJob: Identifiable {
     var summaryLine: String?
     /// Session the most recent fire landed in / last fire outcome.
     private(set) var lastFireOk: Bool?
-    let createdAt = Date()
+    let createdAt: Date
     private(set) var startedAt: Date?
     private(set) var finishedAt: Date?
     /// Final result text (last assistant message), filled by `finish`.
     private(set) var resultText: String?
 
     fileprivate init(id: String, label: String?, title: String, origin: AgentJobOrigin,
-                     trigger: AgentJobTrigger, target: AgentJobTarget, prompt: String?, then: AgentJobThen) {
+                     trigger: AgentJobTrigger, target: AgentJobTarget, prompt: String?, then: AgentJobThen,
+                     createdAt: Date = Date()) {
+        self.createdAt = createdAt
         self.id = id
         self.label = label
         self.title = title
@@ -214,6 +216,11 @@ final class AgentJob: Identifiable {
         self.prompt = prompt
         self.then = then
         if case .loop(_, let count) = trigger { self.remaining = count }
+    }
+
+    fileprivate func restoreCounters(firedCount: Int, lastFireOk: Bool?) {
+        self.firedCount = firedCount
+        self.lastFireOk = lastFireOk
     }
 
     fileprivate func markRunning(sessionId: String?) {
@@ -393,6 +400,24 @@ final class AgentJobRegistry: ObservableObject {
         return job
     }
 
+    func restoreScheduled(_ r: ScheduledJobRecord, firedCount: Int, remaining: Int?) -> AgentJob? {
+        guard jobs[r.id] == nil, let trigger = r.trigger.agentTrigger else { return nil }
+        let then: AgentJobThen = r.followsUpParent ? .followUpParent(template: r.thenTemplate) : .none
+        let job = AgentJob(id: r.id, label: r.label, title: r.title,
+                           origin: AgentJobOrigin(rawValue: r.origin) ?? .cli,
+                           trigger: trigger, target: r.target.agentTarget, prompt: r.prompt, then: then,
+                           createdAt: r.createdAt)
+        job.remaining = remaining
+        job.restoreCounters(firedCount: firedCount, lastFireOk: r.lastFireOk)
+        job.modelEntryId = r.modelEntryId
+        job.thinkingLevel = r.thinkingLevel.flatMap(ThinkingLevel.init(rawValue:))
+        job.creatorSessionId = r.creatorSessionId
+        job.isEnabled = r.isEnabled
+        jobs[job.id] = job
+        logger.info("[Jobs] RESTORE \(job.logLabel) fired=\(firedCount) remaining=\(remaining.map(String.init) ?? "∞") enabled=\(r.isEnabled)")
+        return job
+    }
+
     func job(id: String) -> AgentJob? { jobs[id] }
 
     func job(label: String) -> AgentJob? {
@@ -413,6 +438,7 @@ final class AgentJobRegistry: ObservableObject {
     func setEnabled(jobId: String, enabled: Bool) {
         guard let job = jobs[jobId] else { return }
         job.isEnabled = enabled
+        defer { ScheduledJobStore.shared.saveNow() }
         if enabled {
             ScheduledJobRunner.arm(job)
         } else {
@@ -428,6 +454,7 @@ final class AgentJobRegistry: ObservableObject {
     func remove(jobId: String) {
         jobs[jobId]?.task?.cancel()
         jobs[jobId] = nil
+        ScheduledJobStore.shared.saveNow()
         JobInsuranceNotification.cancel(jobId: jobId)
     }
 
@@ -563,6 +590,7 @@ final class AgentJobRegistry: ObservableObject {
         PerfProbe.subAgentEnd(job: job.id, agent: job.subAgentName,
                               outcome: final.rawValue, started: job.startedAt)
         job.markFinished(final, result: result)
+        if job.origin != .tool { ScheduledJobStore.shared.saveNow() }
         // [T-agent-model-identity] Last chance to read what the child really
         // ran on before the callback / completion hook serialise it.
         if let sid = job.runSessionId, let vm = ViewModelCache.shared.get(for: sid) {

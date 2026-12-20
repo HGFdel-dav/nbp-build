@@ -385,7 +385,7 @@ struct BackupSettingsView: View {
 
             historySection
 
-            if let result {
+            if let result, !runController.isRunning {
                 Section {
                     LabeledContent("Size", value: byteText(result.totalBytes))
                     if result.skippedFiles > 0 {
@@ -1074,7 +1074,6 @@ struct BackupSettingsView: View {
             // Out of tmp/ before anything else: iOS can purge that directory,
             // and the share sheet may be dismissed and re-opened later.
             let stable = try BackupDelivery.moveToVisibleStorage(summary.packageURL)
-            result = summary
             shareURL = stable
 
             // §6.2 path 2. Runs AFTER the local copy is safely in place, so a
@@ -1115,6 +1114,7 @@ struct BackupSettingsView: View {
                 // belongs in the record too.
             }
 
+            try Task.checkCancellation()
             // The local package is a fallback, not an archive. Once every
             // enabled destination has a VERIFIED copy, keeping a third one on
             // the phone just spends the user's storage — 236 MB per run adds
@@ -1160,9 +1160,12 @@ struct BackupSettingsView: View {
                                  sessionTitle: sid.flatMap { summary.sessionTitles[$0] })
                 })
 
+            result = summary
             statusText = ""
             logger.info("[Backup] user export complete bytes=\(summary.totalBytes) delivered=\(deliveryResults.filter(\.succeeded).count)/\(deliveryResults.count)")
         } catch is CancellationError {
+            BackupTransferStatus.shared.logSink = nil
+            result = nil
             // The user pressed Stop. That is an ACTION they took, not a failure
             // that happened to them — reporting it in red as an error (with
             // Foundation's generic "operation couldn't be completed" text) says

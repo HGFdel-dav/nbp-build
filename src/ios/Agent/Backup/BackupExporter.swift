@@ -28,6 +28,11 @@ actor BackupExporter {
         /// restored provider actually works. Setting this false produces the
         /// "export copy without credentials" share package.
         var includeCredentials = true
+        /// Credential-bearing categories selected for this package. Providers,
+        /// environment variables and MCP OAuth are filtered independently.
+        var credentialCategories: Set<BackupCategory> {
+            categories.intersection([.providers, .environmentVariables, .mcpServers])
+        }
         /// nil / empty = unencrypted package (§5 not applied). §3.3 requires a
         /// passphrase whenever credentials are included; the caller enforces
         /// that policy, and `export` refuses the unsafe combination outright.
@@ -328,7 +333,8 @@ actor BackupExporter {
         }
         try await run(.providers, AppLocalized("Exporting providers…")) {
             try await exportProviders(dataDir: dataDir, staging: staging,
-                                      includeCredentials: options.includeCredentials)
+                                      includeCredentials: options.includeCredentials,
+                                      credentialCategories: options.credentialCategories)
         }
         try await run(.mcpServers, AppLocalized("Exporting MCP servers…")) {
             try exportMCPServers(dataDir: dataDir)
@@ -354,7 +360,8 @@ actor BackupExporter {
         if options.includeCredentials,
            !options.categories.contains(.providers),
            options.categories.contains(where: Self.credentialBearingCategories.contains) {
-            try await writeSecrets(staging: staging)
+            try await writeSecrets(staging: staging,
+                                   credentialCategories: options.credentialCategories)
         }
         // [2026-08-15] Not reached in normal use: `.voiceCorrections` is absent
         // from `BackupCategory.backupable`, so it never appears in
@@ -749,7 +756,8 @@ actor BackupExporter {
     /// Keychain keyed by instance UUID and are collected separately into
     /// `secrets.json` (§5.4).
     private func exportProviders(dataDir: URL, staging: URL,
-                                 includeCredentials: Bool) async throws
+                                 includeCredentials: Bool,
+                                 credentialCategories: Set<BackupCategory>) async throws
         -> BackupManifest.CategoryStat {
         let config = await MainActor.run { ProviderConfigStore.shared.config }
         let url = dataDir.appendingPathComponent("provider_config.json")
@@ -797,7 +805,8 @@ actor BackupExporter {
         }
 
         bytes += try await writeSecrets(staging: staging,
-                                        instances: config.instances)
+                                        instances: config.instances,
+                                        credentialCategories: credentialCategories)
 
         return BackupManifest.CategoryStat(
             entries: config.instances.count, bytes: bytes, encrypted: false,
@@ -829,11 +838,15 @@ actor BackupExporter {
     /// the collector does not consult the list at all.
     @discardableResult
     private func writeSecrets(staging: URL,
-                              instances: [ProviderInstance]? = nil) async throws -> Int64 {
+                              instances: [ProviderInstance]? = nil,
+                              credentialCategories: Set<BackupCategory> = [.providers, .environmentVariables, .mcpServers]) async throws -> Int64 {
         let list = await MainActor.run {
             instances ?? ProviderConfigStore.shared.config.instances
         }
-        let secrets = try await BackupSecretsCollector.collectForBackup(instances: list)
+        var secrets = try await BackupSecretsCollector.collectForBackup(instances: list)
+        if !credentialCategories.contains(.providers) { secrets.providers.removeAll() }
+        if !credentialCategories.contains(.environmentVariables) { secrets.envVars.removeAll() }
+        if !credentialCategories.contains(.mcpServers) { secrets.mcpOAuth.removeAll() }
         let secretsURL = staging.appendingPathComponent("secrets.json")
         try BackupJSONFile.write(secrets, to: secretsURL)
 
@@ -977,7 +990,20 @@ actor BackupExporter {
     /// missing from `allAsDict()`.
     private func exportEnvironmentVariables(dataDir: URL) async throws
         -> BackupManifest.CategoryStat? {
-        let entries = await MainActor.run { EnvVarStore.shared.entries }
+        struct VariableBackup: Encodable, Sendable {
+            let id: String
+            let key: String
+            let createdAt: Date
+            let note: String
+            let enabled: Bool
+        }
+        let entries = await MainActor.run {
+            let store = EnvVarStore.shared
+            return store.entries.map {
+                VariableBackup(id: $0.id, key: $0.key, createdAt: $0.createdAt,
+                               note: $0.note, enabled: store.isEnabled(id: $0.id))
+            }
+        }
         guard !entries.isEmpty else { return nil }
         let url = dataDir.appendingPathComponent("env_vars.json")
         try BackupJSONFile.write(entries, to: url)

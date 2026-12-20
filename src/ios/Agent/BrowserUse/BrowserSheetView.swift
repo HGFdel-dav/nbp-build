@@ -3,7 +3,16 @@ import SwiftUI
 /// Sheet view for observing the browser's live WKWebView(s) via a tab pool.
 struct BrowserSheetView: View {
     @ObservedObject var pool: BrowserTabPool
-    var isAgentBusy: Bool = false
+    init(pool: BrowserTabPool, isAgentBusy: Bool = false, takeoverActive: Bool = false,
+         onTakeover: (() -> Void)? = nil) {
+        self.pool = pool
+        self.followsAgentActivity = isAgentBusy
+        self.takeoverActive = takeoverActive
+        self.onTakeover = onTakeover
+    }
+    private var followsAgentActivity: Bool = false
+    var takeoverActive: Bool = false
+    private var isAgentBusy: Bool { followsAgentActivity && pool.isAgentBrowsing }
     var onTakeover: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -211,7 +220,11 @@ struct BrowserSheetView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    if takeoverActive {
+                        Button("交还助手") { dismiss() }
+                    } else {
+                        Button("Done") { dismiss() }
+                    }
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()

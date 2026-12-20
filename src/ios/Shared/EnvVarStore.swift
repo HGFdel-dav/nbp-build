@@ -459,6 +459,44 @@ final class EnvVarStore: ObservableObject {
         return nil
     }
 
+    enum BackupImportOutcome { case added, kept, noValue, failed }
+
+    /// Metadata is local, values remain in Keychain. A present but unreadable
+    /// item is *not* a missing item and must never be overwritten.
+    func restoreMissingVariable(key: String, incoming: String?, note: String, enabled: Bool) -> BackupImportOutcome {
+        guard !waitingForProtectedData, Self.isValidKey(key), key == key.uppercased() else { return .failed }
+        if entries.contains(where: { $0.key.uppercased() == key }) { return .kept }
+        do {
+            let disk = try JSONDecoder().decode([EnvVarEntry].self, from: Data(contentsOf: fileURL))
+            guard disk.elementsEqual(entries, by: {
+                $0.id == $1.id && $0.key == $1.key && $0.note == $1.note && $0.createdAt == $1.createdAt
+            }) else { return .failed }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile && entries.isEmpty {
+            // A new installation can legitimately have no metadata file yet.
+        } catch { return .failed }
+        let old: String?
+        do { old = try Self.transferValue(forKey: key) } catch { return .failed }
+        let value = old ?? incoming ?? ""
+        if old == nil && Self.importStoredForm(value) != value { return .failed }
+        if old == nil && !Self.saveValue(value, forKey: key) { return .failed }
+        let entry = EnvVarEntry(key: key, note: note)
+        let proposed = entries + [entry]
+        do {
+            guard try Self.transferValue(forKey: key) == value else { throw TransferError.keychain }
+            try persistImportedEntries(proposed)
+        } catch {
+            if old == nil, (try? Self.transferValue(forKey: key)) == value {
+                _ = Self.removeImportedValue(forKey: key)
+            }
+            return .failed
+        }
+        entries = proposed
+        if !enabled { setEnabled(id: entry.id, enabled: false) }
+        EnvVarRedactor.invalidateCache()
+        markEntryDirty(entryId: entry.id)
+        return value.isEmpty ? .noValue : .added
+    }
+
     func transferSnapshot(keys: Set<String>) throws -> TransferSnapshot {
         guard !waitingForProtectedData, UIApplication.shared.isProtectedDataAvailable else {
             throw TransferError.unavailable

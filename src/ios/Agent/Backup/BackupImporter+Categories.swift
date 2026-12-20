@@ -22,16 +22,27 @@ extension BackupImporter {
 
     // MARK: - File index
 
-    func readFileIndex(at root: URL) -> [BackupFileIndexEntry] {
+    func readFileIndex(at root: URL, warnings: inout [String]) -> [BackupFileIndexEntry] {
         let url = root.appendingPathComponent("files.index.jsonl")
-        guard let data = try? Data(contentsOf: url) else { return [] }
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        guard let data = try? Data(contentsOf: url) else {
+            warnings.append("无法读取文件索引，未恢复索引中的文件。")
+            return []
+        }
         let decoder = JSONDecoder()
         var out: [BackupFileIndexEntry] = []
-        for line in data.split(separator: 0x0A) where !line.isEmpty {
-            // §2.2 rule 3: one bad line is skipped, never fatal.
+        var count = 0, samples: [String] = []
+        for (offset, line) in data.split(separator: 0x0A, omittingEmptySubsequences: false).enumerated() where !line.isEmpty {
             if let e = try? decoder.decode(BackupFileIndexEntry.self, from: Data(line)) {
                 out.append(e)
+            } else {
+                count += 1
+                if samples.count < 5 { samples.append(String(offset + 1)) }
             }
+        }
+        if count > 0 {
+            let lines = samples.joined(separator: "、")
+            warnings.append("文件索引有 \(count) 行格式错误，已跳过。行号示例：\(lines)。")
         }
         return out
     }
@@ -155,6 +166,7 @@ extension BackupImporter {
 
         // Sessions before messages — restoreMessage requires the parent row.
         var restoredSessionIds: [String] = []
+        var running = Set<String>()
         struct SessionRecord: Codable {
             let session: ChatSession
             let memoryEnabled: Bool
@@ -165,6 +177,8 @@ extension BackupImporter {
             // Refuse rather than silently skip: a running agent loop owns its
             // message list, and writing under it would scramble sort_order.
             if await store.isSessionRunning(sid) {
+                running.insert(sid)
+                report.skippedRunning += 1
                 report.skipped += 1
                 continue
             }
@@ -175,12 +189,13 @@ extension BackupImporter {
             switch outcome {
             case .inserted: report.imported += 1; restoredSessionIds.append(sid)
             case .updated: report.updated += 1; restoredSessionIds.append(sid)
-            case .skippedLocalNewer: report.skipped += 1; restoredSessionIds.append(sid)
-            case .skippedNoParent: report.skipped += 1
+            case .skippedLocalNewer: report.localNewer += 1; report.skipped += 1; restoredSessionIds.append(sid)
+            case .skippedNoParent: report.missingParent += 1; report.skipped += 1
             }
         }
 
         for msg in readJSONL(dataDir, base: "messages", as: RawMessage.self) {
+            guard !running.contains(msg.sessionId) else { continue }
             guard let partsJson = encodeParts(msg.parts) else {
                 report.unreadable += 1
                 continue
@@ -200,21 +215,28 @@ extension BackupImporter {
             switch outcome {
             case .inserted: report.imported += 1
             case .updated: report.updated += 1
-            case .skippedLocalNewer, .skippedNoParent: report.skipped += 1
+            case .skippedLocalNewer: report.localNewer += 1; report.skipped += 1
+            case .skippedNoParent: report.missingParent += 1; report.skipped += 1
             }
         }
 
         for marker in readJSONL(dataDir, base: "compact_markers", as: CompactMarker.self) {
+            guard !running.contains(marker.sessionId) else { continue }
             switch await store.restoreCompactMarker(marker) {
             case .inserted: report.imported += 1
             case .updated: report.updated += 1
-            case .skippedLocalNewer, .skippedNoParent: report.skipped += 1
+            case .skippedLocalNewer: report.localNewer += 1; report.skipped += 1
+            case .skippedNoParent: report.missingParent += 1; report.skipped += 1
             }
         }
 
         // Session file trees: rebuild <sid>/ wholesale (§8.3).
         let files = try restoreFileTree(
-            root: root, fileIndex: fileIndex, category: .chats,
+            root: root, fileIndex: fileIndex.filter { entry in
+                guard !running.isEmpty, entry.category == BackupCategory.chats.rawValue else { return true }
+                let parts = entry.path.split(separator: "/", maxSplits: 2)
+                return parts.count < 2 || !running.contains(String(parts[1]))
+            }, category: .chats,
             destinationFor: { path in
                 // "chats/<sid>/<rel…>" → Library/MinisChat/minis/<sid>/<rel…>
                 let parts = path.split(separator: "/", maxSplits: 2).map(String.init)
@@ -226,6 +248,8 @@ extension BackupImporter {
         report.filesWritten = files.written
         report.bytesWritten = files.bytes
         report.missingBlobs = files.missingBlobs
+        report.unsafePaths = files.rejected
+        report.failedWrites = files.failed
 
         // §8.3: restored rows go through NORMAL dirty marking so the local sync
         // engine re-uploads them under this device's identity. They carry no
@@ -251,6 +275,8 @@ extension BackupImporter {
         report.filesWritten = files.written
         report.bytesWritten = files.bytes
         report.missingBlobs = files.missingBlobs
+        report.unsafePaths = files.rejected
+        report.failedWrites = files.failed
         // Per §3.2 no meta.db write is needed: every mount re-walks this
         // directory and re-registers rows, so the guest sees the files after the
         // next boot.
@@ -298,6 +324,8 @@ extension BackupImporter {
         report.filesWritten = files.written
         report.bytesWritten = files.bytes
         report.missingBlobs = files.missingBlobs
+        report.unsafePaths = files.rejected
+        report.failedWrites = files.failed
 
         // [T-ios-skill-backup-fakefs] Make the restored bundled files visible
         // to the guest NOW. restoreFileTree only copies blobs into the App
@@ -390,54 +418,17 @@ extension BackupImporter {
             report.unreadable += 1
             return report
         }
-        // [T-ios-backup-provider-merge] MUST NOT be applyConfig: that replaces
-        // the entire config, so any provider / model group / session binding
-        // that exists locally but not in the backup was silently deleted —
-        // while the restore confirmation promised "Nothing is deleted".
-        // mergeProviderConfigForRestore is the sync engine's union-by-id
-        // merger, which keeps local-only items and leaves the per-device
-        // pointer fields (voice/vision groups, session bindings, defaults)
-        // untouched.
-        // CloudSyncEngine is @available(iOS 17+) (it is CloudKit-backed), while
-        // the app targets iOS 16. On 16 the merge is done inline below with the
-        // same union-by-id rules — restoring must never fall back to the
-        // destructive whole-config replace just because sync is unavailable.
-        // Disambiguate model groups whose NAME collides with one already on
-        // this device. The merge is by id, so a restored group is correctly a
-        // separate entity — but on screen the user then sees two rows both
-        // called "Default Models" with no way to tell which is which. Seen for
-        // real: a restore produced three duplicate pairs in the model picker.
-        //
-        // Only collisions are touched. A group whose name is unique keeps it
-        // exactly, so the common case (restoring onto a clean device) reads
-        // the same as the source.
-        let merged = await MainActor.run { Self.disambiguateGroupNames(config) }
-
-        let before = await MainActor.run { ProviderConfigStore.shared.config.instances.count }
-        if #available(iOS 17.0, *) {
-            await CloudSyncEngine.mergeProviderConfigForRestore(merged)
-        } else {
-            await MainActor.run { Self.mergeProviderConfigFallback(merged) }
+        // Check credentials before publishing a new provider configuration.
+        // The actual key writer still validates mode, type, slot and readback.
+        let sectionURL = root.appendingPathComponent("secrets.json")
+        if FileManager.default.fileExists(atPath: sectionURL.path) {
+            let section = try JSONDecoder().decode(BackupSecrets.self, from: Data(contentsOf: sectionURL))
+            let owners = Set(config.instances.map(\.id))
+            guard section.providers.allSatisfy({ owners.contains($0.instanceId) }) else {
+                throw BackupProviderMerge.Conflict.invalidIdentity
+            }
         }
-        let after = await MainActor.run { ProviderConfigStore.shared.config.instances.count }
-
-        // Report what the merge actually did, not the package's instance count:
-        // an instance already present locally is not a new arrival.
-        //
-        // [T-backup-provider-false-updated] `updated` used to be
-        // `config.instances.count - imported`, i.e. "every instance in the
-        // package that wasn't newly inserted" — with no content comparison at
-        // all. Both mergers here are union-by-id and SKIP anything already
-        // present (mergeProviderConfigFallback appends only when the id is
-        // absent; CloudSyncEngine's restore merge behaves the same way), so
-        // those instances were not updated — they were left untouched.
-        // Restoring a package onto the device that produced it therefore
-        // reported "Updated 9" while changing nothing, which is the reported
-        // symptom. Count them as `skipped`, which is what actually happened
-        // and what every other category (chats via LWW, memory via content
-        // hash) already reports for an unchanged item.
-        report.imported = max(0, after - before)
-        report.skipped = max(0, config.instances.count - report.imported)
+        let merged = try await MainActor.run { try BackupProviderMerge.apply(config) }
 
         // [T-backup-thinking-rules] AFTER the instance merge, never before: a
         // rule's `instance_id` points at a ProviderInstance, so importing rules
@@ -458,8 +449,9 @@ extension BackupImporter {
         // modelGroupId points at a model group that the merge above may have
         // just restored. Absent in packages written before sub agents moved out
         // of provider_config.json — readJSONL returns [] and that is not an error.
-        let agents = readJSONL(root.appendingPathComponent("data", isDirectory: true),
-                               base: "sub_agents", as: BackupSubAgentRecord.self)
+        let agents = BackupProviderMerge.rewriteSubAgents(
+            readJSONL(root.appendingPathComponent("data", isDirectory: true),
+                      base: "sub_agents", as: BackupSubAgentRecord.self), merged.groupIdRewrites)
         if !agents.isEmpty {
             let outcome = await Self.importSubAgents(agents)
             report.imported += outcome.written
@@ -468,7 +460,8 @@ extension BackupImporter {
 
         // §3.3: credentials belong to this category and restore with it.
         // Absent for a "share copy" package, which is why nil is not an error.
-        if let creds = try await BackupSecretsImporter.restoreForBackup(from: root) {
+        let credentials = try await BackupSecretsImporter.restoreForBackup(from: root)
+        if let creds = credentials {
             report.apiKeysInBackup = creds.apiKeysInBackup
             report.apiKeysRestored = creds.apiKeysRestored
             report.apiKeysKept = creds.apiKeysKept
@@ -478,6 +471,11 @@ extension BackupImporter {
             report.credentialsKept = creds.providersSkippedExisting
                 + creds.envVarsSkippedExisting + creds.mcpOAuthSkippedExisting
         }
+        let counts = BackupProviderMerge.counts(merged, packageInstanceIds: config.instances.map(\.id),
+                                                credentialsWritten: credentials?.providerIdsWritten ?? [])
+        report.imported += counts.imported
+        report.updated += counts.updated
+        report.skipped += counts.skipped
         return report
     }
 
@@ -727,32 +725,53 @@ extension BackupImporter {
     /// is created with an empty one: visible in the list, flagged by its own
     /// empty state, and waiting to be filled in — which is far better than the
     /// variable not existing at all and the user not knowing it is missing.
+    private struct EnvironmentRecord: Decodable {
+        var key: String
+        var note: String?
+        var enabled: Bool?
+    }
+    private struct EnvironmentSection: Decodable {
+        var envVars: [BackupSecrets.EnvVarSecret]?
+    }
+
     private func importEnvironmentVariables(root: URL) async throws -> CategoryReport {
-        var report = CategoryReport(category: BackupCategory.environmentVariables.rawValue)
         let src = root.appendingPathComponent("data/env_vars.json")
-        guard FileManager.default.fileExists(atPath: src.path) else { return report }
-
-        let data = try Data(contentsOf: src)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let incoming = try decoder.decode([EnvVarEntry].self, from: data)
-
-        await MainActor.run {
-            let store = EnvVarStore.shared
-            let existing = Set(store.entries.map(\.key))
-            for entry in incoming {
-                guard !existing.contains(entry.key) else {
-                    report.skipped += 1
-                    continue
-                }
-                // The secrets importer may already have written this key's
-                // value into the Keychain; keep it rather than blanking it.
-                let value = EnvVarStore.loadValueSync(forKey: entry.key) ?? ""
-                store.add(key: entry.key, value: value, note: entry.note)
-                report.imported += 1
-            }
+        guard FileManager.default.fileExists(atPath: src.path) else {
+            return CategoryReport(category: BackupCategory.environmentVariables.rawValue)
         }
-        return report
+        let incoming = try JSONDecoder().decode([EnvironmentRecord].self, from: Data(contentsOf: src))
+        let secretURL = root.appendingPathComponent("secrets.json")
+        let fields: [BackupSecrets.EnvVarSecret]
+        if FileManager.default.fileExists(atPath: secretURL.path) {
+            fields = try JSONDecoder().decode(EnvironmentSection.self, from: Data(contentsOf: secretURL)).envVars ?? []
+        } else { fields = [] }
+        let byName = Dictionary(grouping: fields, by: { $0.name.uppercased() })
+        let names = Dictionary(grouping: incoming, by: { $0.key.uppercased() })
+        try Task.checkCancellation()
+        return await MainActor.run {
+            var report = CategoryReport(category: BackupCategory.environmentVariables.rawValue)
+            for entry in incoming {
+                if Task.isCancelled { report.failed = "恢复已中止，部分项目可能已写入。"; break }
+                let key = entry.key.uppercased()
+                guard names[key]?.count == 1, (byName[key]?.count ?? 0) <= 1,
+                      entry.key.unicodeScalars.allSatisfy({ $0.isASCII }) else { report.unreadable += 1; continue }
+                var value: String?
+                if let encoded = byName[key]?.first?.value {
+                    guard let data = Data(base64Encoded: encoded), let text = String(data: data, encoding: .utf8) else {
+                        report.unreadable += 1; continue
+                    }
+                    value = text
+                }
+                switch EnvVarStore.shared.restoreMissingVariable(key: key, incoming: value,
+                          note: entry.note ?? "", enabled: entry.enabled ?? true) {
+                case .kept: report.skipped += 1
+                case .added: report.imported += 1
+                case .noValue: report.imported += 1; report.envWithoutValue += 1
+                case .failed: report.unreadable += 1
+                }
+            }
+            return report
+        }
     }
 
     // MARK: - Voice corrections
@@ -879,17 +898,19 @@ extension BackupImporter {
                          category: BackupCategory,
                          containmentRootOverride: URL? = nil,
                          destinationFor: (String) -> URL?)
-        throws -> (written: Int, bytes: Int64, missingBlobs: Int) {
+        throws -> (written: Int, bytes: Int64, missingBlobs: Int, rejected: Int, failed: Int) {
         let fm = FileManager.default
         var written = 0
         var bytes: Int64 = 0
         var rejectedPaths = 0
+        var failedWrites = 0
         var missingBlobs = 0
 
         for entry in fileIndex where entry.category == category.rawValue {
             // §3.4 tombstones carry no content by design — counted, not written.
             if entry.skipped != nil { continue }
-            guard let dest = destinationFor(entry.path) else { continue }
+            guard !entry.path.hasPrefix("/"), !entry.path.split(separator: "/").contains(".."),
+                  let dest = destinationFor(entry.path) else { rejectedPaths += 1; continue }
 
             // [T-ios-backup-restore-path-traversal] `entry.path` comes from
             // files.index.jsonl INSIDE the package, which is attacker-controlled
@@ -913,10 +934,13 @@ extension BackupImporter {
             }
 
             if entry.isDirectory == true {
-                try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
+                do { try fm.createDirectory(at: dest, withIntermediateDirectories: true) }
+                catch { failedWrites += 1 }
                 continue
             }
-            guard let sha = entry.sha256 else { continue }
+            guard let sha = entry.sha256, sha.utf8.count == 64,
+                  sha.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) || (65...70).contains($0) })
+                else { rejectedPaths += 1; continue }
             let blob = root.appendingPathComponent("blobs")
                 .appendingPathComponent(String(sha.prefix(2)))
                 .appendingPathComponent(sha)
@@ -959,6 +983,7 @@ extension BackupImporter {
                 written += 1
                 bytes += entry.size
             } catch {
+                failedWrites += 1
                 logger.warning("[Restore] write failed \(entry.path): \(error.localizedDescription)")
             }
         }
@@ -968,7 +993,7 @@ extension BackupImporter {
         if missingBlobs > 0 {
             logger.error("[Restore] \(category.rawValue): \(missingBlobs) file(s) referenced by the index are MISSING from the package")
         }
-        return (written, bytes, missingBlobs)
+        return (written, bytes, missingBlobs, rejectedPaths, failedWrites)
     }
 
     /// Read every shard of a JSONL stream, unwrapping the `t`/`v`/`d` envelope.
@@ -1022,3 +1047,312 @@ extension BackupImporter {
         }
     }
 }
+
+// Official backup-first merge, adapted for this branch’s credential and sync stores.
+enum BackupProviderMerge {
+    struct Outcome {
+        var config: ProviderConfig
+        /// Backup group id → the same-named local group id it merged into.
+        var groupIdRewrites: [String: String] = [:]
+        /// Backup instances this device did not have.
+        var instancesAdded: Set<String> = []
+        /// Instances already here whose content the backup really changed:
+        /// their own fields, or one of their model entries (added, or its
+        /// parameters / hidden state replaced). One the backup matched exactly
+        /// is not in here.
+        var instancesChanged: Set<String> = []
+        /// Backup groups this device did not have (by id or by name).
+        var groupsAdded = 0
+        /// Groups already here whose content the backup changed, plus every
+        /// same-name merge.
+        var groupsChanged = 0
+        var entriesAdded = 0
+        var entriesUpdated = 0
+    }
+
+    /// What the restore page shows for the providers category.
+    struct RestoreCounts: Equatable {
+        var imported: Int
+        var updated: Int
+        var skipped: Int
+    }
+
+    /// [T-b01-restore-counts] The providers category's restore counts, by what
+    /// really changed (same rule as Android `BackupProviderMerge.counts`). The
+    /// unit is the package's instances: one not on this device is `imported`;
+    /// one whose content the backup changed - its fields, one of its model
+    /// entries, or a credential written over a different value
+    /// (`credentialsWritten`) - is `updated`, once however many of those
+    /// happened; one the backup matched exactly is `skipped` ("Already up to
+    /// date"). Groups are counted on top: a restored group is `imported`, a
+    /// changed or same-name-merged one `updated`; an unchanged group is not
+    /// counted.
+    ///
+    /// The two false readings this sits between: restoring a package onto the
+    /// device that produced it said "Updated 9" while changing nothing
+    /// (93cad55ae), and after B01 every present instance was "skipped" even
+    /// when the backup had rewritten it.
+    static func counts(_ outcome: Outcome, packageInstanceIds: [String],
+                       credentialsWritten: Set<String>) -> RestoreCounts {
+        let pkg = Set(packageInstanceIds)
+        let added = outcome.instancesAdded.intersection(pkg)
+        let changed = outcome.instancesChanged.union(credentialsWritten).intersection(pkg).subtracting(added)
+        return RestoreCounts(imported: added.count + outcome.groupsAdded,
+                             updated: changed.count + outcome.groupsChanged,
+                             skipped: pkg.count - added.count - changed.count)
+    }
+
+    private static func survivingRestore(_ local: [ProviderConfigTombstone], restoring ids: Set<String>) -> [ProviderConfigTombstone] {
+        local.filter { !ids.contains($0.id) }
+    }
+
+    enum Conflict: LocalizedError {
+        case invalidIdentity, persistence
+        var errorDescription: String? {
+            switch self {
+            case .invalidIdentity: return "服务商标识重复、账号归属冲突或同一标识的服务器不同。未把密钥交给其他服务商。"
+            case .persistence: return "服务商配置未能安全保存并读回，已停止该分类的凭据恢复。"
+            }
+        }
+    }
+
+    // No automatic reassignment of an existing credential to another service.
+    static func validate(_ config: ProviderConfig) throws {
+        func unique(_ ids: [String]) -> Bool {
+            Set(ids).count == ids.count && !ids.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        }
+        guard unique(config.instances.map(\.id)), unique(config.modelEntries.map(\.id)),
+              unique(config.modelGroups.map(\.id)) else { throw Conflict.invalidIdentity }
+        let ids = Set(config.instances.map(\.id))
+        var slots = Set<String>()
+        for provider in config.instances where provider.providerType.isDomesticSubscription {
+            try SubscriptionConfigurationStorage.validate(provider)
+            for slot in provider.subscriptionAccountSlots {
+                guard (slot == provider.id || !ids.contains(slot)), slots.insert(slot).inserted else { throw Conflict.invalidIdentity }
+            }
+        }
+    }
+
+    @MainActor
+    static func apply(_ backup: ProviderConfig) throws -> Outcome {
+        let store = ProviderConfigStore.shared
+        let local = store.config
+        try validate(local)
+        try validate(backup)
+        let byID = Dictionary(uniqueKeysWithValues: local.instances.map { ($0.id, $0) })
+        for p in backup.instances {
+            guard let existing = byID[p.id] else { continue }
+            guard p.providerType == existing.providerType, p.credentialType == existing.credentialType,
+                  p.unknownProviderTypeRaw == existing.unknownProviderTypeRaw,
+                  (p.customBaseURL ?? "") == (existing.customBaseURL ?? "") else { throw Conflict.invalidIdentity }
+        }
+        let outcome = merge(local: local, backup: backup, now: Date())
+        try validate(outcome.config)
+        let expected = try JSONEncoder().encode(outcome.config)
+        let priorRevision = store.configRevision
+        store.applyConfig(outcome.config)
+        do {
+            let actual = try Data(contentsOf: ProviderConfigStore.configFileURLForBackup)
+            guard store.configRevision != priorRevision,
+                  let object = try JSONSerialization.jsonObject(with: actual) as? NSDictionary,
+                  object.isEqual(try JSONSerialization.jsonObject(with: expected)) else { throw Conflict.persistence }
+        } catch {
+            store.applyConfig(local)
+            throw Conflict.persistence
+        }
+        return outcome
+    }
+
+    static func merge(local: ProviderConfig, backup: ProviderConfig, now: Date) -> Outcome {
+        var out = local
+        var outcome = Outcome(config: local)
+
+        // Tombstones: the package is the user's intent ([T-backup-restore-tombstone]).
+        out.deletedInstances = survivingRestore(
+            local.deletedInstances, restoring: Set(backup.instances.map(\.id)))
+        out.deletedModelEntries = survivingRestore(
+            local.deletedModelEntries, restoring: Set(backup.modelEntries.map(\.id)))
+
+        // Instances.
+        let localInstances = Dictionary(local.instances.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var instances: [ProviderInstance] = []
+        var placed = Set<String>()
+        for bi in backup.instances where placed.insert(bi.id).inserted {
+            guard let li = localInstances[bi.id] else {
+                outcome.instancesAdded.insert(bi.id)
+                instances.append(bi)
+                continue
+            }
+            // [T-b01-restore-counts] The backup's fields under THIS device's
+            // createdAt. The package writes dates as whole seconds, so taking
+            // its createdAt made every instance created here (a Date() with a
+            // fraction) read as changed, and the truncated value was then saved.
+            // createdAt is not part of any sync comparison (v3 LWW uses the
+            // row's updated_at), only a creation record.
+            // Begin with this device's instance: older packages have no local
+            // protocol/mask, check-in, failover or multi-account preferences.
+            var merged = li
+            merged.label = bi.label
+            merged.isEnabled = bi.isEnabled
+            merged.appendV1Suffix = bi.appendV1Suffix
+            merged.imageEndpointMode = bi.imageEndpointMode
+            merged.imageEndpointResolved = bi.imageEndpointResolved
+            merged.customUserAgent = bi.customUserAgent
+            merged.azureMode = bi.azureMode
+            if let mode = bi.chatAPIFormatMode { merged.chatAPIFormatMode = mode }
+            if li.providerType.isDomesticSubscription, let slots = bi.subscriptionAccountIds {
+                let combined = union(li.subscriptionAccountSlots, slots)
+                if combined != li.subscriptionAccountSlots { merged.subscriptionAccountIds = combined }
+                if li.subscriptionActiveSlot == nil { merged.subscriptionActiveAccountId = bi.subscriptionActiveAccountId }
+            }
+            if merged != li { outcome.instancesChanged.insert(bi.id) }
+            instances.append(merged)
+        }
+        for li in local.instances where placed.insert(li.id).inserted { instances.append(li) }
+        out.instances = instances
+
+        // Model entries.
+        var entries = local.modelEntries
+        var index: [String: Int] = [:]
+        for (i, e) in entries.enumerated() where index[e.id] == nil { index[e.id] = i }
+        for be in backup.modelEntries {
+            if let i = index[be.id] {
+                var e = entries[i]
+                guard e.overrides != be.overrides || e.isHidden != be.isHidden else { continue }
+                e.overrides = be.overrides
+                e.isHidden = be.isHidden
+                // A restore is a local edit: stamp it so the user-modified
+                // merge of a peer takes it rather than its older value.
+                e.userModifiedAt = now
+                entries[i] = e
+                outcome.entriesUpdated += 1
+                outcome.instancesChanged.insert(e.providerInstanceId)
+            } else {
+                let e = be
+                index[e.id] = entries.count
+                entries.append(e)
+                outcome.entriesAdded += 1
+                // A model added to a provider already here changes it; one
+                // arriving with a new provider is part of that arrival.
+                if localInstances[e.providerInstanceId] != nil {
+                    outcome.instancesChanged.insert(e.providerInstanceId)
+                }
+            }
+        }
+        out.modelEntries = entries
+
+        // Groups. Each backup group lands on the local group with its id, or
+        // else on the first local group with its name that no id match has
+        // claimed (one-to-one, as on Android); that group keeps its id.
+        let backupGroupIds = Set(backup.modelGroups.map(\.id))
+        let localGroups = Dictionary(local.modelGroups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var claimed = backupGroupIds.filter { localGroups[$0] != nil }
+        var rewrites: [String: String] = [:]
+        var groups: [ModelGroup] = []
+        var placedGroups = Set<String>()
+        for bg in backup.modelGroups {
+            var target = localGroups[bg.id]
+            if target == nil, let byName = local.modelGroups.first(where: { $0.name == bg.name && !claimed.contains($0.id) }) {
+                target = byName
+                claimed.insert(byName.id)
+                rewrites[bg.id] = byName.id
+            }
+            guard placedGroups.insert(target?.id ?? bg.id).inserted else { continue }
+            var merged = bg
+            if let target {
+                if target.id != bg.id {
+                    // The local id with every field of the backup's group.
+                    merged = target
+                    merged.name = bg.name
+                    merged.memberEntryIds = bg.memberEntryIds
+                    merged.strategy = bg.strategy
+                    merged.fallbackStrategy = bg.fallbackStrategy
+                    merged.defaultThinkingLevel = bg.defaultThinkingLevel
+                    merged.contextLimitTokens = bg.contextLimitTokens
+                    merged.lastContextLimitTokens = bg.lastContextLimitTokens
+                    merged.addedMembers = bg.addedMembers
+                    merged.removedMembers = bg.removedMembers
+                }
+                var seen = Set(merged.memberEntryIds)
+                for m in target.memberEntryIds where seen.insert(m).inserted { merged.memberEntryIds.append(m) }
+                merged.addedMembers.merge(target.addedMembers) { max($0, $1) }
+                merged.removedMembers.merge(target.removedMembers) { max($0, $1) }
+            }
+            // Peers keep a member iff its last add is at or after its last
+            // removal (per-member stamps, ProviderConfigDB inbound merge). A
+            // member this list holds must not read as removed there.
+            for m in merged.memberEntryIds {
+                if let removed = merged.removedMembers[m], removed >= (merged.addedMembers[m] ?? .distantPast) {
+                    merged.addedMembers[m] = max(now, removed)
+                }
+            }
+            groups.append(merged)
+            // A same-name merge always counts: the backup's group was folded
+            // into this one even when its content matched.
+            if let target {
+                if merged != target { outcome.groupsChanged += 1 }
+            } else {
+                outcome.groupsAdded += 1
+            }
+        }
+        for lg in local.modelGroups where placedGroups.insert(lg.id).inserted { groups.append(lg) }
+        out.modelGroups = groups
+        // A merged-away backup id is not restored, so a deletion this device
+        // recorded for it stands; and no tombstone is written for it, since a
+        // peer that still uses that id would apply it.
+        out.deletedModelGroups = survivingRestore(
+            local.deletedModelGroups, restoring: backupGroupIds.subtracting(rewrites.keys))
+
+        // Agent loop: union, local order first.
+        out.agentLoopModelEntryIds = union(local.agentLoopModelEntryIds, backup.agentLoopModelEntryIds)
+        out.agentLoopGroupIds = union(local.agentLoopGroupIds.map { rewrites[$0] ?? $0 },
+                                      backup.agentLoopGroupIds.map { rewrites[$0] ?? $0 })
+
+        // Per-device pointers stay local. Only one that names a merged-away
+        // backup id (a group this device does not have) is pointed at the
+        // local group it merged into.
+        func rw(_ id: String?) -> String? { id.map { rewrites[$0] ?? $0 } }
+        out.defaultPrimaryGroupId = rw(local.defaultPrimaryGroupId)
+        out.defaultSubGroupId = rw(local.defaultSubGroupId)
+        out.voiceInputGroupId = rw(local.voiceInputGroupId)
+        out.voiceOutputGroupId = rw(local.voiceOutputGroupId)
+        out.visionGroupId = rw(local.visionGroupId)
+        if !rewrites.isEmpty {
+            func rwSource(_ s: SessionModelSource) -> SessionModelSource {
+                if case .group(let gid, let resolved) = s, let new = rewrites[gid] {
+                    return .group(groupId: new, resolvedEntryId: resolved)
+                }
+                return s
+            }
+            out.sessionBindings = local.sessionBindings.mapValues { b in
+                var b = b
+                b.primarySource = rwSource(b.primarySource)
+                b.subModelSource = b.subModelSource.map(rwSource)
+                return b
+            }
+        }
+
+        outcome.config = out
+        outcome.groupIdRewrites = rewrites
+        return outcome
+    }
+
+    /// The package's sub-agent definitions name the backup's group ids; a
+    /// backup group merged into a same-named local one is reached by the
+    /// local id.
+    static func rewriteSubAgents(_ records: [BackupSubAgentRecord],
+                                 _ rewrites: [String: String]) -> [BackupSubAgentRecord] {
+        guard !rewrites.isEmpty else { return records }
+        return records.map { r in
+            var r = r
+            r.modelGroupId = r.modelGroupId.map { rewrites[$0] ?? $0 }
+            return r
+        }
+    }
+
+    private static func union(_ a: [String], _ b: [String]) -> [String] {
+        var seen = Set<String>()
+        return (a + b).filter { seen.insert($0).inserted }
+    }
+}
+// END BackupProviderMerge

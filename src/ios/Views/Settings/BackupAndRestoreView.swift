@@ -66,7 +66,7 @@ struct BackupAndRestoreView: View {
                     .opacity(tab == .backup ? 1 : 0)
                     .allowsHitTesting(tab == .backup)
                     .accessibilityHidden(tab != .backup)
-                BackupRestoreView(initialPackageURL: initialPackageURL, embedded: true)
+                BackupRestoreView(initialPackageURL: initialPackageURL, embedded: true, isVisible: tab == .restore)
                     .opacity(tab == .restore ? 1 : 0)
                     .allowsHitTesting(tab == .restore)
                     .accessibilityHidden(tab != .restore)

@@ -163,6 +163,10 @@ private let logger = AppLogger(category: "ScheduledOffload")
                                      creatorSessionId: String?, disabled: Bool) -> NSDictionary {
         onMain {
             let registry = AgentJobRegistry.shared
+            ScheduledJobStore.shared.restoreAtLaunch()
+            guard ScheduledJobStore.shared.restored else {
+                return ["ok": false, "error": "scheduler_unavailable", "message": "Saved tasks are unavailable; no timer was created."] as NSDictionary
+            }
             let job = registry.register(title: label ?? String(prompt.prefix(40)), label: label,
                                         origin: .cli, trigger: trigger, target: target, prompt: prompt)
             job.modelEntryId = modelEntryId
@@ -171,9 +175,13 @@ private let logger = AppLogger(category: "ScheduledOffload")
             job.creatorSessionId = creatorSessionId
             job.isEnabled = !disabled
             ScheduledJobRunner.arm(job)
+            guard ScheduledJobStore.shared.saveNow() else {
+                registry.remove(jobId: job.id)
+                return ["ok": false, "error": "schedule_save_failed", "message": "Could not safely save this timer."] as NSDictionary
+            }
             logger.info("[minis-scheduled] created \(job.logLabel)")
             return ["created": registry.jobDict(job),
-                    "note": "Best effort: this timer lives only while the Minis app process is alive. A reminder notification is registered as insurance; for guaranteed background execution use an Apple Shortcuts automation."] as NSDictionary
+                    "note": "Best effort: timers are saved and restored on launch; a missed run can catch up once. They cannot run while Minis is terminated. A reminder notification is registered as insurance; for guaranteed background execution use an Apple Shortcuts automation."] as NSDictionary
         }
     }
 

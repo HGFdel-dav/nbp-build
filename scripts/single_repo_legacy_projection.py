@@ -29,6 +29,9 @@ def historical_bytes(path):
     current=ROOT/CURRENT_PATH[relative]
     if current.is_symlink() or not current.is_file():raise ValueError('historical projection input missing/unsafe')
     raw=current.read_bytes()
+    if relative == '.github/workflows/openminis-app.yml':
+        from priority_six436_projection import reviewed435_workflow
+        raw = reviewed435_workflow(raw)
     if sha(raw)!=row['current_sha256']:raise ValueError('unreviewed shipping change before historical inverse: '+relative)
     for edit in reversed(row['edits']):
         start,end=edit['start'],edit['end'];new=edit['new'].encode();old=edit['old'].encode()

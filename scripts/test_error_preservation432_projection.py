@@ -110,7 +110,25 @@ def restore_live433(path, text, row, changes):
     return text
 
 
+# Only the two scheduled-task descriptions above the previously frozen VM.
+# All earlier hashes, transformations, and bad-input counts stay unchanged.
+SCHEDULE_COPY_SHA = 'f962eacc2ab4c12deb70caf1c031ad89f5f6c8c59fd20c3959374baf61e1c7cf'
+SCHEDULE_COPY = [('Best effort: timers live only while the app process is alive', 'Best effort: tasks are saved and restored at launch; timers only fire when the app is running, and at most one missed run is caught up on reopening'), ('that only need to fire while Minis stays open (it is best effort and dies with the app process).', 'that can tolerate delayed delivery. Tasks are saved and recovered on launch, not executed while terminated. A missed timer fires at most once on reopening; calendar tasks more than 30 minutes late wait for their next slot.')]
+
+def before_schedule_copy(text):
+    if digest(text) != SCHEDULE_COPY_SHA:
+        raise AssertionError('unreviewed scheduled task copy')
+    for before, after in SCHEDULE_COPY:
+        if text.count(after) != 1:
+            raise AssertionError('missing or duplicate scheduled text')
+        text = text.replace(after, before, 1)
+    if digest(text) != LIVE_SHA[VM]:
+        raise AssertionError('not the previous exact VM')
+    return text
+
 def project_error_preservation432(path, text):
+    if path == VM and digest(text) == SCHEDULE_COPY_SHA:
+        text = before_schedule_copy(text)
     row = fixture()['files'][path]
     identity = digest(text)
     if identity == row['prior_sha256']:
@@ -156,6 +174,16 @@ def main():
     new_rejected = 0
     for path, row in fixture()['files'].items():
         live = (ROOT / path).read_bytes().decode('utf-8')
+        if path == VM:
+            raw = live
+            live = before_schedule_copy(raw)
+            for bad in [live, raw+'\n// extraneous', *(raw.replace(a,b) for b,a in SCHEDULE_COPY)]:
+                try:
+                    before_schedule_copy(bad)
+                except AssertionError:
+                    continue
+                raise AssertionError('partial schedule-copy revert accepted')
+            assert project_error_preservation432(path, raw) == project_error_preservation432(path, live)
         current = live
         if path in LIVE_SHA:
             changes = reviewed433(path, row)

@@ -1,3 +1,4 @@
+import Combine
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -143,6 +144,8 @@ struct SidebarGroup: Equatable, Identifiable {
     var folderId: String? = nil
     var totalCount: Int = 0      // member count incl. hidden-by-collapse rows
     var glyphs: [FolderGlyph] = []   // top-3 distinct member category glyphs
+    // Retain the ids before the collapsed projection erases the rows.
+    var askMemberIds: [String] = []
     var anyUnread = false
     var anyActive = false
     var anyPaused = false
@@ -1823,6 +1826,14 @@ struct ContentView: View {
     /// the reality half, so the next tap can repair the stack instead of
     /// stacking another dead entry on it.
     @State private var mountedStackChatId: String?
+    @State private var askDraftMapping: (draft: String, real: String)?
+    private var visibleAskSession: String? {
+        if isWideLayout {
+            return Self.isNewSessionId(selectedSessionId) ? newSessionRealId : selectedSessionId
+        }
+        if let mapping = askDraftMapping, mapping.draft == mountedStackChatId { return mapping.real }
+        return mountedStackChatId
+    }
     /// Tracks the session ID currently visible on the compact navigation stack.
     @State private var currentStackSessionId: String?
     /// [T-ios-stacknav-transition-attributegraph-race] Compact-layout analogue
@@ -1958,6 +1969,11 @@ struct ContentView: View {
                     ForceSyncToastBanner(text: toast)
                         .transition(.move(edge: .top).combined(with: .opacity))
                         .padding(.top, 8)
+                } else if scenePhase == .active {
+                    WaitingAskBanner(visible: visibleAskSession) { id in
+                        guard scenePhase == .active, visibleAskSession != id else { return }
+                        switchToSession(id)
+                    }
                 }
             }
             .animation(.easeInOut(duration: 0.25), value: forceSyncToast)
@@ -2039,6 +2055,11 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .sessionDidCreate)) { note in
+            if let real = note.object as? String, let draft = note.userInfo?["draftId"] as? String {
+                DispatchQueue.main.async {
+                    if mountedStackChatId == draft { askDraftMapping = (draft, real) }
+                }
+            }
             guard isWideLayout, let newId = note.object as? String else { return }
             let noteDraftId = (note.userInfo as? [String: String])?["draftId"]
             draftLog.info("🔑DRAFT sessionDidCreate realId=\(newId) noteDraftId=\(noteDraftId ?? "nil") selId=\(selectedSessionId ?? "nil") curReal=\(newSessionRealId ?? "nil") curDraft=\(activeDraftId ?? "nil")")
@@ -3160,6 +3181,7 @@ struct ContentView: View {
             let shownMembers = displayOrdered.filter { !collapsedSessionIds.contains($0.id) }
             var g = SidebarGroup(label: folder.name, ids: shownMembers.map(\.id), folderId: fid)
             g.totalCount = m.count
+            g.askMemberIds = m.map(\.id)
             g.collapsedIds = tuckedMembers.map(\.id)
             g.collapseStripExpanded = expandedCollapseStrips.contains(fid)
             // Top-3 DISTINCT category glyphs by recency (m is recency-sorted).
@@ -3637,6 +3659,9 @@ struct ContentView: View {
             // is their ONLY state surface, so it carries the same symbols the
             // rows use. Order: running, paused (fresh corner badge), unread.
             HStack(spacing: 5) {
+                if !group.collapseStripExpanded {
+                    WaitingAskBadge(members: group.collapsedIds)
+                }
                 if group.collapsedAnyActive {
                     Circle().fill(Color.green).frame(width: 7, height: 7)
                 }
@@ -5972,6 +5997,9 @@ struct ContentView: View {
                             .offset(x: 2, y: 2)
                         }
                     }
+                    .overlay(alignment: .topLeading) {
+                        if group.isCollapsed { WaitingAskBadge(members: group.askMemberIds) }
+                    }
                     .overlay(alignment: .topTrailing) {
                         if group.isCollapsed && group.anyUnread {
                             Circle()
@@ -7841,6 +7869,9 @@ private struct SessionRow: View, Equatable {
                         badgeCircle(icon: "icloud.fill", color: .blue, iconSize: 7)
                             .offset(x: 2, y: 2)
                     }
+                }
+                .overlay(alignment: .topLeading) {
+                    WaitingAskBadge(members: [session.id])
                 }
                 // [T-ios-session-unread-badge] Top-trailing red unread dot,
                 // independent of the bottom-trailing corner badge above so an
@@ -9757,6 +9788,104 @@ private final class SessionIconPhotoPicker: NSObject, ObservableObject, PHPicker
         provider.loadObject(ofClass: UIImage.self) { object, _ in
             guard let image = object as? UIImage else { return }
             DispatchQueue.main.async { completion?(image) }
+        }
+    }
+}
+
+/// [FEAT-261026-20] Sessions with a user_ask card still waiting for an answer:
+/// pending and not past its deadline. Drawn on the row's corner and on a
+/// folded group's header with the card's own glyph.
+///
+/// Not a `SessionBadgeState`: the badge queue is persisted, pushed by events,
+/// cleared when the chat is opened and filtered to the last 24 h for groups,
+/// while this lasts exactly as long as the card does (opening the chat does
+/// not answer it; a card with no timeout may wait for days). It is derived
+/// live from `UserAskCenter.asks`, whose every resolution (answered, timed
+/// out by its 1 s tick, dismissed, superseded by a new message) publishes.
+/// The set is published only when it changes, so the many `asks` writes of a
+/// card being answered (each keystroke restarts its countdown) do not
+/// re-evaluate every row.
+@MainActor
+final class UserAskPendingIndex: ObservableObject {
+    static let shared = UserAskPendingIndex()
+
+    @Published private(set) var sessionIds: Set<String> = []
+    private var subscription: AnyCancellable?
+
+    private init() {
+        subscription = UserAskCenter.shared.$asks.sink { [weak self] asks in
+            let now = Date()
+            let ids = Set(asks.values.lazy
+                .filter { $0.state == .pending && !$0.consumed && !$0.isExpired(at: now) }
+                .map(\.sessionId))
+            guard let self, ids != self.sessionIds else { return }
+            self.sessionIds = ids
+        }
+    }
+
+    /// The card's glyph (UserAskCardView header), shared by row and group.
+    static let glyph = "questionmark.bubble.fill"
+}
+
+// Isolate ask changes from ContentView's list memo and SessionRow equality.
+private struct WaitingAskBadge: View {
+    let members: [String]
+    @ObservedObject private var index = UserAskPendingIndex.shared
+    var body: some View {
+        if !index.sessionIds.isEmpty, members.contains(where: { index.sessionIds.contains($0) }) {
+            Image(systemName: UserAskPendingIndex.glyph)
+                .font(.system(size: 14, weight: .semibold)).foregroundStyle(.blue)
+                .background(Circle().fill(Color(UIColor.systemBackground)))
+                .accessibilityLabel(Text("正在等你回答"))
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+// Do not expose a prompt, title, answers, or approval action outside the chat.
+// Navigation uses the normal destination (including its lock). Dismissal hides
+// only this banner, never the card or badge; a new request gets its own id.
+private struct WaitingAskBanner: View {
+    let visible: String?
+    let open: (String) -> Void
+    @ObservedObject private var center = UserAskCenter.shared
+    @State private var hidden = Set<String>()
+
+    private var waiting: [PendingAsk] {
+        let now = Date()
+        return center.asks.values.filter {
+            $0.state == .pending && !$0.consumed && !$0.isExpired(at: now) &&
+            !$0.sessionId.isEmpty && $0.sessionId != visible && !hidden.contains($0.requestId)
+        }.sorted {
+            $0.createdAt == $1.createdAt ? $0.requestId < $1.requestId : $0.createdAt < $1.createdAt
+        }
+    }
+
+    var body: some View {
+        let queue = waiting
+        if let ask = queue.first {
+            HStack(spacing: 8) {
+                Button {
+                    guard let live = center.asks[ask.requestId], live.sessionId == ask.sessionId,
+                          live.sessionId != visible, !live.consumed, live.state == .pending,
+                          !live.isExpired(at: Date()) else { return }
+                    open(live.sessionId)
+                } label: {
+                    HStack {
+                        Image(systemName: UserAskPendingIndex.glyph).foregroundStyle(.blue)
+                        Text("有会话正在等你回答").font(.subheadline.weight(.semibold))
+                        if queue.count > 1 { Text("+\(queue.count - 1)").font(.caption) }
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.right").font(.caption)
+                    }.contentShape(Rectangle())
+                }
+                Button { hidden.insert(ask.requestId) } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 36, height: 40)
+                }.accessibilityLabel(Text("隐藏提醒"))
+            }
+            .buttonStyle(.plain).padding(.leading, 14).padding(.trailing, 4)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15))
+            .padding(.horizontal, 12).padding(.top, 5)
         }
     }
 }

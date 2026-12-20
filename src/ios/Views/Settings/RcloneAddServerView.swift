@@ -459,14 +459,16 @@ struct RcloneAddServerView: View {
             if !v.isEmpty { params[f.key] = v }
         }
 
+        var created: RcloneRemoteStore.Remote?
         do {
             try RcloneRemoteStore.add(
                 name: name, backend: b.type, params: params,
                 secret: secretKey.flatMap { values[$0] }, path: "",
                 allowInsecureTLS: allowInsecureTLS)
-            RcloneRemoteStore.syncToRclone()
-
             guard let r = RcloneRemoteStore.remote(named: name) else { return }
+            created = r
+            await RcloneRemoteStore.syncToRcloneAndWait()
+            guard RcloneRemoteStore.remote(named: name) == r else { return }
             // Listing the root is the cheapest honest proof that the address,
             // credentials and protocol are all right.
             _ = try await Task.detached(priority: .userInitiated) {
@@ -487,7 +489,9 @@ struct RcloneAddServerView: View {
             connectedRemote = r
             await list(dir: "")
         } catch {
-            RcloneRemoteStore.remove(name: name)
+            if let created, RcloneRemoteStore.remote(named: name) == created {
+                RcloneRemoteStore.remove(name: name)
+            }
             // A certificate failure is offered a way forward instead of being
             // a dead end: a NAS with its own certificate is ordinary, and the
             // alternative users reach for otherwise is plain HTTP, which is

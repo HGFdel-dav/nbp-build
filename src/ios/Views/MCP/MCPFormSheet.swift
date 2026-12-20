@@ -58,6 +58,18 @@ struct MCPFormSheet: View {
     // sign-in sheet never appears unannounced.
     @State private var pendingDiscovery: MCPOAuthDiscovery.Outcome?
     @State private var discoveryNote: String?
+    // Public discovery metadata only. Keep the dynamic registration across
+    // the consent step, Save, and reopening this form; never store a secret here.
+    @State private var browserOAuth: MCPOAuthConfig?
+    @State private var confirmedEndpoint: String?
+    @State private var discoveryEndpoint: String?
+    private var endpointIdentity: String {
+        name.trimmingCharacters(in: .whitespaces) + "\u{0}" + url.trimmingCharacters(in: .whitespaces)
+    }
+    private var canSaveForm: Bool {
+        canSave && !isAuthorizing && (transport == .stdio || authMode != .oauthBrowser ||
+            (browserOAuth != nil && confirmedEndpoint == endpointIdentity))
+    }
 
     // STDIO
     @State private var command: String = ""
@@ -119,6 +131,7 @@ struct MCPFormSheet: View {
                         .lineLimit(4)
                 }
             }
+            .disabled(isAuthorizing)
             .navigationTitle(Text(isEditing ? "Edit Server" : "Add Server"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -156,7 +169,7 @@ struct MCPFormSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(!canSave)
+                .disabled(!canSaveForm)
                 .padding(.horizontal)
                 .padding(.vertical, 12)
                 .background(.bar)
@@ -177,6 +190,18 @@ struct MCPFormSheet: View {
             .animation(.spring(response: 0.3), value: copiedToast)
             .sheet(item: $shareURL) { url in
                 MCPConfigShareSheet(url: url)
+            }
+            .onChange(of: endpointIdentity) { identity in
+                if discoveryEndpoint != identity {
+                    pendingDiscovery = nil
+                    discoveryNote = nil
+                    discoveryEndpoint = nil
+                }
+                if confirmedEndpoint != identity {
+                    browserOAuth = nil
+                    confirmedEndpoint = nil
+                    if authMode == .oauthBrowser { isAuthorized = false }
+                }
             }
             .onAppear(perform: populate)
         }
@@ -220,6 +245,10 @@ struct MCPFormSheet: View {
             // below the button is discovered from the server.
             if authMode == .oauthBrowser {
                 browserAuthRows
+                if isAuthorized && confirmedEndpoint == endpointIdentity {
+                    Label("已授权", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+                if let oauthError { Text(oauthError).font(.caption).foregroundStyle(.red) }
             }
             if authMode == .oauthStatic {
                 TextField(AppLocalized("Client ID"), text: $oauthClientId)
@@ -336,7 +365,7 @@ struct MCPFormSheet: View {
                         Text(AppLocalized("Continue"))
                     }
                 }
-                .disabled(isAuthorizing)
+                .disabled(isAuthorizing || !canSave || discoveryEndpoint != endpointIdentity)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             }
@@ -354,7 +383,7 @@ struct MCPFormSheet: View {
                         Text(AppLocalized("Connect…"))
                     }
                 }
-                .disabled(isAuthorizing || url.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(isAuthorizing || !canSave)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             }
@@ -370,6 +399,8 @@ struct MCPFormSheet: View {
     /// DCR. Stops at the confirmation card rather than going straight into the
     /// system sheet.
     private func runDiscovery() async {
+        guard !isAuthorizing, canSave, authMode == .oauthBrowser else { return }
+        let identity = endpointIdentity
         oauthError = nil
         discoveryNote = nil
         isAuthorizing = true
@@ -378,6 +409,9 @@ struct MCPFormSheet: View {
             let outcome = try await MCPOAuthDiscovery.discover(
                 serverURL: url.trimmingCharacters(in: .whitespaces),
                 redirectURI: MCPOAuthController.defaultRedirectURI)
+            guard !Task.isCancelled, endpointIdentity == identity,
+                  authMode == .oauthBrowser, transport != .stdio else { return }
+            discoveryEndpoint = identity
             pendingDiscovery = outcome
         } catch let err as MCPOAuthDiscovery.DiscoveryError {
             if case .dcrUnsupported = err {
@@ -397,19 +431,43 @@ struct MCPFormSheet: View {
     /// — PKCE, ASWebAuthenticationSession, state check, token storage and the
     /// guest bridge all already live there.
     private func continueBrowserAuthorize(_ outcome: MCPOAuthDiscovery.Outcome) async {
+        guard !isAuthorizing, authMode == .oauthBrowser, canSave, transport != .stdio,
+              discoveryEndpoint == endpointIdentity, pendingDiscovery?.config == outcome.config else { return }
         oauthError = nil
+        let identity = endpointIdentity
+        var config = buildConfig()
+        config.oauth = outcome.config
+        if let existing = store.servers.first(where: { $0.id == config.id }),
+           existing.url != config.url || (server == nil && confirmedEndpoint != identity) {
+            oauthError = "已有同名服务器，请编辑原条目或换用新名称。"
+            return
+        }
+        guard outcome.config.mode == "dynamic", !outcome.config.clientId.isEmpty,
+              [outcome.config.tokenEndpoint, outcome.config.authorizationEndpoint].allSatisfy({ raw in
+                  guard let target = URL(string: raw), target.host != nil, target.user == nil,
+                        target.password == nil else { return false }
+                  return target.scheme?.lowercased() == "https" || (target.scheme?.lowercased() == "http" &&
+                      ["127.0.0.1", "localhost", "[::1]"].contains(target.host?.lowercased() ?? ""))
+              }) else {
+            oauthError = "服务端返回的自动授权信息无效或连接不安全。"
+            return
+        }
         isAuthorizing = true
         defer { isAuthorizing = false }
-        oauthClientId = outcome.config.clientId
-        oauthAuthEndpoint = outcome.config.authorizationEndpoint
-        oauthTokenEndpoint = outcome.config.tokenEndpoint
-        oauthRedirectURI = outcome.config.redirectURI ?? MCPOAuthController.defaultRedirectURI
-        oauthScopes = outcome.config.scopes ?? ""
-        let config = buildConfig()
+        // The resource URI and the guest both consume this exact persisted config.
+        browserOAuth = outcome.config
+        confirmedEndpoint = identity
         store.add(config)
-        guard let oauth = config.oauth else { return }
+        guard store.matchesSavedAuthorization(config) else {
+            oauthError = "未能保存服务器授权配置，没有打开登录页。"
+            return
+        }
         do {
-            try await MCPOAuthController.shared.authorize(server: config.id, oauth: oauth)
+            try await MCPOAuthController.shared.authorize(server: config.id, oauth: outcome.config)
+            guard !Task.isCancelled, identity == endpointIdentity, store.matchesSavedAuthorization(config) else {
+                oauthError = "服务器设置已变化，请重新确认。"
+                return
+            }
             isAuthorized = true
             pendingDiscovery = nil
             discoveryNote = nil
@@ -646,6 +704,13 @@ struct MCPFormSheet: View {
             headers = (server.headers ?? [:]).map { KeyValue(key: $0.key, value: $0.value) }
             // [T-mcp-static-oauth]
             if let oauth = server.oauth {
+                if oauth.mode == "dynamic" {
+                    authMode = .oauthBrowser
+                    browserOAuth = oauth
+                    confirmedEndpoint = endpointIdentity
+                    isAuthorized = MCPOAuthController.isAuthorized(server: server.id)
+                    return
+                }
                 authMode = .oauthStatic
                 oauthClientId = oauth.clientId
                 oauthAuthEndpoint = oauth.authorizationEndpoint
@@ -687,6 +752,8 @@ struct MCPFormSheet: View {
                 let redirect = oauthRedirectURI.trimmingCharacters(in: .whitespaces)
                 oauth.redirectURI = redirect.isEmpty ? nil : redirect
                 config.oauth = oauth
+            } else if authMode == .oauthBrowser, confirmedEndpoint == endpointIdentity {
+                config.oauth = browserOAuth
             }
         case .stdio:
             config.command = command.trimmingCharacters(in: .whitespaces)
@@ -701,8 +768,12 @@ struct MCPFormSheet: View {
     }
 
     private func save() {
+        guard canSaveForm else { return }
         let config = store_addAndSyncSecret()
-        _ = config
+        if authMode == .oauthBrowser && transport != .stdio && !store.matchesSavedAuthorization(config) {
+            oauthError = "服务器授权配置未能保存。"
+            return
+        }
         dismiss()
     }
 

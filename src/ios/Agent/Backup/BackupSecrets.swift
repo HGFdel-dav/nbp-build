@@ -28,6 +28,19 @@ struct BackupSecrets: Codable, Sendable {
     var envVars: [EnvVarSecret] = []
     var mcpOAuth: [MCPOAuthSecret] = []
 
+    init() {}
+
+    /// [T-backup-secrets-tolerant] A missing section means empty. Android's
+    /// encoder omits default values, so packages without mcpOAuth or envVars
+    /// omit those keys; synthesized Decodable would reject the whole file.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        v = try c.decodeIfPresent(Int.self, forKey: .v) ?? 1
+        providers = try c.decodeIfPresent([ProviderSecret].self, forKey: .providers) ?? []
+        envVars = try c.decodeIfPresent([EnvVarSecret].self, forKey: .envVars) ?? []
+        mcpOAuth = try c.decodeIfPresent([MCPOAuthSecret].self, forKey: .mcpOAuth) ?? []
+    }
+
     /// One provider instance's credentials. Every value is base64; nil means
     /// the credential simply isn't present for that instance.
     struct ProviderSecret: Codable, Sendable {

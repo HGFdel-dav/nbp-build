@@ -533,6 +533,7 @@ struct AIChatView: View {
     /// Populated lazily on first appearance.
     @State private var totalSessionCount: Int? = nil
     @State private var showBrowserSheet = false
+    @State private var menuOwnsTakeover = false
     @State private var showTerminal = false
     @State private var terminalInitCommand: String?
     @State private var showAttachmentMenu = false
@@ -1286,8 +1287,17 @@ struct AIChatView: View {
                 FileBrowserView(rootPath: base, initialPath: base.appendingPathComponent("var/minis"), rootLabel: "/")
             }
         }
-        .sheet(isPresented: $showBrowserSheet) {
-            BrowserSheetView(pool: vm.browserTabPool, isAgentBusy: vm.browserTabPool.isAgentBrowsing, onTakeover: {
+        .sheet(isPresented: $showBrowserSheet, onDismiss: {
+            // Closing after a takeover must resume any paused agent-loop or
+            // mid-action continuation, not merely clear the presentation flag.
+            guard menuOwnsTakeover else { return }
+            menuOwnsTakeover = false
+            if vm.browserTakeoverActive { vm.resumeFromBrowserTakeover() }
+        }) {
+            BrowserSheetView(pool: vm.browserTabPool, isAgentBusy: true,
+                             takeoverActive: menuOwnsTakeover && vm.browserTakeoverActive, onTakeover: {
+                guard !vm.browserTakeoverActive else { return }
+                menuOwnsTakeover = true
                 vm.browserTakeoverActive = true
             })
         }

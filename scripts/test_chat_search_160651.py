@@ -41,6 +41,13 @@ def official_contract(test):
                  'src/ios/Agent/Chat/ChatStore.swift'):
         old = subprocess.check_output(['git', 'show', BASELINE + ':' + path], cwd=ROOT)
         actual = (ROOT / path).read_bytes()
+        if path == port.FILES['chat']:
+            for bad in (actual + b'// unrelated\n', old,
+                        actual.replace(b'guard menuOwnsTakeover else', b'guard true else', 1),
+                        actual.replace(b'if vm.browserTakeoverActive { vm.resumeFromBrowserTakeover() }', b'vm.browserTakeoverActive = false', 1)):
+                with test.assertRaises(AssertionError):
+                    port.before_browser_menu(bad)
+            actual = port.before_browser_menu(actual)
         if path.endswith('CollectionViewMessageListV3.swift'):
             # Undo ONLY the two independently locked 428 layers (tool-details
             # display + receipt rendering), then require byte equality to 426.

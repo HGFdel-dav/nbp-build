@@ -37,7 +37,7 @@ import UIKit
 /// Non-secret OAuth config stored inside servers.json (syncs with the server).
 struct MCPOAuthConfig: Codable, Hashable {
     /// "static" = user-supplied client credentials (this implementation);
-    /// "dynamic" reserved for discovery+DCR (design-only for now).
+    /// "dynamic" = discovered public client; never attach a previous manual secret.
     var mode: String = "static"
     var clientId: String = ""
     var authorizationEndpoint: String = ""
@@ -269,7 +269,7 @@ final class MCPOAuthController: NSObject, ObservableObject {
             "client_id": oauth.clientId,
         ]
         if let rt = tokens.refreshToken { obj["refresh_token"] = rt }
-        if let secret = clientSecret(server: server), !secret.isEmpty {
+        if oauth.mode != "dynamic", let secret = clientSecret(server: server), !secret.isEmpty {
             obj["client_secret"] = secret
         }
         // [T-mcp-oauth-resource] Ship the canonical resource URI so the
@@ -450,7 +450,7 @@ final class MCPOAuthController: NSObject, ObservableObject {
             "client_id": oauth.clientId,
             "code_verifier": verifier,
         ]
-        if let secret = Self.clientSecret(server: server), !secret.isEmpty {
+        if oauth.mode != "dynamic", let secret = Self.clientSecret(server: server), !secret.isEmpty {
             form["client_secret"] = secret
         }
         // [T-mcp-oauth-resource] Same RFC 8707 parameter on the token request.
@@ -479,6 +479,10 @@ final class MCPOAuthController: NSObject, ObservableObject {
             expiresAt: expiresIn > 0 ? Date().timeIntervalSince1970 + expiresIn : 0
         )
         Self.keychainSet(try JSONEncoder().encode(stored), account: "\(server)#tokens")
+        guard let saved = Self.tokens(server: server), saved.accessToken == stored.accessToken,
+              saved.refreshToken == stored.refreshToken else {
+            throw OAuthError.exchangeFailed("未能保存并读回登录状态，请重新授权。")
+        }
         try Self.materializeBridge(server: server, oauth: oauth, tokens: stored)
         logger.info("[Authorize] '\(server)' OK (hasRefresh=\(stored.refreshToken != nil), expiresIn=\(Int(expiresIn))s)")
     }

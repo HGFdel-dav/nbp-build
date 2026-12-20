@@ -200,6 +200,7 @@ struct MinisApp: App {
         // Start screen-awake controller — it will observe running tasks
         // + the user's opt-in flag and toggle the idle timer accordingly.
         Task { @MainActor in KeepScreenAwakeController.shared.start() }
+        Task { @MainActor in ScheduledJobStore.shared.restoreAtLaunch() }
         // [T-zombie-child-sweep] Retire sub agent sessions whose parent
         // conversation was truncated away — see sweepZombieChildSessions for
         // why a month-old floor is what makes this safe against sync ordering.
@@ -563,6 +564,7 @@ struct MinisApp: App {
     private func handleScenePhaseChange(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            ScheduledJobStore.shared.restoreAtLaunch()
             let remaining = UIApplication.shared.backgroundTimeRemaining
             if let entry = backgroundEntryDate {
                 let elapsed = Date().timeIntervalSince(entry)

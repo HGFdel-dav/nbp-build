@@ -22,6 +22,25 @@ FILES = {
     'store': 'src/ios/Agent/Chat/ChatStore.swift',
 }
 
+# The 435 base of this file still matches the original 426 search baseline.
+# Reverse only the two browser menu hand-back changes; the search behavior
+# guards continue to inspect the live file, not the restored fixture.
+_BROWSER_MENU_ONLY = (
+    (b'    @State private var showBrowserSheet = false\n    @State private var menuOwnsTakeover = false\n', b'    @State private var showBrowserSheet = false\n'),
+    (b'        .sheet(isPresented: $showBrowserSheet, onDismiss: {\n            // Closing after a takeover must resume any paused agent-loop or\n            // mid-action continuation, not merely clear the presentation flag.\n            guard menuOwnsTakeover else { return }\n            menuOwnsTakeover = false\n            if vm.browserTakeoverActive { vm.resumeFromBrowserTakeover() }\n        }) {\n            BrowserSheetView(pool: vm.browserTabPool, isAgentBusy: true,\n                             takeoverActive: menuOwnsTakeover && vm.browserTakeoverActive, onTakeover: {\n                guard !vm.browserTakeoverActive else { return }\n                menuOwnsTakeover = true\n                vm.browserTakeoverActive = true\n            })\n        }\n', b'        .sheet(isPresented: $showBrowserSheet) {\n            BrowserSheetView(pool: vm.browserTabPool, isAgentBusy: vm.browserTabPool.isAgentBrowsing, onTakeover: {\n                vm.browserTakeoverActive = true\n            })\n        }\n'),
+)
+
+def before_browser_menu(data):
+    if hashlib.sha256(data).hexdigest() != "c10ba08bcd9063d1aaf9173909b1f7c9f1528d628eef9c5f7119b371eb9e18f1":
+        raise AssertionError('unreviewed AIChatView bytes')
+    for after, before in _BROWSER_MENU_ONLY:
+        if data.count(after) != 1:
+            raise AssertionError('missing or duplicated browser delta')
+        data = data.replace(after, before, 1)
+    if hashlib.sha256(data).hexdigest() != "d03d3fad455e5e1529ca41da06441937f6433d8a4834a32693a3308aa77457bc":
+        raise AssertionError('not the original chat search baseline')
+    return data
+
 def code(text):
     # Remove comments without accepting protective tokens inside comments.
     return re.sub(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"',
@@ -190,6 +209,8 @@ def main():
         baseline = subprocess.run(['git','show','46c1180a5f6aa7b0a8ecc6a440794bd26251b367:'+FILES[k]],
                                   cwd=ROOT, capture_output=True)
         actual = (ROOT / FILES[k]).read_bytes()
+        if k == 'chat':
+            actual = before_browser_menu(actual)
         if k == 'v3':
             # Only the reviewed 428 receipt rendering delta is permitted. Apply
             # the frozen patch to 426 in isolation and compare every byte;

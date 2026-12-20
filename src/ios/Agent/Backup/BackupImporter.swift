@@ -35,6 +35,13 @@ actor BackupImporter {
         var updated = 0
         var skipped = 0
         var unreadable = 0
+        var skippedRunning = 0
+        var localNewer = 0
+        var missingParent = 0
+        var unsafePaths = 0
+        var failedWrites = 0
+        var sourceUnreadable = 0
+        var envWithoutValue = 0
         var filesWritten = 0
         var bytesWritten: Int64 = 0
         /// §3.4 tombstones found in the package: the export excluded these, so
@@ -215,7 +222,7 @@ actor BackupImporter {
 
         // Index the package's file tree once; every file-carrying category
         // filters this rather than re-reading the index per category.
-        let fileIndex = readFileIndex(at: root)
+        let fileIndex = readFileIndex(at: root, warnings: &report.warnings)
 
         // [T-ios-backup-rollback-persistence] The rollback snapshot must NOT
         // live under `work`, which the `defer` above deletes: on the one
@@ -244,6 +251,9 @@ actor BackupImporter {
                 snapshot = try snapshotForRollback(category: category, staging: staging)
                 var cat = try await importCategory(category, root: root, fileIndex: fileIndex,
                                                    options: options)
+                cat.sourceUnreadable = fileIndex.filter {
+                    $0.category == category.rawValue && $0.skipped == "unreadable"
+                }.count
                 cat.sizeSkippedInPackage = fileIndex
                     .filter { $0.category == category.rawValue && $0.skipped == "size" }.count
                 // [review S9] Same treatment for iCloud placeholders the export
@@ -438,11 +448,7 @@ actor BackupImporter {
     private func orderedCategories(_ wanted: Set<BackupCategory>) -> [BackupCategory] {
         // Deterministic order; chats first so its (larger) work fails fast if
         // it is going to fail at all.
-        // Environment variables come AFTER providers on purpose: providers is
-        // where secrets.json is applied, and that is what puts env-var values
-        // into the Keychain. Running it first would create every entry with an
-        // empty value even though the package carried one.
-        //
+        // Environment values are restored only inside the selected env category.
         // A category missing from this list is silently skipped, which is how
         // this one would have failed had it simply been appended to the enum.
         let order: [BackupCategory] = [.chats, .sharedFiles, .skills, .memory,

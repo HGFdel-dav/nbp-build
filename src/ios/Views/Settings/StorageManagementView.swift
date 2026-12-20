@@ -515,6 +515,12 @@ struct StorageManagementView: View {
                 failures = await clearFiles(for: session)
             case .bucket(let bucket):
                 freed = bucketSize(bucket)
+                if bucket == .temporaryFiles {
+                    let outcome = await Self.clearSafeTemporaryFiles()
+                    deletionNote = (outcome.message, outcome.warning)
+                    vm.load()
+                    return
+                }
                 failures = await clearBucket(bucket)
             }
             NSLog("[StorageDelete] done failures=%d freed=%lld", failures, freed)
@@ -597,12 +603,46 @@ struct StorageManagementView: View {
     /// [T-storage-overview-swipe-20261019] Clear one overview bucket. Each case
     /// touches only its own directory; the shell rootfs, the chat database and
     /// the residual bucket are not reachable from here.
+    private static func clearSafeTemporaryFiles() async -> (message: String, warning: Bool) {
+        let busy = "备份或恢复正在进行，未清理临时文件。"
+        if await MainActor.run(body: { BackupRunController.shared.isRunning }) { return (busy, true) }
+        do {
+            return try await BackupActivityLock.shared.withLock(.temporaryCleanup) {
+                if await MainActor.run(body: { BackupRunController.shared.isRunning }) { return (busy, true) }
+                return try await Task.detached(priority: .utility) { () throws -> (String, Bool) in
+                    let fm = FileManager.default
+                    let items = try fm.contentsOfDirectory(at: fm.temporaryDirectory, includingPropertiesForKeys: nil)
+                    var removed = 0, skipped = 0, failed = 0
+                    for item in items {
+                        let name = item.lastPathComponent
+                        // A selected package, inspection or server download can precede
+                        // the import lock. Never unlink its workspace or a live socket.
+                        guard !["ishsock", "minisbak-", "backup-", "restore-", "server-restore-"].contains(where: name.hasPrefix),
+                              !name.hasSuffix("." + BackupFormat.fileExtension),
+                              name != "skill-zip", name != "rclone-ephemeral.conf" else { skipped += 1; continue }
+                        do {
+                            let attributes = try fm.attributesOfItem(atPath: item.path)
+                            guard let kind = attributes[.type] as? FileAttributeType,
+                                  kind == .typeDirectory || kind == .typeRegular || kind == .typeSymbolicLink else {
+                                skipped += 1
+                                continue
+                            }
+                            try fm.removeItem(at: item)
+                            removed += 1
+                        } catch { failed += 1 }
+                    }
+                    return ("已清理 \(removed) 项，跳过 \(skipped) 项，失败 \(failed) 项。", failed != 0)
+                }.value
+            }
+        } catch is BackupActivityLock.Busy { return (busy, true) }
+        catch { return ("临时文件读取失败，未清理。", true) }
+    }
+
     private func clearBucket(_ bucket: OverviewBucket) async -> Int {
         return await Task.detached(priority: .userInitiated) {
             var failures = 0
             let fm = FileManager.default
             let lib = fm.urls(for: .libraryDirectory, in: .userDomainMask).first!
-            let tmp = fm.temporaryDirectory
             let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
 
             func removeContents(of dir: URL) {
@@ -618,7 +658,8 @@ struct StorageManagementView: View {
                 removeContents(of: lib.appendingPathComponent("Logs", isDirectory: true))
                 removeContents(of: lib.appendingPathComponent("Caches", isDirectory: true))
             case .temporaryFiles:
-                removeContents(of: tmp)
+                // Only the typed result path above may touch temporary files.
+                return 1
             case .sessionFiles:
                 // Every session's generated files; conversation rows stay in
                 // the database, so this mirrors clearing each row in turn.

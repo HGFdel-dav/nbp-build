@@ -16,7 +16,7 @@ import unittest
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, urljoin
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_RELEASE_BUILD = 435
+EXPECTED_RELEASE_BUILD = 436
 PRODUCTION = ROOT / 'src/ios/Providers/ModelPagination.swift'
 API = ROOT / 'src/ios/Providers/OpenAI/OpenAIModelsAPI.swift'
 NATIVE = ROOT / 'src/ios/MinisTests/Standalone/OpenAIModelPaginationTests.swift'
@@ -211,7 +211,7 @@ class SourceContracts(unittest.TestCase):
         release_manifest = ROOT / f"scripts/app-build-inputs-{EXPECTED_RELEASE_BUILD}.json"
         release = json.loads(release_manifest.read_text())
         self.assertTrue(reviewed_release_identity(config, mode, release))
-        for candidate in (432, 433, 434, 436, True, '435'):
+        for candidate in (432, 433, 434, 435, 437, True, '436'):
             with self.subTest(build=candidate):
                 bad_config = dict(config, build=candidate)
                 self.assertFalse(reviewed_release_identity(bad_config, mode, release))
