@@ -13,6 +13,7 @@ import hashlib
 import math
 import re
 import unittest
+from composer_takeover436_projection import reviewed435_chat, negative_cases
 
 ROOT = Path(__file__).resolve().parent.parent
 CHAT = ROOT / "src/ios/Views/Chat/AIChatView.swift"
@@ -338,7 +339,13 @@ class WaveContracts(unittest.TestCase):
         # region by test_composer_effects_20261123; keep this older download/
         # voice regression focused on the non-decoration parts it protects.
         old = old_text.splitlines()
-        new = self.chat.replace(self.surface, block(old_text, "private struct ComposerSurface: ViewModifier")).splitlines()
+        # Negative controls prove malformed/relocated 436 chunks cannot be projected.
+        for name, mutant in negative_cases(self.chat):
+            with self.subTest(takeover_mutant=name), self.assertRaises(ValueError):
+                reviewed435_chat(mutant)
+        # Only the two exact reviewed 436 browser-menu changes are undone;
+        # the historical download whitelist and composer exclusions stay intact.
+        new = reviewed435_chat(self.chat).replace(self.surface, block(old_text, "private struct ComposerSurface: ViewModifier")).splitlines()
         for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new).get_opcodes():
             if tag == "equal":
                 continue

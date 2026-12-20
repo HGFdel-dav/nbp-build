@@ -4,6 +4,7 @@ Python preview is a target, NOT an iOS renderer. No network/device calls.
 """
 from pathlib import Path
 import hashlib,json,math,os,re,shutil,subprocess,tempfile,unittest
+from composer_takeover436_projection import reviewed435_chat
 ROOT=Path(__file__).resolve().parent.parent
 SWIFT=ROOT/'src/ios/Views/Chat/ComposerEffects.swift'
 CHAT=ROOT/'src/ios/Views/Chat/AIChatView.swift'
@@ -37,7 +38,12 @@ class SourceContracts(unittest.TestCase):
   self.assertEqual(block(host,'private var shape: RoundedRectangle'),block(old('src/ios/Views/Chat/AIChatView.swift'),'private var shape: RoundedRectangle'))
  def test_text_layout_and_warning_not_changed(self):
   prior=old('src/ios/Views/Chat/AIChatView.swift')
-  c=self.c.replace('ComposerFlowingWave(levels: waveLevels, voiceActive: voiceActive)','ComposerRainbowWave(levels: waveLevels, opacity: 0.86, voiceActive: voiceActive)').replace('ComposerFlowingWave.canvasHeight','ComposerRainbowWave.canvasHeight')
+  # Historical full-file lock receives only the exact menu-owned browser inverse.
+  c=reviewed435_chat(self.c)
+  # Preserve the historical composer-only projection after the exact browser inverse.
+  c=c.replace('ComposerFlowingWave(levels: waveLevels, voiceActive: voiceActive)','ComposerRainbowWave(levels: waveLevels, opacity: 0.86, voiceActive: voiceActive)').replace('ComposerFlowingWave.canvasHeight','ComposerRainbowWave.canvasHeight')
+  # All title/subtitle, warning and actual composer-entry bytes remain locked.
+
   new_call='''.modifier(ComposerSurface(waveLevels: composerWaveLevels,
                                       voiceActive: voiceInputActive || speechManager.state == .recording,
                                       beamActive: (vm.contextUsage?.tier ?? .normal) == .normal))'''
@@ -54,6 +60,28 @@ class SourceContracts(unittest.TestCase):
   self.assertEqual(re.findall(r'\.shadow\([^\n]+',current_host),re.findall(r'\.shadow\([^\n]+',prior_host))
   self.assertEqual(block(self.c,'private struct ComposerContextGlow: View'),block(prior,'private struct ComposerContextGlow: View'))
   self.assertEqual((ROOT/'src/ios/Views/Chat/AudioWaveformView.swift').read_text(),old('src/ios/Views/Chat/AudioWaveformView.swift'))
+ def test_reviewed_projection_preserves_unapproved_drift_for_full_lock(self):
+  prior=old('src/ios/Views/Chat/AIChatView.swift')
+  def legacy_projection(text):
+   c=reviewed435_chat(text)
+   c=c.replace('ComposerFlowingWave(levels: waveLevels, voiceActive: voiceActive)','ComposerRainbowWave(levels: waveLevels, opacity: 0.86, voiceActive: voiceActive)').replace('ComposerFlowingWave.canvasHeight','ComposerRainbowWave.canvasHeight')
+   new_call='''.modifier(ComposerSurface(waveLevels: composerWaveLevels,
+                                      voiceActive: voiceInputActive || speechManager.state == .recording,
+                                      beamActive: (vm.contextUsage?.tier ?? .normal) == .normal))'''
+   old_call='.modifier(ComposerSurface(waveLevels: composerWaveLevels, voiceActive: voiceInputActive || speechManager.state == .recording))'
+   if c.count(new_call)!=1: raise ValueError('historical composer call mismatch')
+   c=c.replace(new_call,old_call)
+   return c.replace(block(c,'private struct ComposerSurface: ViewModifier'),block(prior,'private struct ComposerSurface: ViewModifier'))
+  self.assertEqual(legacy_projection(self.c),prior)
+  variants={}
+  start=self.c.index('.modifier(ComposerSurface(waveLevels: composerWaveLevels,')
+  pos=self.c.index('            .padding(.horizontal, 12)',start)
+  variants['input-padding-plus-download-whitelist']=self.c[:pos]+self.c[pos:].replace('.padding(.horizontal, 12)','.padding(.horizontal, 99) // Downloads',1)
+  model=self.c.index('.sheet(isPresented: $showModelPicker)')
+  nav=self.c.index('NavigationStack',model)
+  variants['adjacent-model-sheet-change']=self.c[:nav]+'Group'+self.c[nav+len('NavigationStack'):]
+  for name,mutant in variants.items():
+   with self.subTest(unapproved_drift=name): self.assertNotEqual(legacy_projection(mutant),prior)
  def test_border_warning_priority_not_inner_wave(self):
   self.assertIn('beamActive: (vm.contextUsage?.tier ?? .normal) == .normal',self.c)
   host=block(self.c,'private struct ComposerSurface: ViewModifier')

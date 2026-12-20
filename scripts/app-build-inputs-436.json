@@ -11903,12 +11903,12 @@
       "mode": "100644"
     },
     "scripts/test_composer_effects_20261123.py": {
-      "git_blob": "ac7c3515f5d8fa1634b9a32fea8b352c025261ba",
+      "git_blob": "07ed699f3580c1faf05cb35ea11305e4b4fa0492",
       "kind": "blob",
       "mode": "100644"
     },
     "scripts/test_composer_rainbow_wave_20261120.py": {
-      "git_blob": "8f81869dc5c286cc005fc68bef4fe18744a1ed20",
+      "git_blob": "e32da4b786a927b4b64608a6f6d3385a6aac99f9",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22891,8 +22891,13 @@
       "git_blob": "6dedab679d6671f90162e4e81f2449406abc4d89",
       "kind": "blob",
       "mode": "100644"
+    },
+    "scripts/composer_takeover436_projection.py": {
+      "git_blob": "302826d3a3976661971b259564ce83c05f76387d",
+      "kind": "blob",
+      "mode": "100644"
     }
   },
-  "parent": "bf62bf743eadce26575a1f65a8da777e7e99e43d",
+  "parent": "c16ee634645158c119072cfc50d7a8e42dea9064",
   "schema": 1
 }
