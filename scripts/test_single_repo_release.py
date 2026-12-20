@@ -545,18 +545,35 @@ class TransportTests(unittest.TestCase):
             return responses.pop(0)
         self.host.opener.open = open_request
 
-    def test_public_full_stream_uses_get_without_authorization(self):
-        raw = b'ipa fixture payload'*100000
-        m = dict(build=435, version='1.16', notes='x', ipa='app.ipa', size=len(raw), sha256=tx.digest(raw))
+    def test_asset_id_manifest_stream_uses_authenticated_api_then_cdn(self):
+        raw = b'{"build":436}'
+        asset = {'id':9, 'name':'latest.json', 'size':len(raw), 'digest':'sha256:'+tx.digest(raw), 'state':'uploaded'}
         self.opener([Response(status=302, headers={'Location':'https://release-assets.githubusercontent.com/github-production-release-asset/1/x?sig=fixture'}), Response(raw)])
-        self.host.public_ipa(m)
+        self.assertEqual(self.host.content(asset), raw)
         self.assertEqual(len(self.requests), 2)
-        self.assertTrue(all(r.get_method() == 'GET' and not r.has_header('Authorization') for r in self.requests))
+        self.assertIn('/releases/assets/9', self.requests[0].full_url)
+        self.assertTrue(self.requests[0].has_header('Authorization'))
+        self.assertFalse(self.requests[1].has_header('Authorization'))
 
-    def test_same_length_wrong_public_bytes_fail_full_sha(self):
-        m = dict(build=435, version='1.16', notes='x', ipa='app.ipa', size=4, sha256=tx.digest(b'good'))
-        self.opener([Response(b'evil')])
-        with self.assertRaises(ValueError): self.host.public_ipa(m)
+    def test_asset_id_ipa_stream_uses_fresh_asset_redirect(self):
+        raw = b'ipa fixture payload'*100000
+        asset = {'id':9, 'name':'Minis-1.16-build436-iOS15.5.ipa', 'size':len(raw), 'digest':'sha256:'+tx.digest(raw), 'state':'uploaded'}
+        manifest = dict(build=436, version='1.16', notes='x', ipa=asset['name'], size=len(raw), sha256=tx.digest(raw))
+        self.host.release = lambda: {'assets':[asset]}
+        self.opener([Response(status=302, headers={'Location':'https://release-assets.githubusercontent.com/github-production-release-asset/1/x?sig=fixture'}), Response(raw)])
+        self.host.public_ipa(manifest)
+        self.assertEqual(len(self.requests), 2)
+        self.assertIn('/releases/assets/9', self.requests[0].full_url)
+        self.assertTrue(self.requests[0].has_header('Authorization'))
+        self.assertFalse(self.requests[1].has_header('Authorization'))
+
+    def test_same_length_wrong_asset_bytes_fail_full_sha(self):
+        raw = b'evil'
+        asset = {'id':9, 'name':'app.ipa', 'size':4, 'digest':'sha256:'+tx.digest(raw), 'state':'uploaded'}
+        manifest = dict(build=435, version='1.16', notes='x', ipa='app.ipa', size=4, sha256=tx.digest(b'good'))
+        self.host.release = lambda: {'assets':[asset]}
+        self.opener([Response(raw)])
+        with self.assertRaises(ValueError): self.host.public_ipa(manifest)
 
     def test_authenticated_api_redirect_is_not_followed(self):
         self.opener([Response(status=302, headers={'Location':'https://evil.invalid/'})])

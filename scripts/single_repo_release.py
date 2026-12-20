@@ -296,17 +296,51 @@ class Host:
                 p.need(self.release_optional() is not None, 'channel creation failed')
         p.need(self.tag() == ref['object'], 'bootstrap tag changed during creation')
 
-    def content(self, asset):
+    def _asset_location(self, response):
+        location = response.headers.get('Location', '')
+        u = urllib.parse.urlsplit(location)
+        p.need(u.scheme == 'https' and u.port is None and u.username is None
+               and u.password is None and not u.fragment
+               and u.hostname == 'release-assets.githubusercontent.com'
+               and u.path.startswith('/github-production-release-asset/'),
+               'release asset redirect refused')
+        return location
+
+    @staticmethod
+    def _consume_asset(response, sink, limit):
+        p.need(response.status == 200, 'release asset GET refused')
+        total, h = 0, hashlib.sha256()
+        while chunk := response.read(1024 * 1024):
+            total += len(chunk)
+            p.need(total <= limit, 'release asset exceeds expected size')
+            h.update(chunk)
+            if sink is not None:
+                sink.write(chunk)
+        return total, h.hexdigest()
+
+    def _asset_stream(self, asset, sink, limit):
+        # Resolve by the immutable GitHub asset ID first.  Do not read
+        # /releases/download/{tag}/{name}: after a rename GitHub's public CDN
+        # can briefly serve the old bytes for that name.  The App itself also
+        # resolves the manifest and IPA by asset ID.
         url = f'https://api.github.com/repos/{PUBLIC}/releases/assets/{asset["id"]}'
-        limit = 262144 if asset['name'].endswith('.transaction.json') else 65536
         with self._request(url, auth=True) as r:
-            # Authenticated asset requests NEVER follow redirect. Small JSON
-            # assets use anonymous canonical release URLs when API redirects.
             if r.status in (301, 302, 303, 307, 308):
-                raw = self._public_bytes(asset['name'], limit)
+                location = self._asset_location(r)
             else:
-                p.need(r.status == 200, 'release JSON GET refused')
-                raw = r.read(limit + 1)
+                return self._consume_asset(r, sink, limit)
+        with self._request(location) as r:
+            return self._consume_asset(r, sink, limit)
+
+    def _asset_bytes(self, asset, limit):
+        import io
+        out = io.BytesIO()
+        self._asset_stream(asset, out, limit)
+        return out.getvalue()
+
+    def content(self, asset):
+        limit = 262144 if asset['name'].endswith('.transaction.json') else 65536
+        raw = self._asset_bytes(asset, limit)
         p.need(len(raw) <= limit, 'release JSON size limit')
         return raw
 
@@ -358,12 +392,14 @@ class Host:
         return out.getvalue()
 
     def public_manifest(self):
-        return self._public_bytes('latest.json', 65536)
+        return self.content(p.named(self.release(), 'latest.json'))
 
     def public_ipa(self, manifest):
         p.validate_manifest(manifest)
-        size, digest = self._public_stream(manifest['ipa'], None, manifest['size'])
-        p.need(size == manifest['size'] and digest == manifest['sha256'], 'anonymous full IPA SHA/size mismatch')
+        asset = p.named(self.release(), manifest['ipa'])
+        p.check_asset(asset, manifest['size'], manifest['sha256'])
+        size, digest = self._asset_stream(asset, None, manifest['size'])
+        p.need(size == manifest['size'] and digest == manifest['sha256'], 'release IPA SHA/size mismatch')
 
     def download_artifact(self, meta, target):
         target = Path(target)
