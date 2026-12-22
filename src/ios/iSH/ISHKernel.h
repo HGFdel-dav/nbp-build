@@ -23,6 +23,14 @@ typedef void (^ISHCommandCompletionCallback)(NSString *output, NSError * _Nullab
 /// Whether the kernel has been booted
 @property (nonatomic, readonly) BOOL isBooted;
 
+/// Persisted AOJIT switch. A missing preference defaults to enabled; changing it
+/// immediately updates which subsequently compiled blocks may use AOT images.
++ (BOOL)isAOJITEnabled;
++ (void)setAOJITEnabled:(BOOL)enabled;
+/// Runtime report, equivalent to /proc/ish/jit. Image counts are meaningful
+/// after the guest JIT runtime has initialized.
++ (NSString *)aojitStatusReport;
+
 /// Output callback for terminal output
 @property (nonatomic, copy, nullable) ISHOutputCallback outputCallback;
 

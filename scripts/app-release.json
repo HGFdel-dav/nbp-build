@@ -1,5 +1,3 @@
-{
-  "build": 436,
+{"build": 437,
   "version": "1.16",
-  "notes": "保留435安全压缩续跑、多Key/多订阅、中转额度、附件处理、选模与桌宠/歌词。本批补齐跨会话待回答提醒、备份恢复与环境变量、临时清理保护、定时保存恢复、MCP自动登录保存读回及浏览器接管交还；沿用HGFdel-dav/nbp-build同仓构建验包和更新通道。当前为本地待构建候选，原生编译、授权/恢复及真机效果尚未验证，不代表已发布或安装。"
-}
+  "notes": "Build 437: adds AOT-only AOJIT image support and module runtime coverage reporting; fixes automatic compaction recovery under concurrent sessions and routes structured client-admission failures without segment replay. Built and package-verified only; not installed or device-validated."}

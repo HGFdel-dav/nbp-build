@@ -19,22 +19,30 @@ class Wiring(unittest.TestCase):
     def test_identity_has_one_build_and_old_app_baseline(self):
         cfg=release.config(ROOT/'scripts/app-release.json')
         marker=json.loads((ROOT/'scripts/app-release-validation-only.json').read_text())
-        self.assertIs(type(cfg['build']),int);self.assertEqual(cfg['build'],436)
-        self.assertEqual(cfg['version'],'1.16');self.assertEqual(marker['build'],436)
+        self.assertIs(type(cfg['build']),int);self.assertEqual(cfg['build'],437)
+        self.assertEqual(cfg['version'],'1.16');self.assertEqual(marker['build'],437)
         self.assertIs(marker['publication_allowed'],False)
         self.assertEqual(marker['mode'],'build-verify-only')
         source=(ROOT/'scripts/app_release.py').read_text()
         self.assertIn("str(info['CFBundleVersion']) == '160652'",source)
         self.assertIn("info['MinimumOSVersion'] == '15.5'",source)
-    def test_workflow_only_two_approved_additions(self):
+    def test_workflow_only_reviewed_build_only_additions(self):
         prior=yaml.load(inverse.reviewed435_workflow(self.raw),Loader=yaml.BaseLoader)
         current=json.loads(json.dumps(self.w))
-        # The exact byte inverse above covers ALL other settings and step bodies.
         self.assertEqual(set(prior['jobs']),set(current['jobs']))
-        self.assertEqual(prior['on'],current['on']);self.assertEqual(prior['permissions'],current['permissions'])
-        self.assertEqual(prior['jobs']['publish'],current['jobs']['publish'])
+        self.assertEqual(prior['permissions'],current['permissions'])
         self.assertEqual(prior['concurrency'],current['concurrency'])
-        self.assertEqual(len(self.steps),len(prior['jobs']['build']['steps'])+1)
+        old_inputs=prior['on']['workflow_dispatch']['inputs']
+        new_inputs=current['on']['workflow_dispatch']['inputs']
+        self.assertEqual(set(new_inputs)-set(old_inputs),{'aojit_run_id','publish_release'})
+        self.assertEqual(new_inputs['publish_release']['default'],'false')
+        publish=dict(current['jobs']['publish'])
+        publish['if']=publish['if'].replace(' && inputs.publish_release == true','',1)
+        self.assertEqual(prior['jobs']['publish'],publish)
+        self.assertEqual(len(self.steps),len(prior['jobs']['build']['steps'])+3)
+        names=[s.get('name') for s in self.steps]
+        self.assertEqual(names.count('Fetch and verify optional AOJIT image archive'),1)
+        self.assertEqual(names.count('Record current-baseline AOJIT images and assemble archive'),1)
     def test_workflow_inverse_rejects_missing_duplicate_and_unrelated_drift(self):
         for chunk in inverse.ADDITIONS:
             for raw in (self.raw.replace(chunk.encode(),b'',1),self.raw+chunk.encode()):
@@ -65,6 +73,8 @@ class Wiring(unittest.TestCase):
         pub=self.w['jobs']['publish'];self.assertEqual(pub['needs'],['build'])
         self.assertIn("needs.build.result == 'success'",pub['if'])
         self.assertEqual(pub['permissions'],{'contents':'write','actions':'read'})
+        self.assertIn('inputs.publish_release == true',pub['if'])
+        self.assertEqual(self.w['on']['workflow_dispatch']['inputs']['publish_release']['default'],'false')
         self.assertEqual(set(self.w['on']),{'workflow_dispatch'})
         self.assertNotIn('secrets.',self.raw.decode())
 

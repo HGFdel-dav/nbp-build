@@ -3026,6 +3026,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         let run: UUID
         let userRawId: String
         let tailRawId: String?
+        let historyStart: Int
         let historyCount: Int
         let taskBudget: ProviderTurnTaskBudget
         let markerIdBefore: String?
@@ -3104,8 +3105,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     func rebindLiveCompactionTask(_ ticket: CompactionResumeTicket, epoch: UUID) async {
         guard !Task.isCancelled, !userDidCancel, !isProcessing, !isCompacting,
               sessionId == ticket.session, compactionContinuationEpoch == epoch,
-              ProviderTaskHistoryFingerprint.make(agentHistory.prefix(ticket.historyCount)) == ticket.historyFingerprint,
-              agentHistory.count >= ticket.historyCount, compactionResumeToolsArePaired(),
+              agentHistory.count >= ticket.historyCount,
+              ticket.historyStart >= 0, ticket.historyStart < ticket.historyCount,
+              ProviderTaskHistoryFingerprint.make(agentHistory[ticket.historyStart..<ticket.historyCount]) == ticket.historyFingerprint,
+              compactionResumeToolsArePaired(),
               let scope = compactionExecutionScope(), let entry = resolveCurrentEntry() else { return }
         let credentials = await ProviderMultiKeyManager.shared.currentCredentialSnapshotAsync(for: entry.providerInstanceId)
         guard !Task.isCancelled, !userDidCancel, !isProcessing, !isCompacting,
@@ -3115,7 +3118,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // The picker explicitly authorized the NEW model. Preserve the task,
         // tools and cumulative budget; do not ever reselect the old entry.
         let rebound = CompactionResumeTicket(session: ticket.session, run: ticket.run, userRawId: ticket.userRawId,
-            tailRawId: ticket.tailRawId, historyCount: ticket.historyCount, taskBudget: ticket.taskBudget,
+            tailRawId: ticket.tailRawId, historyStart: ticket.historyStart, historyCount: ticket.historyCount, taskBudget: ticket.taskBudget,
             markerIdBefore: ticket.markerIdBefore, binding: ProviderConfigStore.shared.binding(for: ticket.session),
             configRevision: ProviderConfigStore.shared.configRevision, authRevision: ProviderConfigStore.shared.authRevision,
             historyFingerprint: ticket.historyFingerprint, executionScope: scope, credentialSnapshot: credentials,
@@ -3133,6 +3136,20 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         armCompactionResume()
     }
 
+    private func compactionResumeHistoryStart(before protectedRawId: String) -> Int? {
+        guard let taskIndex = agentHistory.firstIndex(where: { $0.dbMessageId == protectedRawId }) else { return nil }
+        let target = budgetCompactionTarget(before: protectedRawId)
+            ?? withinTurnCompactionTarget(before: protectedRawId)
+        guard let target,
+              let anchorIndex = agentHistory.firstIndex(where: { $0.dbMessageId == target.rawId }),
+              anchorIndex < agentHistory.count else { return nil }
+        // Only fingerprint the live task tail that must not change or replay.
+        // Older history is exactly what compaction is allowed to replace and
+        // may contain legacy rows without dbMessageId; including it made the
+        // automatic path reject a valid task while manual /compact succeeded.
+        return min(anchorIndex + 1, taskIndex)
+    }
+
     private func armCompactionResume(requiresRepair: Bool = true) {
         guard !Task.isCancelled, !userDidCancel, !pendingModelSwitch,
               helperConfig == nil, remoteDeviceId == nil, let sessionId,
@@ -3141,11 +3158,13 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
               let user = agentHistory.last(where: { Self.isUserBubbleEntry($0) }),
               let userRawId = user.dbMessageId,
               compactionResumeToolsArePaired(),
-              let historyFingerprint = ProviderTaskHistoryFingerprint.make(agentHistory[...]),
+              let historyStart = compactionResumeHistoryStart(before: userRawId),
+              historyStart < agentHistory.count,
+              let historyFingerprint = ProviderTaskHistoryFingerprint.make(agentHistory[historyStart...]),
               let executionScope = compactionExecutionScope() else { return }
         let ticket = CompactionResumeTicket(
             session: sessionId, run: learnedTurnRunToken, userRawId: userRawId,
-            tailRawId: agentHistory.last?.dbMessageId, historyCount: agentHistory.count, taskBudget: taskBudget,
+            tailRawId: agentHistory.last?.dbMessageId, historyStart: historyStart, historyCount: agentHistory.count, taskBudget: taskBudget,
             markerIdBefore: cachedLatestMarker?.id,
             binding: ProviderConfigStore.shared.binding(for: sessionId),
             configRevision: ProviderConfigStore.shared.configRevision,
@@ -3190,7 +3209,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
               compactionExecutionScope() == ticket.executionScope,
               ticket.credentialSnapshot.map({ ProviderMultiKeyManager.shared.isCurrentCredentialSnapshot($0, for: $0.instanceId) }) != false,
               agentHistory.count >= ticket.historyCount, ticket.historyCount > 0,
-              ProviderTaskHistoryFingerprint.make(agentHistory.prefix(ticket.historyCount)) == ticket.historyFingerprint,
+              ticket.historyStart >= 0, ticket.historyStart < ticket.historyCount,
+              ProviderTaskHistoryFingerprint.make(agentHistory[ticket.historyStart..<ticket.historyCount]) == ticket.historyFingerprint,
               agentHistory[ticket.historyCount - 1].dbMessageId == ticket.tailRawId,
               agentHistory.last(where: { Self.isUserBubbleEntry($0) })?.dbMessageId == ticket.userRawId else { return nil }
         // persistErrorInfo may append an empty assistant carrier AFTER the
@@ -6657,10 +6677,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             if let rejection = error as? ProviderTurnLimitRejection,
                !rejection.exposedOutput, resumeEpoch == compactionContinuationEpoch {
                 switch rejection.stop {
-                case .summaryFailed, .commitFailed, .skipped, .notReduced, .retryRejected,
+                case .summaryFailed, .commitFailed, .invalidHistory, .skipped, .notReduced, .retryRejected,
                      .retryFailed, .retryIncomplete, .firstOutputTimeout, .summaryTimeout,
                      .historyBudget, .requestSize:
-                    armCompactionResume()
+                    armCompactionResume(requiresRepair: rejection.stop == .invalidHistory)
                 default: break
                 }
             }
@@ -7047,10 +7067,22 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                   anchorIndex < taskIndex || (anchorIndex > taskIndex && anchorIndex < self.agentHistory.count - 4) else {
                 recoveryRun?.noteCompactionFailure(.noSafeCut); return nil
             }
-            guard let summaryEntry = self.resolveCurrentEntry(),
-                  let historyFingerprint = ProviderTaskHistoryFingerprint.make(self.agentHistory[...]),
-                  let executionScope = self.compactionExecutionScope() else {
-                recoveryRun?.noteCompactionFailure(.invalidHistory); return nil
+            let historyStart = anchorIndex + 1
+            guard let summaryEntry = self.resolveCurrentEntry() else {
+                recoveryRun?.noteCompactionFailure(.invalidHistory)
+                logger.warning("[CompactResume] preflight=invalid_history reason=entry_unresolved")
+                return nil
+            }
+            guard historyStart < self.agentHistory.count,
+                  let historyFingerprint = ProviderTaskHistoryFingerprint.make(self.agentHistory[historyStart...]) else {
+                recoveryRun?.noteCompactionFailure(.invalidHistory)
+                logger.warning("[CompactResume] preflight=invalid_history reason=task_fingerprint")
+                return nil
+            }
+            guard let executionScope = self.compactionExecutionScope() else {
+                recoveryRun?.noteCompactionFailure(.invalidHistory)
+                logger.warning("[CompactResume] preflight=invalid_history reason=execution_scope")
+                return nil
             }
             let historyCount = self.agentHistory.count
             let expectedBinding = self.turnExpectedBinding
@@ -7074,7 +7106,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     ProviderMultiKeyManager.shared.primaryKeyEpoch(for: summaryInstanceId) == primaryEpoch &&
                     self.compactionExecutionScope() == executionScope &&
                     self.agentHistory.count == historyCount && self.compactionResumeToolsArePaired() &&
-                    ProviderTaskHistoryFingerprint.make(self.agentHistory[...]) == historyFingerprint
+                    historyStart < self.agentHistory.count &&
+                    ProviderTaskHistoryFingerprint.make(self.agentHistory[historyStart...]) == historyFingerprint
             }
             let outcome = await ProviderTurnRun.$isRecoverySummary.withValue(true) {
                 await ProviderTurnRun.$current.withValue(nil) {

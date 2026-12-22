@@ -1,0 +1,75 @@
+name: OpenMinis AOJIT images (record only)
+run-name: "AOJIT images ${{ github.sha }}"
+
+# Records the AOJIT images on an Apple arm64 runner and uploads the iOS 15.5
+# archive (libish_aot.a) with its manifest and logs. It builds no app, signs
+# nothing and publishes nothing; the app build links an archive only after a
+# separately reviewed change. Third-party guest packages (apk, pip, npm) run in
+# this job only, with read-only repository access and no secrets.
+on:
+  push:
+    branches:
+      - 'aojit-images-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openminis-aojit-images
+  cancel-in-progress: false
+
+jobs:
+  record:
+    if: github.repository == 'HGFdel-dav/nbp-build' && startsWith(github.ref_name, 'aojit-images-')
+    runs-on: macos-15
+    timeout-minutes: 330
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Select pinned Xcode 26.0.1
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.0.1'
+      - name: Install recording tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          brew install meson ninja pkg-config llvm lld libarchive openssl@3
+          python3 -m venv "$RUNNER_TEMP/aojit-tools"
+          "$RUNNER_TEMP/aojit-tools/bin/python" -m pip install --disable-pip-version-check tqdm==4.67.1
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Check offline AOJIT gates
+        run: |
+          set -euo pipefail
+          python3 scripts/test_aojit_ci.py
+          python3 scripts/test_aojit_ios15_app_candidate.py
+      - name: Record images and assemble libish_aot.a
+        run: |
+          set -euo pipefail
+          PATH="$RUNNER_TEMP/aojit-tools/bin:$PATH" bash scripts/record_aojit_macos.sh "$RUNNER_TEMP/aojit"
+      - name: Collect archive, manifest and logs
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p aojit-out
+          if [ -d "$RUNNER_TEMP/aojit/logs" ]; then cp -R "$RUNNER_TEMP/aojit/logs" aojit-out/logs; fi
+          if [ -f deps/libs/libish_aot.a ]; then cp deps/libs/libish_aot.a aojit-out/; fi
+          (cd aojit-out && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
+          cat aojit-out/SHA256SUMS | grep -E 'libish_aot\.a|aojit-manifest\.json' || true
+      - name: Upload AOJIT archive and evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenMinis-aojit-${{ github.sha }}-${{ github.run_attempt }}
+          path: aojit-out
+          if-no-files-found: error
+          retention-days: 14

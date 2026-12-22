@@ -71,7 +71,7 @@ def build(source_only=False):
         'budget_captured_before_waits': 'let automaticTaskBudget = afterCompaction ? inheritedTaskBudget : nil' in automatic,
         'token_owned_cleanup_after_catch': 'if activeCompactionTaskToken == taskToken' in wrapper and wrapper.index('defer {') < wrapper.index('        do {'),
         'arm_requires_current_task_token': 'activeCompactionTaskToken == learnedTurnRunToken' in vm,
-        'reload_invalidates_before_read': persist.index('suspendCompactionResumeForReload()') < persist.index('let dbMessages = await ChatStore.shared.loadMessages') and '|| hadLiveCompactionTask' in persist and persist.count('restoreCompactionResumeAfterReload()') == 2 and 'ProviderTaskHistoryFingerprint.make(agentHistory.prefix(ticket.historyCount)) == ticket.historyFingerprint' in vm,
+        'reload_invalidates_before_read': persist.index('suspendCompactionResumeForReload()') < persist.index('let dbMessages = await ChatStore.shared.loadMessages') and '|| hadLiveCompactionTask' in persist and persist.count('restoreCompactionResumeAfterReload()') == 2 and 'ProviderTaskHistoryFingerprint.make(agentHistory[ticket.historyStart..<ticket.historyCount]) == ticket.historyFingerprint' in vm,
         'recovery_and_handoff_budget_shared': 'guard taskBudget.takeRecovery()' in engine and 'ticket.taskBudget.takeHandoff()' in vm,
         'old_receipt_display_only': not any(x in resume.function(vm, '    func restoreTurnContinuationReceipts()') for x in ['resume(', 'canResume =', 'runAgentLoop(', 'armCompactionResume(']),
     })

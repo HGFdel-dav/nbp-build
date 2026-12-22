@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "mode": "build-verify-only",
-  "build": 436,
+  "build": 437,
   "publication_allowed": false,
-  "reason": "436 build jobs remain read-only and build-and-verify only. Only the existing trusted same-repository publish job may publish verified original bytes to HGFdel-dav/nbp-build beta-latest after a separately authorized successful build. Local preparation does not trigger CI, publication or installation."
+  "reason": "437 build jobs remain build-and-verify only by default. Publication requires the separate workflow input publish_release=true. This local preparation does not trigger CI, publish to beta-latest or install the app."
 }

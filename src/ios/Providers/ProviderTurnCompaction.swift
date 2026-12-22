@@ -286,6 +286,12 @@ final class ProviderTurnHistory: @unchecked Sendable {
     private let defaults: UserDefaults
     private let key = "provider.turn-limit.observations.v1"
     private var rows: [String:ProviderTurnObservation] = [:]
+    // A scope can have multiple live sessions at once. Keep the in-flight
+    // observation by id so a rejection from another session does not revoke
+    // this task's already-started recovery before it verifies its own reduced
+    // request. `rows` remains the latest durable learning row used by future
+    // turns; `pendingObservations` is process-local handoff state only.
+    private var pendingObservations: [UUID: ProviderTurnObservation] = [:]
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         if let data = defaults.data(forKey: key), data.count <= 128*1024,
@@ -303,16 +309,36 @@ final class ProviderTurnHistory: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         // A new real rejection revokes prior verification immediately.
         let row = ProviderTurnObservation(scope: scope, limit: limit, rejectedCount: min(max(0,count),1_000_000), observationId: UUID(), verified: false, date: Date())
-        rows[scope] = row; enqueueLocked(); return row
+        rows[scope] = row
+        pendingObservations[row.observationId] = row
+        if pendingObservations.count > 256 {
+            for stale in pendingObservations.values.sorted(by: { $0.date > $1.date }).dropFirst(256) {
+                pendingObservations[stale.observationId] = nil
+            }
+        }
+        enqueueLocked(); return row
     }
     @discardableResult
     func verify(_ observation: ProviderTurnObservation, reducedCount: Int, continuation: Bool = false) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !Task.isCancelled, reducedCount < observation.rejectedCount,
-              rows[observation.scope]?.observationId == observation.observationId else { return false }
+              let pending = pendingObservations.removeValue(forKey: observation.observationId),
+              pending.scope == observation.scope,
+              pending.rejectedCount == observation.rejectedCount else { return false }
         var row = observation
         if continuation { row.continuationVerified = true } else { row.verified = true }
-        rows[row.scope] = row; enqueueLocked()
+        // Another live session may have recorded a newer rejection for the same
+        // provider scope while this recovery was summarizing. That newer row
+        // must remain the durable learning row, but it must not invalidate this
+        // task's own verified recovery. Update only when this ticket is still
+        // the current row; otherwise return success for the current task and
+        // leave the newer learning evidence untouched.
+        if rows[observation.scope]?.observationId == observation.observationId {
+            rows[row.scope] = row
+            enqueueLocked()
+        } else {
+            AppLogger(category: "TurnCompact").info("verification accepted from concurrent observation; durable row was newer")
+        }
         return true
     }
     private func enqueueLocked() {

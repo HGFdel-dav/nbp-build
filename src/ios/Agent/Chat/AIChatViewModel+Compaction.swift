@@ -1808,7 +1808,7 @@ extension AIChatViewModel {
     /// the split path. A server-side 4xx/5xx we cannot classify is exactly the
     /// case where trying a smaller payload is worth one attempt.
     static func isSegmentRetryableError(_ error: Error) -> Bool {
-        if error is CancellationError || error is ProviderTurnLimitRejection { return false }
+        if error is CancellationError || error is ProviderTurnLimitRejection || error is ProviderClientAdmissionRejection { return false }
         if error is CompactSummaryFailure { return false } // Empty/incomplete output is not a size failure.
         if let llm = error as? LLMError {
             switch llm {
@@ -1959,6 +1959,38 @@ extension AIChatViewModel {
                 run.recordFailure(entry.id)
                 lastError = error
                 logger.warning("[Compact] candidate \(entry.model.id) failed (fallbackable): \(error.localizedDescription)")
+                continue
+            }
+            } catch let error as ProviderClientAdmissionRejection {
+                // A structured client admission denial is not a payload-size
+                // failure. Do not split and replay the same rejected request;
+                // mark this candidate unusable for this summary invocation.
+                try Task.checkCancellation()
+                run.recordFailure(entry.id)
+                lastError = error
+                // Turn-limit recovery normally stays on the active model. If
+                // that model rejects the summary client itself, however, a
+                // summary-only fallback is safe: it does not change the
+                // session binding or the provider used for the resumed task.
+                // This is deliberately limited to admission denial; 429,
+                // auth, network and size errors keep their existing policies.
+                if ProviderTurnRun.isRecoverySummary {
+                    let alternatives = compactFallbackCandidates(startingAt: primary, run: run)
+                    for alternative in alternatives {
+                        do {
+                            statusMsg?.content = "Compacting with \(alternative.model.displayName)..."
+                            let summary = try await generateCompactSummaryOnce(
+                                conversationText: conversationText, entry: alternative, statusMsg: statusMsg)
+                            logger.info("[Compact] recovery summary admission fallback succeeded on \(alternative.model.id); active task provider unchanged")
+                            return summary
+                        } catch let alternativeError as ProviderClientAdmissionRejection {
+                            run.recordFailure(alternative.id)
+                            lastError = alternativeError
+                            continue
+                        }
+                    }
+                }
+                logger.warning("[Compact] candidate \(entry.model.id) rejected client admission; trying next candidate")
                 continue
             }
             // Any other error (size, decode, cancellation, network) belongs to

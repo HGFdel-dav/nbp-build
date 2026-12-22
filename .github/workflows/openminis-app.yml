@@ -12,6 +12,16 @@ on:
         options:
           - smart
           - full
+      aojit_run_id:
+        description: 'Optional successful AOJIT image-only workflow run ID; blank means record the pinned current APK baseline in this app build'
+        required: false
+        default: ''
+        type: string
+      publish_release:
+        description: 'Publish the verified IPA to beta-latest; leave false for build-and-verify only'
+        required: false
+        default: false
+        type: boolean
       release_request:
         description: 'Optional build correlation label; not a publication credential'
         required: false
@@ -404,13 +414,12 @@ jobs:
           if ! test -f src/ios/Configs/ProviderCustomization.xcconfig; then
             cp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
           fi
-          if [ "${{ steps.native.outputs.cache-hit }}" = "true" ] && [ -f deps/alpine-rootfs.tar.gz ] && [ -d deps/frameworks ] && [ -d deps/libs ]; then
-            echo "Native deps cache hit; skipping brew install of native build tools."
-            exit 0
-          fi
-          brew install meson ninja pkg-config nasm llvm lld libarchive ccache
+          brew install meson ninja pkg-config nasm llvm lld libarchive ccache openssl@3
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/aojit-tools"
+          "$RUNNER_TEMP/aojit-tools/bin/python" -m pip install --disable-pip-version-check tqdm==4.67.1
+          echo "$RUNNER_TEMP/aojit-tools/bin" >> "$GITHUB_PATH"
           command -v meson
           command -v ninja
           command -v pkg-config
@@ -428,6 +437,25 @@ jobs:
           bash deps/build_ish.sh
           bash deps/prepare_alpine_rootfs.sh
           bash deps/build_rclone_ios.sh
+      - name: Fetch and verify optional AOJIT image archive
+        if: env.APP_MODE == 'build' && inputs.aojit_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AOJIT_RUN_ID: ${{ inputs.aojit_run_id }}
+        run: |
+          set -euo pipefail
+          test -d deps/libs
+          EXPECTED_ISH="$(git -C deps/ish rev-parse HEAD)"
+          python3 scripts/verify_aojit_artifact.py fetch "$AOJIT_RUN_ID" "$EXPECTED_ISH" "$RUNNER_TEMP/aojit-input" \
+            | tee "$RUNNER_TEMP/aojit-artifact-verification.txt"
+          install -m 0644 "$RUNNER_TEMP/aojit-input/payload/libish_aot.a" deps/libs/libish_aot.a
+          cmp "$RUNNER_TEMP/aojit-input/payload/libish_aot.a" deps/libs/libish_aot.a
+      - name: Record current-baseline AOJIT images and assemble archive
+        if: env.APP_MODE == 'build' && inputs.aojit_run_id == ''
+        run: |
+          set -euo pipefail
+          test -d deps/libs
+          PATH="$RUNNER_TEMP/aojit-tools/bin:$PATH" bash scripts/record_aojit_macos.sh "$RUNNER_TEMP/aojit"
       - name: Check build 429 terminal and iOS 15 permission baseline
         if: env.APP_MODE == 'build'
         run: python3 scripts/verify_compat429.py
@@ -552,6 +580,7 @@ jobs:
     if: >-
       always() && needs.build.result == 'success' &&
       (needs.build.outputs.mode == 'build' || needs.build.outputs.mode == 'resume') &&
+      inputs.publish_release == true &&
       github.event_name == 'workflow_dispatch' &&
       github.repository == 'HGFdel-dav/nbp-build' &&
       github.repository_id == '1485508175' && github.ref == 'refs/heads/main'

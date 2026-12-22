@@ -92,6 +92,9 @@ deps/resources/
 deps/ish/build-ios/
 deps/ish/build-native/
 deps/.cache/
+# AOJIT images (scripts/record_aojit_macos.sh) and their object caches.
+deps/aot/aot_*.S
+deps/aot/.build*/
 
 # FFmpeg source (downloaded by build_ffmpeg.sh). Note the trailing -6.1.2:
 # a bare `deps/ffmpeg-*/` also swallowed deps/ffmpeg-patch/, which is hand

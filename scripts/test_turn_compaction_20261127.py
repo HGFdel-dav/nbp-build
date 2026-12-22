@@ -21,7 +21,7 @@ checks = {
  'always fallback stops': 'if error is ProviderTurnLimitRejection { throw error }' in (P/'Agent/Chat/AIChatViewModel+Fallback.swift').read_text(),
  'every event forbids replay': WRAPPER.index('exposed = true') < WRAPPER.index('guard !exposed, !retried, run.takeRecovery()'),
  'actual rejected endpoint used on recovery': all(t in WRAPPER for t in ['if let failure {','if failure.responses {','stream = try await streamResponsesAPI','stream = try await streamChatCompletions']),
- 'verified only normal nonempty completed reduced history': all(t in WRAPPER+ENGINE for t in ['content && completed','completed = reason == .endTurn','reducedCount < observation.rejectedCount','rows[observation.scope]?.observationId == observation.observationId']),
+ 'verified only normal nonempty completed reduced history': all(t in WRAPPER+ENGINE for t in ['content && completed','completed = reason == .endTurn','reducedCount < observation.rejectedCount','pendingObservations.removeValue(forKey: observation.observationId)']),
  'observed alone never anticipates': 'guard verified, rejectedCount >= 6' in ENGINE,
  'request budget once per run not per key': 'let learnedRun = ProviderTurnRun(' in VM and 'ProviderTurnRun.$current.withValue(learnedRun)' in VM and 'guard !recoverySpent else' in ENGINE,
  'original tool results/current task retained': all(t in VM for t in ['budgetCompactionTarget(before: budgetProtectedRawId)','explicitRawAnchor: target.rawId','Self.limitedMessages(self.applyRequestImageBudget(history), entryId: entryId)']),

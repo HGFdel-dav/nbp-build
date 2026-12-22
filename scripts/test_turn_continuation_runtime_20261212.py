@@ -107,7 +107,7 @@ def contracts(engine, agent, raw):
         'four_value_tool_complete_and_pair_gate': '.toolCallComplete(let id, _, _, _)' in branch and '!invalidTools && !calls.isEmpty && starts == calls' in branch,
         'all_complete_and_valid_before_notice': ordered(legacy, 'guard !abnormalEnd, completeText || completeTools', 'guard await run.ownsTurn()', 'await context.validate()', 'if await run.enabled(), let observation', 'context.verify(observation, count: reduced.after, run: run, continuation: true)', 'guard valid else', 'let recorded = await run.reportContinuation(scope, before: reduced.before, after: reduced.after)', 'terminal = recorded ? "restored" : "not_restored"'),
         'summary_and_continuation_proofs_separate': 'if continuation { row.continuationVerified = true } else { row.verified = true }' in engine and 'guard continuationVerified == true, let limit, limit >= 6' in engine,
-        'real_rejection_revokes_and_old_observation_cannot_verify': 'verified: false, date: Date()' in engine and 'rows[observation.scope]?.observationId == observation.observationId' in engine,
+        'concurrent_observations_do_not_revoke_active_recovery': 'pendingObservations[row.observationId] = row' in engine and 'pendingObservations.removeValue(forKey: observation.observationId)' in engine and 'if rows[observation.scope]?.observationId == observation.observationId' in engine and 'verification accepted from concurrent observation' in engine,
         'notice_once_and_cancellation_guarded': 'guard enabled(), !Task.isCancelled, takeContinuationNotice(scope) else { return false }' in engine,
     }
 
@@ -120,7 +120,7 @@ def routing_checks(vm, fallback, sse, agent, raw, engine, persist):
         names = re.findall(r'try await (streamWith\w+|processStreamEvents)\(\s*turnRun: '+owner+r',', src)
         return collections.Counter(names)
     opens = re.findall(r'turnRun.beginStream\(\)\s+let stream = try await ProviderTurnRun.\$current.withValue\(turnRun\) \{\s*try await currentProvider.streamAgentMessage\(', fallback)
-    arm = vm.partition('switch rejection.stop {')[2].partition('armCompactionResume()')[0]
+    arm = vm.partition('switch rejection.stop {')[2].partition('armCompactionResume(requiresRepair: rejection.stop == .invalidHistory)')[0]
     codec = (IOS/'Providers/ProviderTurnContinuationCodec.swift').read_text()
     reasons = re.findall(r'case (\w+) = "(continuation_\w+)"',codec)
     region = agent.partition('private func streamWithTurnContinuation(')[2].partition('private func streamAgentMessageUncompacted(')[0]

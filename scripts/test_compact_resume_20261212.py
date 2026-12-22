@@ -109,10 +109,10 @@ def contracts(v, c, p):
                      and c.count('if outcome == .failed { armContextCapacityResume() }') == 1))
     original_arm_source = v.replace(capacity_bridge, '', 1) if capacity_bridge else v
     return {
-        'arm_only_on_failure': bridge_valid and original_arm_source.count('armCompactionResume()') == 2 and original_arm_source.count('armCompactionResume(requiresRepair: error is ProviderContextCapacityRejection)') == 1 and '.summaryFailed, .commitFailed' in v and 'if compactOutcome == .failed {\n                        armCompactionResume()' in v,
+        'arm_only_on_failure': bridge_valid and original_arm_source.count('armCompactionResume()') == 1 and original_arm_source.count('armCompactionResume(requiresRepair: error is ProviderContextCapacityRejection)') == 1 and 'armCompactionResume(requiresRepair: rejection.stop == .invalidHistory)' in original_arm_source and '.summaryFailed, .commitFailed, .invalidHistory' in v and 'if compactOutcome == .failed {\n                        armCompactionResume()' in v,
         'arm_rejects_cancel_helper_remote': all(x in arm for x in ['!Task.isCancelled', '!userDidCancel', '!pendingModelSwitch', 'helperConfig == nil', 'remoteDeviceId == nil']),
         'ticket_scope_checked': all(x in current for x in ['sessionId == ticket.session', 'learnedTurnRunToken == ticket.run', '== ticket.binding', 'compactionExecutionScope() == ticket.executionScope', 'isCurrentCredentialSnapshot']),
-        'history_carrier_only': all(x in current for x in ['ProviderTaskHistoryFingerprint.make(agentHistory.prefix(ticket.historyCount)) == ticket.historyFingerprint', 'agentHistory.dropFirst(ticket.historyCount).allSatisfy', '$0.role == .assistant && $0.parts.isEmpty', '($0.reasoningContent ?? "").isEmpty', '$0.reasoningEcho == nil', '== ticket.tailRawId', '== ticket.userRawId']),
+        'history_carrier_only': all(x in current for x in ['ticket.historyStart >= 0', 'ProviderTaskHistoryFingerprint.make(agentHistory[ticket.historyStart..<ticket.historyCount]) == ticket.historyFingerprint', 'agentHistory.dropFirst(ticket.historyCount).allSatisfy', '$0.role == .assistant && $0.parts.isEmpty', '($0.reasoningContent ?? "").isEmpty', '$0.reasoningEcho == nil', '== ticket.tailRawId', '== ticket.userRawId']),
         'new_marker_before_task': all(x in gate for x in ['marker.version >= 2', 'marker.id != ticket.markerIdBefore', 'anchorIndex < taskIndex']),
         'queue_and_idle_gate': all(x in gate for x in ['!Task.isCancelled', '!isProcessing', '!isCompacting', '!isQueueBlockedByCompaction', 'promptQueue.isEmpty', '!postCompactDrainPending']),
         'consume_before_resume': gate.index('invalidateCompactionResume()') < gate.index('resume(afterCompaction: true,'),
@@ -157,7 +157,7 @@ def manual_and_divider_checks(v, c, p):
     f = fragments(v, c, p)
     run = function(v, '    private func runAgentLoop(resumingAt')
     # A generic unavailable is not permission to repeat a stopped turn.
-    arm_cases = section(run, 'switch rejection.stop {', 'armCompactionResume()')
+    arm_cases = section(run, 'switch rejection.stop {', 'armCompactionResume(requiresRepair: rejection.stop == .invalidHistory)')
     gate = function(f['RESUME_REGION'], '    func resumeAfterSuccessfulCompaction()')
     success = f['SUCCESS_TAIL']
     resolver = f['RESTORED_ANCHOR']

@@ -63,15 +63,18 @@ def contracts(vm=None, comp=None, agent=None, raw=None, engine=None, cap=None):
         'summary_checks_safe_cut_tools_fingerprint_epoch_readback_tokens': all(tok in vm_run for tok in [
             'self.compactionResumeToolsArePaired()',
             'anchorIndex < taskIndex',
-            'ProviderTaskHistoryFingerprint.make(self.agentHistory[...])',
+            'ProviderTaskHistoryFingerprint.make(self.agentHistory[historyStart...])',
             'ProviderMultiKeyManager.shared.primaryKeyEpoch(for: summaryInstanceId) == primaryEpoch',
             'ChatStore.shared.getCompactMarker(id: marker.id)',
             'persisted.sessionId == learnedSession',
             'afterTokens < beforeTokens, measuredAfter < beforeMeasurement.measured',
             'ProviderTurnRun.count(history) < before',
         ]),
-        'summary_recovery_does_not_fallback_to_other_model': (
+        'summary_recovery_admission_only_fallback': (
             'let candidates = ProviderTurnRun.isRecoverySummary ? [primary] : compactFallbackCandidates(startingAt: primary, run: run)' in gen_summary
+            and 'if ProviderTurnRun.isRecoverySummary {' in gen_summary
+            and 'recovery summary admission fallback succeeded' in gen_summary
+            and 'ProviderClientAdmissionRejection' in gen_summary
         ),
         'raw_classifies_turn_limit_even_when_switch_off': (
             'if var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body)' in raw_parse

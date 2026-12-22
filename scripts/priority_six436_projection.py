@@ -1,7 +1,10 @@
-"""Exact inverse of the two approved 436 CI additions; old 435 locks stay fixed."""
+"""Exact inverse of reviewed 436 gates and local AOJIT build-only wiring."""
 import hashlib
 PRIOR_SHA = 'dd6067c2da4ca7107a430e957ead075ca81db2d0a60d901af271e6be5ae4dcb7'
-CURRENT_SHA = '7836e22ff09aac7938b277ae3f41865ea5f09f2f82324d14a5f93e51b93efe99'
+BASE436_SHA = '7836e22ff09aac7938b277ae3f41865ea5f09f2f82324d14a5f93e51b93efe99'
+CURRENT_SHA = '48bba7ba548e0b99bb49760a7bfd306d9fa580b20db6b0427f786565319391ce'
+
+# Exact additions that distinguish the reviewed 436 candidate from 435.
 ADDITIONS = (
 '''          python3 -B scripts/test_priority_six_local_20261220.py
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_priority_six_ci_436.py
@@ -14,14 +17,115 @@ ADDITIONS = (
           "$RUNNER_TEMP/openminis-workflow-tools/bin/python" scripts/test_priority_six_ci_436.py
 ''',
 )
+
+# Exact local 437 build-only additions/replacements, reversed before the 436 inverse.
+PUBLISH_INPUT = '''      publish_release:
+        description: 'Publish the verified IPA to beta-latest; leave false for build-and-verify only'
+        required: false
+        default: false
+        type: boolean
+'''
+CURRENT_AOJIT_INPUT = '''      aojit_run_id:
+        description: 'Optional successful AOJIT image-only workflow run ID; blank means record the pinned current APK baseline in this app build'
+        required: false
+        default: ''
+        type: string
+'''
+OLD_AOJIT_INPUT = '''      aojit_run_id:
+        description: 'Optional successful AOJIT image-only workflow run ID; blank means no AOT images'
+        required: false
+        default: ''
+        type: string
+'''
+CURRENT_TOOLS = '''      - name: Install build tools
+        if: env.APP_MODE == 'build'
+        run: |
+          if ! test -f src/ios/Configs/ProviderCustomization.xcconfig; then
+            cp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
+          fi
+          brew install meson ninja pkg-config nasm llvm lld libarchive ccache openssl@3
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/aojit-tools"
+          "$RUNNER_TEMP/aojit-tools/bin/python" -m pip install --disable-pip-version-check tqdm==4.67.1
+          echo "$RUNNER_TEMP/aojit-tools/bin" >> "$GITHUB_PATH"
+          command -v meson
+          command -v ninja
+          command -v pkg-config
+          command -v nasm
+'''
+BASE_TOOLS = '''      - name: Install build tools
+        if: env.APP_MODE == 'build'
+        run: |
+          if ! test -f src/ios/Configs/ProviderCustomization.xcconfig; then
+            cp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
+          fi
+          if [ "${{ steps.native.outputs.cache-hit }}" = "true" ] && [ -f deps/alpine-rootfs.tar.gz ] && [ -d deps/frameworks ] && [ -d deps/libs ]; then
+            echo "Native deps cache hit; skipping brew install of native build tools."
+            exit 0
+          fi
+          brew install meson ninja pkg-config nasm llvm lld libarchive ccache
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          command -v meson
+          command -v ninja
+          command -v pkg-config
+          command -v nasm
+'''
+AOJIT_STEPS = (
+'''      - name: Fetch and verify optional AOJIT image archive
+        if: env.APP_MODE == 'build' && inputs.aojit_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AOJIT_RUN_ID: ${{ inputs.aojit_run_id }}
+        run: |
+          set -euo pipefail
+          test -d deps/libs
+          EXPECTED_ISH="$(git -C deps/ish rev-parse HEAD)"
+          python3 scripts/verify_aojit_artifact.py fetch "$AOJIT_RUN_ID" "$EXPECTED_ISH" "$RUNNER_TEMP/aojit-input" \\
+            | tee "$RUNNER_TEMP/aojit-artifact-verification.txt"
+          install -m 0644 "$RUNNER_TEMP/aojit-input/payload/libish_aot.a" deps/libs/libish_aot.a
+          cmp "$RUNNER_TEMP/aojit-input/payload/libish_aot.a" deps/libs/libish_aot.a
+''',
+'''      - name: Record current-baseline AOJIT images and assemble archive
+        if: env.APP_MODE == 'build' && inputs.aojit_run_id == ''
+        run: |
+          set -euo pipefail
+          test -d deps/libs
+          PATH="$RUNNER_TEMP/aojit-tools/bin:$PATH" bash scripts/record_aojit_macos.sh "$RUNNER_TEMP/aojit"
+''')
+
+
 def reviewed435_workflow(raw):
     digest = hashlib.sha256(raw).hexdigest()
-    if digest == PRIOR_SHA: return raw
-    if digest != CURRENT_SHA: raise ValueError('unreviewed 436 workflow delta')
+    if digest == PRIOR_SHA:
+        return raw
+    if digest != CURRENT_SHA:
+        raise ValueError('unreviewed 437/AOJIT workflow delta')
+    if raw.count(CURRENT_AOJIT_INPUT.encode()) != 1:
+        raise ValueError('AOJIT run input missing/duplicate')
+    raw = raw.replace(CURRENT_AOJIT_INPUT.encode(), b'', 1)
+    if raw.count(CURRENT_TOOLS.encode()) != 1:
+        raise ValueError('AOJIT tool install replacement missing/duplicate')
+    raw = raw.replace(CURRENT_TOOLS.encode(), BASE_TOOLS.encode(), 1)
+    if raw.count(PUBLISH_INPUT.encode()) != 1:
+        raise ValueError('publish opt-in input missing/duplicate')
+    raw = raw.replace(PUBLISH_INPUT.encode(), b'', 1)
+    if raw.count(b'      inputs.publish_release == true &&\n') != 1:
+        raise ValueError('build-only publication guard missing/duplicate')
+    raw = raw.replace(b'      inputs.publish_release == true &&\n', b'', 1)
+    for text in AOJIT_STEPS:
+        chunk = text.encode()
+        if raw.count(chunk) != 1:
+            raise ValueError('AOJIT workflow step missing/duplicate')
+        raw = raw.replace(chunk, b'', 1)
+    if hashlib.sha256(raw).hexdigest() != BASE436_SHA:
+        raise ValueError('local AOJIT inverse differs from reviewed 436 workflow')
     for text in ADDITIONS:
         chunk = text.encode()
-        if raw.count(chunk) != 1: raise ValueError('436 workflow exact addition missing/duplicate')
+        if raw.count(chunk) != 1:
+            raise ValueError('436 exact addition missing/duplicate')
         raw = raw.replace(chunk, b'', 1)
     if hashlib.sha256(raw).hexdigest() != PRIOR_SHA:
-        raise ValueError('436 inverse differs from reviewed 435 workflow')
+        raise ValueError('workflow inverse differs from reviewed 435 workflow')
     return raw

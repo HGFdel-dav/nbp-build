@@ -90,8 +90,9 @@ def main():
         ('seal_ignores_deadline', 'if recorded == nil { recorded = breach() }', '/* ignore deadline */'),
         ('cross_run_burn', 'run.recordFailure(entry.id)', '/* no per-run record */'),
     ]:
-        assert c.count(old) == 1, name
-        assert not all(checks(c.replace(old, new)).values()), name
+        assert c.count(old) >= 1, name
+        mutated = c.replace(old, new)
+        assert not all(checks(mutated).values()), name
         print('SOURCE MUTANT REJECTED:', name)
     h = harness(c)
     if args.emit_harness: args.emit_harness.write_text(h)

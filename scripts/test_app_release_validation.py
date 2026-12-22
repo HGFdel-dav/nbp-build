@@ -22,15 +22,15 @@ class Tests(unittest.TestCase):
   import verify_compat429 as compat
   c=json.loads((R/'scripts/app-release.json').read_text())
   marker=json.loads((R/'scripts/app-release-validation-only.json').read_text())
-  self.assertIs(type(c['build']),int);self.assertEqual(c['build'],436)
-  self.assertEqual(marker['build'],436);self.assertIs(marker['publication_allowed'],False)
-  with tempfile.TemporaryDirectory(prefix='build436-only-') as d:
+  self.assertIs(type(c['build']),int);self.assertEqual(c['build'],437)
+  self.assertEqual(marker['build'],437);self.assertIs(marker['publication_allowed'],False)
+  with tempfile.TemporaryDirectory(prefix='build437-only-') as d:
    target=Path(d)/'env';values=gate.prepare(R,target)
-   self.assertEqual(values,{'APP_MODE':'build','APP_BUILD':'436','APP_IPA':'Minis-1.16-build436-iOS15.5.ipa','APP_PUBLISH_ALLOWED':'0'})
-  valid={'CFBundleIdentifier':'com.openminis.app','MinisBuildNumber':436}
+   self.assertEqual(values,{'APP_MODE':'build','APP_BUILD':'437','APP_IPA':'Minis-1.16-build437-iOS15.5.ipa','APP_PUBLISH_ALLOWED':'0'})
+  valid={'CFBundleIdentifier':'com.openminis.app','MinisBuildNumber':437}
   compat.check_app_identity(valid)
-  compat.check_app_identity(dict(valid,MinisBuildNumber='436'))
-  for value in [432,433,434,435,437,True,436.0,'0436','436.0',None]:
+  compat.check_app_identity(dict(valid,MinisBuildNumber='437'))
+  for value in [432,433,434,435,436,True,437.0,'0437','437.0',None]:
    with self.subTest(build=value),self.assertRaises(ValueError):
     compat.check_app_identity(dict(valid,MinisBuildNumber=value))
   with self.assertRaises(ValueError):compat.check_app_identity(dict(valid,CFBundleIdentifier='different.app'))

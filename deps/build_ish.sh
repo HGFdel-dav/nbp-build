@@ -35,7 +35,7 @@ OUTPUT_RESOURCES="$SCRIPT_DIR/resources"
 # Build configuration
 BUILD_TYPE="${1:-release}"
 ARCHS="arm64"
-IOS_DEPLOYMENT_TARGET="14.0"
+IOS_DEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET:-15.5}"
 
 # Colors for output
 RED='\033[0;31m'
@@ -217,14 +217,18 @@ build_ish() {
             -Dlog_handler=nslog \
             -Dkernel=ish \
             -Dengine=asbestos \
-            -Dguest_arch=arm64
+            -Dguest_arch=arm64 \
+            -Djit=true \
+            -Djit_emit=false
     else
         # Reconfigure both options: an existing build-ios/ from before
         # b_ndebug was introduced would otherwise keep asserts enabled.
         log_info "Meson already configured, reconfiguring..."
         meson configure "$BUILD_DIR" \
             --buildtype="$MESON_BUILDTYPE" \
-            -Db_ndebug="$MESON_NDEBUG"
+            -Db_ndebug="$MESON_NDEBUG" \
+            -Djit=true \
+            -Djit_emit=false
     fi
 
     # Build libraries
@@ -441,6 +445,12 @@ main() {
     build_ish
     copy_outputs
     create_umbrella_header
+    # Build the generated AOJIT archive after the iSH libraries are copied.
+    # With no generated images this still emits a harmless stub archive; the
+    # CI image-generation stage must populate deps/aot before this call.
+    IOS_DEPLOYMENT_TARGET="$IOS_DEPLOYMENT_TARGET" PLATFORM=iphoneos \
+        AOJIT_EXPECTED_IMAGES="${AOJIT_EXPECTED_IMAGES:-0}" \
+        bash "$SCRIPT_DIR/build_aot.sh"
     print_summary
 }
 

@@ -30,6 +30,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>     // realpath
 #include <errno.h>
+#include <string.h>
 #include <sys/syslimits.h> // PATH_MAX
 #include <signal.h>
 #include <setjmp.h>
@@ -72,6 +73,13 @@
 
 NSNotificationName const ISHProcessExitedNotification = @"ISHProcessExited";
 NSNotificationName const ISHTerminalOutputNotification = @"ISHTerminalOutput";
+
+// The pinned ARM64 engine exposes these only when built with -Djit=true.
+// Its iOS configuration must keep -Djit_emit=false: this enables linked AOT
+// images without mapping executable memory at runtime.
+int jit_control(const char *cmd, size_t len);
+size_t jit_describe(char *buf, size_t size);
+static NSString *const AOJITEnabledDefaultsKey = @"aojitEnabled";
 
 // Global reference to shared instance for C callbacks
 static ISHKernel *g_sharedKernel = nil;
@@ -575,6 +583,7 @@ static void install_jit_crash_handler(void) {
 // Forward declaration of private methods for C callbacks
 @interface ISHKernel()
 - (void)handleCommandOutputInternal:(NSString *)output;
++ (void)applyAOJIT;
 @end
 
 #pragma mark - TTY Driver
@@ -686,6 +695,34 @@ static void handle_process_exit(struct task *task, int code) {
 
 - (BOOL)isBooted {
     return _isBooted;
+}
+
++ (BOOL)isAOJITEnabled {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    // Preserve a deliberate stored OFF value; only a never-configured install
+    // gets the safe AOT-only default ON.
+    if ([defaults objectForKey:AOJITEnabledDefaultsKey] == nil) return YES;
+    return [defaults boolForKey:AOJITEnabledDefaultsKey];
+}
+
++ (void)setAOJITEnabled:(BOOL)enabled {
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:AOJITEnabledDefaultsKey];
+    if (ISHKernel.shared.isBooted) [self applyAOJIT];
+}
+
++ (void)applyAOJIT {
+    BOOL enabled = [self isAOJITEnabled];
+    const char *command = enabled ? "on" : "off";
+    int rc = jit_control(command, strlen(command));
+    NSLog(@"ISHKernel: [AOJIT] %@ (rc=%d)", enabled ? @"on" : @"off", rc);
+}
+
++ (NSString *)aojitStatusReport {
+    if (!ISHKernel.shared.isBooted) return @"Shell Container is not running yet.";
+    char report[16384] = {0};
+    (void)jit_describe(report, sizeof(report));
+    report[sizeof(report) - 1] = '\0';
+    return [NSString stringWithUTF8String:report] ?: @"AOJIT status is unavailable.";
 }
 
 - (int)bootWithRootPath:(NSString *)rootPath {
@@ -832,6 +869,11 @@ static void handle_process_exit(struct task *task, int code) {
     do_mount(&procfs, "proc", "/proc", "", 0);
     do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);
     NSLog(@"ISHKernel: /proc and /dev/pts mounted");
+
+    // Apply the persisted AOT-only preference before the first guest process
+    // can be started. The pinned engine is built with jit_emit=false, so this
+    // only enables/disables already linked images; it never maps JIT memory.
+    [ISHKernel applyAOJIT];
 
     // 5. Bind-mount and configure DNS
     [self mountDnsConfig];
