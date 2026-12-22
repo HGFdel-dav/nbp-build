@@ -453,9 +453,10 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             let first = ProviderTurnHistory.shared.observe(scope: ctx.scope(responses: true), limit: 100, count: 137)
             let newer = ProviderTurnHistory.shared.observe(scope: ctx.scope(responses: true), limit: 100, count: 4)
             let stale = await ctx.verify(first, count: 2, run: r, continuation: true)
-            check(!stale && row(ctx)?.observationId == newer.observationId, "stale observation cannot restore proof")
+            check(stale && row(ctx)?.observationId == newer.observationId, "active recovery verifies without replacing newer learning row")
+            check(!ProviderTurnHistory.shared.verify(first, reducedCount: 2, continuation: true), "observation ticket is consumed after verification")
             check(!ProviderTurnHistory.shared.verify(newer, reducedCount: 4, continuation: true), "no reduction cannot verify")
-            scenario("stale observation and no reduction rejected")
+            scenario("concurrent recovery proof accepted once; newer row retained; no reduction rejected")
         }
         print("NATIVE FIXTURE PASS: \(scenarios) scenarios; \(assertions) assertions; synthetic raw, actual below-trigger codec, no network")
     }

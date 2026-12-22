@@ -160,6 +160,11 @@ def main():
     engine, agent, raw, codec = [p.read_text() for p in paths]
     checks = contracts(engine, agent, raw)
     checks.update(routing_checks(*routing_sources(IOS)))
+    native_fixture = FIXTURE.read_text()
+    checks['native_concurrency_fixture_matches_ticket_policy'] = all(x in native_fixture for x in [
+        'check(stale && row(ctx)?.observationId == newer.observationId',
+        'observation ticket is consumed after verification',
+        'no reduction cannot verify'])
     print(json.dumps({'source_guards_only': checks, 'source_sha256': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}}, indent=2), flush=True)
     if not all(checks.values()):
         return 1

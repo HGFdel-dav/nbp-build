@@ -10963,7 +10963,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/turn_continuation_runtime_20261212.swift": {
-      "git_blob": "006d6040daae0310f955a6582701c0b6cf28e55a",
+      "git_blob": "9fed10490d2a603d33b0280b52c871214e1b8210",
       "kind": "blob",
       "mode": "100644"
     },
@@ -13078,7 +13078,7 @@
       "mode": "100644"
     },
     "scripts/test_turn_continuation_runtime_20261212.py": {
-      "git_blob": "3cd083ced79649e912559918b9aad462876921ba",
+      "git_blob": "c3a3d14efd10a3156509886edf973760a12d35ad",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22978,6 +22978,6 @@
       "mode": "100644"
     }
   },
-  "parent": "80d8361a4ff24877b3da6f091cd5a15aa85c5b87",
+  "parent": "ad3974213187c8e310dcb89e9985e97b3002c24c",
   "schema": 1
 }
