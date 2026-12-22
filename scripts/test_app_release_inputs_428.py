@@ -60,7 +60,7 @@ class Inputs(unittest.TestCase):
     def test_436_priority_six_exact_contract(self):
         self.assertIn('build=436 files=1',self.exercise(436))
     def test_unreviewed_builds_denied(self):
-        for b in [426,437,True,'430','428','429','434','435','436']:
+        for b in [426,438,True,'430','428','429','434','435','436']:
             with self.subTest(build=b),self.assertRaises(ValueError):self.exercise(b)
     def test_parent_tree_and_clean_guards_unchanged(self):
         for name in ['wrong-parent','merge-parent','dirty','untracked','wrong-blob','missing-lock','unknown-field','wrong-self-path','declared-extra','bad-mode']:
