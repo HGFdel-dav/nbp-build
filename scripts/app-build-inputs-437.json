@@ -17458,7 +17458,7 @@
       "mode": "100644"
     },
     "src/ios/Agent/Chat/AIChatViewModel+Compaction.swift": {
-      "git_blob": "e9364510c573fc52593bbc5c8113699e7795a1c2",
+      "git_blob": "da2faf8578a28e6a827f1c7628735b566820cc57",
       "kind": "blob",
       "mode": "100755"
     },
@@ -22978,6 +22978,6 @@
       "mode": "100644"
     }
   },
-  "parent": "f7791c736e5881e059ee7aaeb641a93e9114b519",
+  "parent": "91caae1c3b676845bb3f5098f616efe0580c9e18",
   "schema": 1
 }

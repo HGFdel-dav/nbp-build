@@ -1960,7 +1960,6 @@ extension AIChatViewModel {
                 lastError = error
                 logger.warning("[Compact] candidate \(entry.model.id) failed (fallbackable): \(error.localizedDescription)")
                 continue
-            }
             } catch let error as ProviderClientAdmissionRejection {
                 // A structured client admission denial is not a payload-size
                 // failure. Do not split and replay the same rejected request;
