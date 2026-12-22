@@ -126,7 +126,91 @@ def before_schedule_copy(text):
         raise AssertionError('not the previous exact VM')
     return text
 
+def before_concurrency_recovery_fix(text):
+    """Strip only the reviewed concurrent-observation delta back to frozen 432 bytes."""
+    expected = '812f08a36afd88a5f4575abca03778e6ea194f134dd4de311e431d9d2122de54'
+    if digest(text) != expected:
+        raise AssertionError('unreviewed concurrent observation source')
+    additions = [
+        ('''    private var rows: [String:ProviderTurnObservation] = [:]
+    // A scope can have multiple live sessions at once. Keep the in-flight
+    // observation by id so a rejection from another session does not revoke
+    // this task's already-started recovery before it verifies its own reduced
+    // request. `rows` remains the latest durable learning row used by future
+    // turns; `pendingObservations` is process-local handoff state only.
+    private var pendingObservations: [UUID: ProviderTurnObservation] = [:]
+''', '''    private var rows: [String:ProviderTurnObservation] = [:]
+'''),
+        ('''        let row = ProviderTurnObservation(scope: scope, limit: limit, rejectedCount: min(max(0,count),1_000_000), observationId: UUID(), verified: false, date: Date())
+        rows[scope] = row
+        pendingObservations[row.observationId] = row
+        if pendingObservations.count > 256 {
+            for stale in pendingObservations.values.sorted(by: { $0.date > $1.date }).dropFirst(256) {
+                pendingObservations[stale.observationId] = nil
+            }
+        }
+        enqueueLocked(); return row''', '''        let row = ProviderTurnObservation(scope: scope, limit: limit, rejectedCount: min(max(0,count),1_000_000), observationId: UUID(), verified: false, date: Date())
+        rows[scope] = row; enqueueLocked(); return row'''),
+        ('''    func verify(_ observation: ProviderTurnObservation, reducedCount: Int, continuation: Bool = false) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !Task.isCancelled, reducedCount < observation.rejectedCount,
+              let pending = pendingObservations.removeValue(forKey: observation.observationId),
+              pending.scope == observation.scope,
+              pending.rejectedCount == observation.rejectedCount else { return false }
+        var row = observation
+        if continuation { row.continuationVerified = true } else { row.verified = true }
+        // Another live session may have recorded a newer rejection for the same
+        // provider scope while this recovery was summarizing. That newer row
+        // must remain the durable learning row, but it must not invalidate this
+        // task's own verified recovery. Update only when this ticket is still
+        // the current row; otherwise return success for the current task and
+        // leave the newer learning evidence untouched.
+        if rows[observation.scope]?.observationId == observation.observationId {
+            rows[row.scope] = row
+            enqueueLocked()
+        } else {
+            AppLogger(category: "TurnCompact").info("verification accepted from concurrent observation; durable row was newer")
+        }
+        return true
+    }''', '''    func verify(_ observation: ProviderTurnObservation, reducedCount: Int, continuation: Bool = false) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !Task.isCancelled, reducedCount < observation.rejectedCount,
+              rows[observation.scope]?.observationId == observation.observationId else { return false }
+        var row = observation
+        if continuation { row.continuationVerified = true } else { row.verified = true }
+        rows[row.scope] = row; enqueueLocked()
+        return true
+    }''')]
+    for after, before in additions:
+        if text.count(after) != 1:
+            raise AssertionError('concurrency hunk missing/duplicate')
+        text = text.replace(after, before, 1)
+    baseline = fixture()['files']['src/ios/Providers/ProviderTurnCompaction.swift']['current_sha256']
+    if digest(text) != baseline:
+        raise AssertionError('concurrency inverse differs from frozen 432 source')
+    return text
+
+
+# Current 437 automatic-compaction VM delta is independently covered by
+# test_compact_resume_20261212.py and test_auto_compact_continue_20261213.py.
+# For this older cumulative 432/433 inverse only, accept the exact 437 VM blob
+# and project it back to the reviewed 436 parent before applying its frozen
+# historical hunks. Any other VM byte remains rejected.
+CONCURRENCY_VM_SHA = '0a3fdb37d78345da887c29a95b050959ec30259706f1ab4cec077265311c04b3'
+CONCURRENCY_VM_PARENT = 'da8929ac579888130dfa740f617c01bca4a10f9f'
+
+def before_compaction_repair_vm(text):
+    if digest(text) != CONCURRENCY_VM_SHA:
+        raise AssertionError('unreviewed automatic-compaction VM')
+    base = subprocess.check_output(['git', 'show', CONCURRENCY_VM_PARENT + ':' + VM], cwd=ROOT).decode('utf-8')
+    if digest(base) != SCHEDULE_COPY_SHA:
+        raise AssertionError('437 VM parent differs from the frozen scheduled-copy baseline')
+    return base
+
+
 def project_error_preservation432(path, text):
+    if path == VM and digest(text) == CONCURRENCY_VM_SHA:
+        text = before_compaction_repair_vm(text)
     if path == VM and digest(text) == SCHEDULE_COPY_SHA:
         text = before_schedule_copy(text)
     row = fixture()['files'][path]
@@ -174,6 +258,8 @@ def main():
     new_rejected = 0
     for path, row in fixture()['files'].items():
         live = (ROOT / path).read_bytes().decode('utf-8')
+        if path == VM and digest(live) == CONCURRENCY_VM_SHA:
+            live = before_compaction_repair_vm(live)
         if path == VM:
             raw = live
             live = before_schedule_copy(raw)
@@ -184,6 +270,21 @@ def main():
                     continue
                 raise AssertionError('partial schedule-copy revert accepted')
             assert project_error_preservation432(path, raw) == project_error_preservation432(path, live)
+        if path == 'src/ios/Providers/ProviderTurnCompaction.swift':
+            raw = live
+            live = before_concurrency_recovery_fix(raw)
+            for bad in (raw + '\n// unauthorized concurrent recovery delta\n', live.replace('pendingObservations', 'pendingObservation')):
+                try:
+                    before_concurrency_recovery_fix(bad)
+                except AssertionError:
+                    continue
+                raise AssertionError('partial concurrency recovery inverse accepted')
+            try:
+                project_error_preservation432(path, raw)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError('unprojected concurrency source accepted')
         current = live
         if path in LIVE_SHA:
             changes = reviewed433(path, row)
