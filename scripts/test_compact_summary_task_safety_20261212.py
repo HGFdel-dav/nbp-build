@@ -68,7 +68,10 @@ def harness(c):
     splitting = '    private func generateCompactSummaryWithSplitting(' + section(c, '    private func generateCompactSummaryWithSplitting(', '    /// [T-compact-segment-retry-any-error] Should')
     predicate = '    static func isSegmentRetryableError(' + section(c, '    static func isSegmentRetryableError(', '    // MARK: - [T-ios-compact-model-fallback]')
     candidate = '    private func generateCompactSummary(' + section(c, '    private func generateCompactSummary(', '    /// One compact attempt')
-    replacements = {'FAILURE': failure, 'ADMISSION': __import__('test_turn_retry_entry_20261212').declaration((ROOT/'src/ios/Providers/ProviderChatAPI.swift').read_text(), 'struct ProviderClientAdmissionRejection:'), 'BUDGET': budget, 'SAFETY': safety, 'PROGRESS': progress, 'CONSUMER_TASK': consumer, 'SUMMARY_FINAL': final, 'SPLITTING': splitting, 'PREDICATE': predicate, 'CANDIDATE': candidate, 'LLM_ERROR': (ROOT/'src/ios/Providers/LLMError.swift').read_text()}
+    admission = __import__('test_turn_retry_entry_20261212').declaration(
+        (ROOT/'src/ios/Providers/ProviderChatAPI.swift').read_text(),
+        'struct ProviderClientAdmissionRejection:')
+    replacements = {'FAILURE': failure, 'ADMISSION': admission, 'BUDGET': budget, 'SAFETY': safety, 'PROGRESS': progress, 'CONSUMER_TASK': consumer, 'SUMMARY_FINAL': final, 'SPLITTING': splitting, 'PREDICATE': predicate, 'CANDIDATE': candidate, 'LLM_ERROR': (ROOT/'src/ios/Providers/LLMError.swift').read_text()}
     replacements['RECOVERY_SCOPE'] = recovery_scope(e)
     h = F.read_text()
     for key, value in replacements.items():
