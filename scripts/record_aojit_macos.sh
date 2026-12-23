@@ -76,7 +76,7 @@ pyselect lib-dynload/select.cpython-312 pyext/pyext_train.sh
 # rg workload is NOT recorded as an app image.
 APK_PACKAGES="python3=3.12.16-r0 py3-pip zlib=1.3.1-r2 nodejs=22.23.5-r0 bzip2 sqlite-libs=3.48.0-r4
 pcre2=10.43-r1 py3-numpy=2.1.3-r0 py3-pandas py3-matplotlib py3-pillow=11.0.0-r0
-py3-reportlab py3-lxml py3-requests py3-httpx py3-jwt py3-cryptography py3-beautifulsoup4
+npm=10.9.1-r0 py3-reportlab py3-lxml py3-requests py3-httpx py3-jwt py3-cryptography py3-beautifulsoup4
 libwebp=1.4.0-r0 libjpeg-turbo=3.0.4-r0 openssh-client-default=9.9_p2-r1
 openssh-client-common=9.9_p2-r1 ripgrep"
 PIP_PACKAGES="python-pptx"
@@ -177,6 +177,9 @@ say 'packages: apk add (no upgrade), pip, npm'
 # shellcheck disable=SC2086
 run "$JIT" -r "$R" /sbin/apk add --no-progress $APK_PACKAGES > "$LOGS/apk.log" 2>&1 \
     || { tail -40 "$LOGS/apk.log"; die 'apk add'; }
+run "$JIT" -r "$R" /sbin/apk info -v > "$LOGS/apk-installed.txt" 2>&1 || die 'apk info -v'
+run "$JIT" -r "$R" /bin/sh -c 'for c in node npm ssh scp; do command -v "$c" || exit 1; done' \
+    > "$LOGS/package-commands.txt" 2>&1 || { cat "$LOGS/package-commands.txt"; die 'required AOJIT package commands missing'; }
 # shellcheck disable=SC2086
 run "$JIT" -r "$R" /usr/bin/pip install --disable-pip-version-check --break-system-packages $PIP_PACKAGES \
     > "$LOGS/pip.log" 2>&1 || { tail -40 "$LOGS/pip.log"; die 'pip install'; }
@@ -184,10 +187,11 @@ run "$JIT" -r "$R" /usr/bin/pip install --disable-pip-version-check --break-syst
 run "$JIT" -r "$R" /bin/sh -c "npm i -g --no-audit --no-fund $(echo $NPM_PACKAGES)" \
     > "$LOGS/npm.log" 2>&1 || { tail -40 "$LOGS/npm.log"; die 'npm i -g'; }
 python3 "$ROOT/scripts/aojit_ci.py" core "$R" | tee "$LOGS/core-after.txt"
-run "$JIT" -r "$R" /sbin/apk info -v > "$LOGS/apk-installed.txt" 2>&1
 
 say 'suite -> /tmp/aojit, inputs, certificates'
 run "$SUITE/install.sh" "$JIT" "$R" > "$LOGS/install.log" 2>&1 || { tail -40 "$LOGS/install.log"; die 'install.sh'; }
+python3 "$ROOT/scripts/patch_aojit_node_workload.py" --apply "$R"
+python3 "$ROOT/scripts/patch_aojit_node_workload.py" --verify "$R"
 printf 'ab\n' > "$R/tmp/aojit/pcre-smoke.txt"
 PCRE_SMOKE="$(run "$JIT" -r "$R" /usr/bin/rg -P 'a(?=b)' /tmp/aojit/pcre-smoke.txt)" \
     || die 'ripgrep was not built with PCRE2 support'
@@ -206,8 +210,8 @@ echo 'PASS rg -P PCRE2 smoke' > "$LOGS/pcre-smoke.txt"
 say "sshd on 127.0.0.1:$SSH_PORT in a second ish (fakefs)"
 S="$VOL/ssh-rootfs"
 "$FAKEFSIFY" "$WORK/$MINIROOTFS" "$S" > "$LOGS/fakefsify.log" 2>&1 || die 'fakefsify'
-run "$JIT" -f "$S" /bin/sh -c 'printf "nameserver 8.8.8.8\n" > /etc/resolv.conf && apk add --no-progress openssh-server openssh-sftp-server' \
-    > "$LOGS/sshd-apk.log" 2>&1 || { tail -40 "$LOGS/sshd-apk.log"; die 'sshd packages'; }
+run "$JIT" -f "$S" /bin/sh -c 'printf "nameserver 8.8.8.8\n" > /etc/resolv.conf && apk add --no-progress openssh-server openssh-sftp-server openssh-client-common=9.9_p2-r1 && command -v scp' \
+    > "$LOGS/sshd-apk.log" 2>&1 || { tail -40 "$LOGS/sshd-apk.log"; die 'sshd packages/scp server command'; }
 run "$JIT" -r "$R" /bin/sh /tmp/aojit/ssh/keys.sh > "$WORK/client-keys.pub"
 # env, not run(): env execs ish, so $! is the ish process itself.
 env -i PATH="$HOST_PATH" HOME=/root LANG=C.UTF-8 TERM=dumb \

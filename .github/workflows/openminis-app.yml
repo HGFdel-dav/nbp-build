@@ -429,6 +429,7 @@ jobs:
         run: |
           python3 scripts/patch_ish_uname.py --apply deps/ish
           python3 scripts/test_ish_uname_patch_20261223.py
+          python3 -B scripts/test_aojit_workload_patches.py
       - name: Build native libraries
         if: env.APP_MODE == 'build'
         run: |
@@ -579,6 +580,9 @@ jobs:
             ${{ runner.temp }}/aojit/logs/record-summary.txt
             ${{ runner.temp }}/aojit/logs/record-*.txt
             ${{ runner.temp }}/aojit/logs/workload-*.log
+            ${{ runner.temp }}/aojit/logs/apk.log
+            ${{ runner.temp }}/aojit/logs/apk-installed.txt
+            ${{ runner.temp }}/aojit/logs/package-commands.txt
             SHA256SUMS
           if-no-files-found: ignore
           retention-days: 14

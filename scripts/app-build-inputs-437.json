@@ -63,7 +63,7 @@
       "mode": "100644"
     },
     ".github/workflows/openminis-app.yml": {
-      "git_blob": "cea78ad8662f1b4f12bd239050e96aa28fcf7744",
+      "git_blob": "0f64a23d533e903edb8b137bac2f6499ed1a2ac6",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11522,6 +11522,11 @@
       "kind": "blob",
       "mode": "100644"
     },
+    "scripts/patch_aojit_node_workload.py": {
+      "git_blob": "2efa619ee579871e13e76ac157ce66fbe02c3a40",
+      "kind": "blob",
+      "mode": "100644"
+    },
     "scripts/patch_ish_uname.py": {
       "git_blob": "88858d64e663d35c75dda7e152d46dfefc34b93c",
       "kind": "blob",
@@ -11548,7 +11553,7 @@
       "mode": "100755"
     },
     "scripts/priority_six436_projection.py": {
-      "git_blob": "37ce9a45d5ac7cf496b8110321af7451eb413883",
+      "git_blob": "73d3fffb960d544e3bf032d94697b2dbc2d7982f",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11598,7 +11603,7 @@
       "mode": "100644"
     },
     "scripts/record_aojit_macos.sh": {
-      "git_blob": "142f03d0d4a1e5a31663e8eab5a61deb6ecddc13",
+      "git_blob": "e52363ccf2750e763095d96ff67b7950fb3b0c0f",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11659,6 +11664,11 @@
     },
     "scripts/test_aojit_ios15_app_candidate.py": {
       "git_blob": "a3e8467ce118b6187fdf8ee6b17bec346c2737b4",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/test_aojit_workload_patches.py": {
+      "git_blob": "d5c8dbed3d1a768491e69db404a2b4cdceff5f51",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22988,6 +22998,6 @@
       "mode": "100644"
     }
   },
-  "parent": "7ea580452b9bdeca2f389b8cf125fe18e0aa9f0c",
+  "parent": "93c77a763fe12424d59546b8626981de1cf5e3d6",
   "schema": 1
 }
