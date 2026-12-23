@@ -100,7 +100,21 @@ LLD_BIN="$(brew --prefix lld)/bin"
 EXPECTED_ISH_COMMIT=8a61cd5d3a6e226d6a56cfd556123b8658225f69
 ISH_COMMIT="$(git -C "$ISH" rev-parse HEAD)"
 [ "$ISH_COMMIT" = "$EXPECTED_ISH_COMMIT" ] || die "unexpected recorder engine commit: $ISH_COMMIT"
-[ -z "$(git -C "$ISH" status --porcelain --untracked-files=normal)" ] || die 'recorder engine working tree is not clean'
+# The app workflow builds this same checkout before invoking the recorder. Its
+# Meson/Ninja outputs intentionally live under deps/ish/build-ios/ and are
+# ignored by Git; generated .S/.jsonl evidence is isolated under deps/aot/ and
+# the caller's work directory. Running the recorder standalone still requires
+# a clean worktree, while integrated builds may carry only these two ignored
+# iSH build directories.
+ISH_DIRTY="$(git -C "$ISH" status --porcelain --untracked-files=all)"
+if [ -n "$ISH_DIRTY" ]; then
+    while IFS= read -r status_line; do
+        case "$status_line" in
+            "?? build-ios/"*|"?? build-native/"*) ;;
+            *) die 'recorder engine has source changes or unexpected untracked files' ;;
+        esac
+    done <<< "$ISH_DIRTY"
+fi
 
 # Host PATH for record.sh and gen.py (the python3 with tqdm first). ish copies
 # its environment into the guest (about 4 KB at most), so every ish runs with

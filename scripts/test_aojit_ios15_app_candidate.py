@@ -74,7 +74,9 @@ checks = {
         and " openssl " not in f" {recorder.split('APK_PACKAGES=', 1)[1].split(chr(34), 2)[1]} "),
     "recorder matches the app engine build and runs guests with a fixed environment": (
         "EXPECTED_ISH_COMMIT=8a61cd5d3a6e226d6a56cfd556123b8658225f69" in recorder
-        and 'git -C "$ISH" status --porcelain --untracked-files=normal' in recorder
+        and 'git -C "$ISH" status --porcelain --untracked-files=all' in recorder
+        and '"?? build-ios/"*|"?? build-native/"*) ;;' in recorder
+        and "recorder engine has source changes or unexpected untracked files" in recorder
         and "-Db_ndebug=true" in recorder and "-Djit_emit=true" in recorder
         and 'run() { env -i PATH="$HOST_PATH"' in recorder
         and "run ISH_JIT_PIC=1" in recorder),
