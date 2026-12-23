@@ -15,6 +15,8 @@ pbx = (IOS / "Minis.xcodeproj/project.pbxproj").read_text()
 builder = (ROOT / "deps/build_ish.sh").read_text()
 builder_aot = (ROOT / "deps/build_aot.sh").read_text()
 recorder = (ROOT / "scripts/record_aojit_macos.sh").read_text()
+uname_patch = (ROOT / "scripts/patch_ish_uname.py").read_text()
+ish_uname = (ROOT / "deps/ish/kernel/uname.c").read_text()
 record_wf = (ROOT / ".github/workflows/aojit-images.yml").read_text()
 app_wf = (ROOT / ".github/workflows/openminis-app.yml").read_text()
 gitignore = (ROOT / ".gitignore").read_text()
@@ -103,6 +105,21 @@ checks = {
         and "- 'aojit-images-*'" in record_wf
         and "runs-on: macos-15" in record_wf
         and "startsWith(github.ref_name, 'aojit-images-')" in record_wf),
+    "iSH host name copy is bounded and patch is exact to pinned source": (
+        'snprintf(uts->hostname, sizeof(uts->hostname), "%s", hostname);' in uname_patch
+        and 'BASE = "8a61cd5d3a6e226d6a56cfd556123b8658225f69"' in uname_patch
+        and "original.count(OLD) != 1" in uname_patch
+        and "current != want" in uname_patch
+        and 'strcpy(uts->hostname, hostname);' in uname_patch
+    ),
+    "app and recorder share exact uname patch, with old native cache excluded": (
+        "Apply bounded iSH hostname copy fix" in app_wf
+        and "patch_ish_uname.py --apply deps/ish" in app_wf
+        and "native-v64r-ios15.5-compat429-e6521d9-uname-bounded-" in app_wf
+        and 'patch_ish_uname.py" --apply "$ISH"' in recorder
+        and 'patch_ish_uname.py" --verify "$ISH"' in recorder
+        and '" M kernel/uname.c"' in recorder
+    ),
     "default app build records and links AOJIT": (
         'inputs.aojit_run_id == \'\'' in app_wf
         and 'bash scripts/record_aojit_macos.sh "$RUNNER_TEMP/aojit"' in app_wf

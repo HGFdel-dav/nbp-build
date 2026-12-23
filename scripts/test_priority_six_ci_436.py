@@ -39,7 +39,7 @@ class Wiring(unittest.TestCase):
         publish=dict(current['jobs']['publish'])
         publish['if']=publish['if'].replace(' && inputs.publish_release == true','',1)
         self.assertEqual(prior['jobs']['publish'],publish)
-        self.assertEqual(len(self.steps),len(prior['jobs']['build']['steps'])+3)
+        self.assertEqual(len(self.steps),len(prior['jobs']['build']['steps'])+4)
         names=[s.get('name') for s in self.steps]
         self.assertEqual(names.count('Fetch and verify optional AOJIT image archive'),1)
         self.assertEqual(names.count('Record current-baseline AOJIT images and assemble archive'),1)

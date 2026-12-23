@@ -63,7 +63,7 @@
       "mode": "100644"
     },
     ".github/workflows/openminis-app.yml": {
-      "git_blob": "8ee522e51599070012b8605f78d3f8328784489a",
+      "git_blob": "6e3b9b7a9df5cffbba9214f630cf89e647ed9789",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11522,6 +11522,11 @@
       "kind": "blob",
       "mode": "100644"
     },
+    "scripts/patch_ish_uname.py": {
+      "git_blob": "88858d64e663d35c75dda7e152d46dfefc34b93c",
+      "kind": "blob",
+      "mode": "100644"
+    },
     "scripts/prepare_android_sandbox.sh": {
       "git_blob": "b0ed07338e60fc16eb61f29d54b8036743da3429",
       "kind": "blob",
@@ -11543,7 +11548,7 @@
       "mode": "100755"
     },
     "scripts/priority_six436_projection.py": {
-      "git_blob": "8bd0143c84200df50451adcd1184d4595db39571",
+      "git_blob": "461124dc6ba9ee728390625599aa73f7176e28df",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11593,7 +11598,7 @@
       "mode": "100644"
     },
     "scripts/record_aojit_macos.sh": {
-      "git_blob": "5d4d418123c808d1436328c3510f59bf0ab94d39",
+      "git_blob": "05cd7ed569b2ebfb7babfa1675e8f77fed974a9f",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11653,7 +11658,7 @@
       "mode": "100644"
     },
     "scripts/test_aojit_ios15_app_candidate.py": {
-      "git_blob": "9f8cce9caa30f1080b12baa1cc40c70e85713341",
+      "git_blob": "14d9452c9b223fef6abe6659bc367d211e4056ac",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12159,6 +12164,11 @@
     },
     "scripts/test_ish_residual_reaper.py": {
       "git_blob": "1549d8d6ea0ffce9ed274b78aa89ff75cf785415",
+      "kind": "blob",
+      "mode": "100644"
+    },
+    "scripts/test_ish_uname_patch_20261223.py": {
+      "git_blob": "7360867608aa8de9b973689790a97af44cfb4607",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12733,7 +12743,7 @@
       "mode": "100644"
     },
     "scripts/test_priority_six_ci_436.py": {
-      "git_blob": "40e49b90d8ea88b53b7f6ab63519d49772d166e4",
+      "git_blob": "48c3ba649ca7870ddd373971b7da152dc19ca59c",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22978,6 +22988,6 @@
       "mode": "100644"
     }
   },
-  "parent": "9ae7428d942830716fd80dbd2962589152244962",
+  "parent": "8047f81afa02b777b9beb6eb7ac0dbeac6be7548",
   "schema": 1
 }
