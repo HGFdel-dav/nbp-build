@@ -22,6 +22,7 @@ struct AppLogger: Sendable {
 /* ACTUAL_LIFECYCLE */
 /* ACTUAL_NETWORK_HELPER */
 struct ProviderTurnLimitRejection: Error {}
+struct ProviderClientAdmissionRejection: Error { let message: String }
 enum LLMError: Error {
     case cancelled, networkError(Error), rateLimited, invalidAPIKey
     case transientError(message: String, statusCode: Int?), providerError(message: String)
