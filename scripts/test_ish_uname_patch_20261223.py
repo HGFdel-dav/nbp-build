@@ -31,7 +31,7 @@ libc.snprintf.restype = ctypes.c_int
 buf = ctypes.create_string_buffer(65)
 host = b"runner-hostname-" * 20
 written = libc.snprintf(buf, ctypes.sizeof(buf), b"%s", host)
-check("65-byte uname field safely truncates long host name", written == len(host) and len(buf.value) == 64)
+check("65-byte uname field safely truncates long host name", buf.value == host[:64] and len(buf.value) == 64)
 short = b"mac-mini"
 buf2 = ctypes.create_string_buffer(65)
 written2 = libc.snprintf(buf2, ctypes.sizeof(buf2), b"%s", short)
