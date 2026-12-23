@@ -2,7 +2,7 @@
 import hashlib
 PRIOR_SHA = 'dd6067c2da4ca7107a430e957ead075ca81db2d0a60d901af271e6be5ae4dcb7'
 BASE436_SHA = '7836e22ff09aac7938b277ae3f41865ea5f09f2f82324d14a5f93e51b93efe99'
-CURRENT_SHA = 'cd18ed37a4bf887e4d006eff870ba23b4aee0c7d55bba36675702a38202e843e'
+CURRENT_SHA = '4fab6c74931f8a6d3104d0b640f0334a822e189c0a8dc96631909100a700da82'
 PRE_UNAME_CACHE = '          key: native-v64r-ios15.5-compat429-e6521d9-${{ runner.arch }}-${{ hashFiles(\'deps/build_*.sh\', \'deps/rclone-mobile/**\', \'deps/prepare_alpine_rootfs.sh\', \'.gitmodules\') }}\n'
 CURRENT_UNAME_CACHE = '          key: native-v64r-ios15.5-compat429-e6521d9-uname-bounded-${{ runner.arch }}-${{ hashFiles(\'deps/build_*.sh\', \'deps/rclone-mobile/**\', \'deps/prepare_alpine_rootfs.sh\', \'.gitmodules\', \'scripts/patch_ish_uname.py\') }}\n'
 UNAME_STEP = '''      - name: Apply bounded iSH hostname copy fix
@@ -10,6 +10,15 @@ UNAME_STEP = '''      - name: Apply bounded iSH hostname copy fix
         run: |
           python3 scripts/patch_ish_uname.py --apply deps/ish
           python3 scripts/test_ish_uname_patch_20261223.py
+'''
+CURRENT_EVIDENCE_PATHS = '''            ci-evidence/
+            ${{ runner.temp }}/aojit/logs/record-summary.txt
+            ${{ runner.temp }}/aojit/logs/record-*.txt
+            ${{ runner.temp }}/aojit/logs/workload-*.log
+            SHA256SUMS
+'''
+BASE_EVIDENCE_PATHS = '''            ci-evidence/
+            SHA256SUMS
 '''
 
 # Exact additions that distinguish the reviewed 436 candidate from 435.
@@ -110,6 +119,9 @@ def reviewed435_workflow(raw):
         return raw
     if digest != CURRENT_SHA:
         raise ValueError('unreviewed 437/AOJIT workflow delta')
+    if raw.count(CURRENT_EVIDENCE_PATHS.encode()) != 1:
+        raise ValueError('AOJIT failure evidence paths missing/duplicate')
+    raw = raw.replace(CURRENT_EVIDENCE_PATHS.encode(), BASE_EVIDENCE_PATHS.encode(), 1)
     if raw.count(CURRENT_UNAME_CACHE.encode()) != 1:
         raise ValueError('bounded iSH native cache key missing/duplicate')
     raw = raw.replace(CURRENT_UNAME_CACHE.encode(), PRE_UNAME_CACHE.encode(), 1)

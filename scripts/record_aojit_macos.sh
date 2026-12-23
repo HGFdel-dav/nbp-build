@@ -248,10 +248,18 @@ kill "$SSHD_PID" 2> /dev/null || true
 wait "$SSHD_PID" 2> /dev/null || true
 SSHD_PID=
 if grep -q ' failed ' "$LOGS/record-summary.txt"; then
-    for log in "$LOGS"/record-*.txt; do
-        if grep -q -E '❌|Traceback|exited' "$log"; then echo "--- $log"; tail -15 "$log"; fi
-    done
-    die 'some images were not recorded (logs above)'
+    # Preserve actionable context for the public build-evidence artifact and
+    # runner log. record-*.txt describes recorder/runtime setup; workload-*.log
+    # contains the guest command's actual stdout/stderr and the likely cause.
+    while read -r name status _; do
+        [ "$status" = failed ] || continue
+        for log in "$LOGS/record-$name.txt" "$LOGS/workload-$name.log"; do
+            [ -f "$log" ] || continue
+            echo "--- failed AOJIT $name: $log"
+            tail -150 "$log"
+        done
+    done < "$LOGS/record-summary.txt"
+    die 'some images were not recorded (full failed-workload tails above; logs retained for artifact upload)'
 fi
 python3 "$ROOT/scripts/aojit_ci.py" verify "$OUT" | tee "$LOGS/verify.txt"
 

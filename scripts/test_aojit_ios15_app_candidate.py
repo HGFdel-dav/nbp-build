@@ -95,6 +95,15 @@ checks = {
     "recorder pins all catalog APKs it links images for": all(x in recorder for x in (
         "python3=3.12.16-r0", "nodejs=22.23.5-r0", "pcre2=10.43-r1",
         "zlib=1.3.1-r2", "sqlite-libs=3.48.0-r4", "openssh-client-default=9.9_p2-r1")),
+    "recorder failure preserves the matching workload stdout/stderr": (
+        'while read -r name status _; do' in recorder
+        and 'tail -150 "$log"' in recorder
+        and 'workload-$name.log' in recorder
+        and 'full failed-workload tails above' in recorder),
+    "failed AOJIT workload logs are retained in build evidence": all(x in app_wf for x in (
+        '${{ runner.temp }}/aojit/logs/record-summary.txt',
+        '${{ runner.temp }}/aojit/logs/record-*.txt',
+        '${{ runner.temp }}/aojit/logs/workload-*.log')),
     "recording workflow is isolated: no app build, no secrets, read-only": (
         "permissions:\n  contents: read\n" in record_wf
         and "persist-credentials: false" in record_wf

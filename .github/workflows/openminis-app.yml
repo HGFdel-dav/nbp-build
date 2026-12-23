@@ -576,6 +576,9 @@ jobs:
             vad-signing-identity.json
             ipa-verification.json
             ci-evidence/
+            ${{ runner.temp }}/aojit/logs/record-summary.txt
+            ${{ runner.temp }}/aojit/logs/record-*.txt
+            ${{ runner.temp }}/aojit/logs/workload-*.log
             SHA256SUMS
           if-no-files-found: ignore
           retention-days: 14
