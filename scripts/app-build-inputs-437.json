@@ -10048,7 +10048,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/compact_summary_task_safety_20261212.swift": {
-      "git_blob": "bd0cac75f807d676d2e4be9b1e1ced8fadfdd475",
+      "git_blob": "2b2ae60e48a08d4cdeb053a029cf29dd90ce2828",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11943,7 +11943,7 @@
       "mode": "100644"
     },
     "scripts/test_compact_summary_task_safety_20261212.py": {
-      "git_blob": "8e79f9087b6c67da3594a1d7b1897b94bb7e8348",
+      "git_blob": "36f3543c32eff1e0728c1790dd2214ed3be06f71",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22978,6 +22978,6 @@
       "mode": "100644"
     }
   },
-  "parent": "91caae1c3b676845bb3f5098f616efe0580c9e18",
+  "parent": "c1d9114eb4a0a3ffd483ebe2cb90af9fb8beb851",
   "schema": 1
 }

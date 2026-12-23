@@ -5,6 +5,7 @@ import Foundation
 func AppLocalized(_ text: String) -> String { text }
 /* ACTUAL_LLM_ERROR */
 /* ACTUAL_FAILURE */
+/* ACTUAL_ADMISSION */
 /* ACTUAL_BUDGET */
 /* ACTUAL_RECOVERY_SCOPE */
 struct ProviderTurnLimitRejection: Error {}
@@ -271,6 +272,33 @@ final class LockedFlag: @unchecked Sendable {
             }
             check(primary == "small-summary" && success.attempts == ["a"], "primary recovery succeeds once")
             check(!ProviderTurnRun.isRecoverySummary, "recovery flag restored after success")
+
+            // A structured client admission rejection is not a size signal.
+            // Ordinary compaction may try a different summary candidate.
+            let admission = CandidateHarness()
+            admission.handler = { _, entry in
+                if entry.id == "a" { throw ProviderClientAdmissionRejection(message: "not an allowed client") }
+                return "admission-fallback-summary"
+            }
+            let ordinaryAdmission = try await admission.summarize("ordinary admission", run: CompactSummaryRunState())
+            check(ordinaryAdmission == "admission-fallback-summary" && admission.attempts == ["a", "b"],
+                  "ordinary structured admission denial advances to the next summary candidate")
+            check(!CandidateHarness.isSegmentRetryableError(ProviderClientAdmissionRejection(message: "denied")),
+                  "structured client admission denial never triggers segment splitting")
+
+            // During task recovery, only the summary may use an alternate
+            // candidate; the caller's active task provider is not rebound.
+            let recoveryAdmission = CandidateHarness()
+            recoveryAdmission.handler = { _, entry in
+                if entry.id == "a" { throw ProviderClientAdmissionRejection(message: "not an allowed client") }
+                return "recovery-summary"
+            }
+            let recoveredSummary = try await ProviderTurnRun.$isRecoverySummary.withValue(true) { @MainActor in
+                try await recoveryAdmission.summarize("recovery admission", run: CompactSummaryRunState())
+            }
+            check(recoveredSummary == "recovery-summary" && recoveryAdmission.attempts == ["a", "b"],
+                  "recovery admission denial uses one alternate summary candidate")
+            check(recoveryAdmission.adopted.isEmpty, "summary-only fallback does not rebind the active task provider")
         }
         try await candidatesAndSplitting()
         let partials: [(String?, Bool, CompactSummaryFailure)] = [
