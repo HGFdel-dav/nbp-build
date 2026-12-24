@@ -114,6 +114,15 @@ checks = {
         and "- 'aojit-images-*'" in record_wf
         and "runs-on: macos-15" in record_wf
         and "startsWith(github.ref_name, 'aojit-images-')" in record_wf),
+    "exact release receipt staged before artifact upload": (
+        "Stage exact release evidence at artifact root" in app_wf
+        and 'install -m 0644 ipa-verification.json "$RUNNER_TEMP/single-release-evidence/ipa-verification.json"' in app_wf
+        and 'install -m 0644 SHA256SUMS "$RUNNER_TEMP/single-release-evidence/SHA256SUMS"' in app_wf
+        and app_wf.index("Stage exact release evidence at artifact root") < app_wf.index("Upload build evidence")
+        and "${{ runner.temp }}/single-release-evidence/ipa-verification.json" in app_wf
+        and "${{ runner.temp }}/single-release-evidence/SHA256SUMS" in app_wf
+        and 'name: Minis-v64r-build-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}' in app_wf
+        and app_wf.index("Upload build diagnostics") < app_wf.index("  publish:")),
     "iSH host name copy is bounded and patch is exact to pinned source": (
         'snprintf(uts->hostname, sizeof(uts->hostname), "%s", hostname);' in uname_patch
         and 'BASE = "8a61cd5d3a6e226d6a56cfd556123b8658225f69"' in uname_patch

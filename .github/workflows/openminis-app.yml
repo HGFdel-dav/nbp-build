@@ -547,6 +547,13 @@ jobs:
           python3 scripts/ci_verify_lyrics_ipa.py "$APP_IPA" ipa-verification.json "$APP_BUILD"
       # The user-selected repository and its update packages are PUBLIC.
       # Never copy private-repo tokens, CMS receiver keys or account secrets here.
+      - name: Stage exact release evidence at artifact root
+        if: success() && env.APP_MODE == 'build'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/single-release-evidence"
+          install -m 0644 ipa-verification.json "$RUNNER_TEMP/single-release-evidence/ipa-verification.json"
+          install -m 0644 SHA256SUMS "$RUNNER_TEMP/single-release-evidence/SHA256SUMS"
       - name: Upload IPA delivery envelope
         id: original_ipa
         if: env.APP_MODE == 'build'
@@ -567,15 +574,30 @@ jobs:
           key: verified-app-v1-${{ runner.arch }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload build evidence
         id: evidence
-        if: always()
+        if: success() && env.APP_MODE == 'build'
         uses: actions/upload-artifact@v4
         with:
           name: Minis-v64r-build-evidence
+          # Both files share this one directory, so upload-artifact's common
+          # root is single-release-evidence; the archive contains the two
+          # filenames at ZIP root as required by single_repo_release._receive.
+          path: |
+            ${{ runner.temp }}/single-release-evidence/ipa-verification.json
+            ${{ runner.temp }}/single-release-evidence/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload build diagnostics
+        id: diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minis-v64r-build-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             build-v64r.log
             minos-v64r.txt
             vad-signing-identity.json
             ipa-verification.json
+            SHA256SUMS
             ci-evidence/
             ${{ runner.temp }}/aojit/logs/record-summary.txt
             ${{ runner.temp }}/aojit/logs/record-*.txt
@@ -583,7 +605,6 @@ jobs:
             ${{ runner.temp }}/aojit/logs/apk.log
             ${{ runner.temp }}/aojit/logs/apk-installed.txt
             ${{ runner.temp }}/aojit/logs/package-commands.txt
-            SHA256SUMS
           if-no-files-found: ignore
           retention-days: 14
 

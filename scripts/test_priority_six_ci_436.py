@@ -39,7 +39,7 @@ class Wiring(unittest.TestCase):
         publish=dict(current['jobs']['publish'])
         publish['if']=publish['if'].replace(' && inputs.publish_release == true','',1)
         self.assertEqual(prior['jobs']['publish'],publish)
-        self.assertEqual(len(self.steps),len(prior['jobs']['build']['steps'])+4)
+        self.assertEqual(len(self.steps),len(prior['jobs']['build']['steps'])+6)
         names=[s.get('name') for s in self.steps]
         self.assertEqual(names.count('Fetch and verify optional AOJIT image archive'),1)
         self.assertEqual(names.count('Record current-baseline AOJIT images and assemble archive'),1)
@@ -66,7 +66,12 @@ class Wiring(unittest.TestCase):
         self.assertIn('python3 -B scripts/test_priority_six_local_20261220.py',body)
         self.assertIn('scripts/test_priority_six_ci_436.py',body)
         evidence=next(s for s in self.steps if s.get('id')=='evidence')
-        self.assertEqual(evidence['if'],'always()');self.assertIn('ci-evidence/',evidence['with']['path'])
+        self.assertEqual(evidence['if'],"success() && env.APP_MODE == 'build'")
+        self.assertIn('single-release-evidence/ipa-verification.json',evidence['with']['path'])
+        self.assertIn('single-release-evidence/SHA256SUMS',evidence['with']['path'])
+        diag=next(s for s in self.steps if s.get('id')=='diagnostics')
+        self.assertEqual(diag['if'],'always()');self.assertIn('ci-evidence/',diag['with']['path'])
+        self.assertIn('aojit/logs/',diag['with']['path'])
     def test_no_new_publication_path_or_build_permissions(self):
         self.assertEqual(self.w['permissions'],{'contents':'read','actions':'read'})
         self.assertNotIn('permissions',self.build)

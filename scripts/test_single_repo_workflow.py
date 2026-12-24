@@ -75,7 +75,16 @@ class Workflow(unittest.TestCase):
         self.assertEqual(ipa['if'],"env.APP_MODE == 'build'")
         evidence=next(s for s in self.steps if s.get('id')=='evidence')
         self.assertEqual(evidence['with']['name'],'Minis-v64r-build-evidence')
-        self.assertIn('ipa-verification.json',evidence['with']['path']);self.assertIn('SHA256SUMS',evidence['with']['path'])
+        self.assertEqual(evidence['if'],'success() && env.APP_MODE == \'build\'')
+        self.assertIn('single-release-evidence/ipa-verification.json',evidence['with']['path'])
+        self.assertIn('single-release-evidence/SHA256SUMS',evidence['with']['path'])
+        diagnostics=next(s for s in self.steps if s.get('id')=='diagnostics')
+        self.assertEqual(diagnostics['if'],'always()')
+        self.assertIn('ci-evidence/',diagnostics['with']['path'])
+        self.assertIn('aojit/logs/',diagnostics['with']['path'])
+        stage=next(s for s in self.steps if s.get('name')=='Stage exact release evidence at artifact root')
+        self.assertLess(self.steps.index(stage),self.steps.index(evidence))
+        self.assertIn('ipa-verification.json',stage['run']);self.assertIn('SHA256SUMS',stage['run'])
         for step in self.jobs['publish']['steps']:
             if step.get('uses','').startswith('actions/upload-artifact@'):
                 paths=step['with']['path']

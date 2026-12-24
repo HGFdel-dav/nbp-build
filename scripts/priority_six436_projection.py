@@ -2,7 +2,7 @@
 import hashlib
 PRIOR_SHA = 'dd6067c2da4ca7107a430e957ead075ca81db2d0a60d901af271e6be5ae4dcb7'
 BASE436_SHA = '7836e22ff09aac7938b277ae3f41865ea5f09f2f82324d14a5f93e51b93efe99'
-CURRENT_SHA = 'be24eb1be9180a28587e7bcfacf38f6736f3e83a60bf2e15d0759ae979da666c'
+CURRENT_SHA = '4efa12763a30d66e356505d64b228101806a51debc03c37f3da51744626867e8'
 PRE_UNAME_CACHE = '          key: native-v64r-ios15.5-compat429-e6521d9-${{ runner.arch }}-${{ hashFiles(\'deps/build_*.sh\', \'deps/rclone-mobile/**\', \'deps/prepare_alpine_rootfs.sh\', \'.gitmodules\') }}\n'
 CURRENT_UNAME_CACHE = '          key: native-v64r-ios15.5-compat429-e6521d9-uname-bounded-${{ runner.arch }}-${{ hashFiles(\'deps/build_*.sh\', \'deps/rclone-mobile/**\', \'deps/prepare_alpine_rootfs.sh\', \'.gitmodules\', \'scripts/patch_ish_uname.py\') }}\n'
 UNAME_STEP = '''      - name: Apply bounded iSH hostname copy fix
@@ -21,8 +21,69 @@ CURRENT_EVIDENCE_PATHS = '''            ci-evidence/
             ${{ runner.temp }}/aojit/logs/package-commands.txt
             SHA256SUMS
 '''
+STAGE_RELEASE_EVIDENCE_STEP = '''      - name: Stage exact release evidence at artifact root
+        if: success() && env.APP_MODE == 'build'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/single-release-evidence"
+          install -m 0644 ipa-verification.json "$RUNNER_TEMP/single-release-evidence/ipa-verification.json"
+          install -m 0644 SHA256SUMS "$RUNNER_TEMP/single-release-evidence/SHA256SUMS"
+'''
+DIAGNOSTIC_STEP = '''      - name: Upload build diagnostics
+        id: diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minis-v64r-build-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build-v64r.log
+            minos-v64r.txt
+            vad-signing-identity.json
+            ipa-verification.json
+            SHA256SUMS
+            ci-evidence/
+            ${{ runner.temp }}/aojit/logs/record-summary.txt
+            ${{ runner.temp }}/aojit/logs/record-*.txt
+            ${{ runner.temp }}/aojit/logs/workload-*.log
+            ${{ runner.temp }}/aojit/logs/apk.log
+            ${{ runner.temp }}/aojit/logs/apk-installed.txt
+            ${{ runner.temp }}/aojit/logs/package-commands.txt
+          if-no-files-found: ignore
+          retention-days: 14
+'''
+BASE_DIAGNOSTIC_STEP = '''      - name: Upload build evidence
+        id: evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minis-v64r-build-evidence
+          path: |
+            build-v64r.log
+            minos-v64r.txt
+            vad-signing-identity.json
+            ipa-verification.json
+            ci-evidence/
+            SHA256SUMS
+          if-no-files-found: ignore
+          retention-days: 14
+'''
 BASE_EVIDENCE_PATHS = '''            ci-evidence/
             SHA256SUMS
+'''
+RELEASE_EVIDENCE_STEP = '''      - name: Upload build evidence
+        id: evidence
+        if: success() && env.APP_MODE == 'build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minis-v64r-build-evidence
+          # Both files share this one directory, so upload-artifact's common
+          # root is single-release-evidence; the archive contains the two
+          # filenames at ZIP root as required by single_repo_release._receive.
+          path: |
+            ${{ runner.temp }}/single-release-evidence/ipa-verification.json
+            ${{ runner.temp }}/single-release-evidence/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
 '''
 
 # Exact additions that distinguish the reviewed 436 candidate from 435.
@@ -123,9 +184,15 @@ def reviewed435_workflow(raw):
         return raw
     if digest != CURRENT_SHA:
         raise ValueError('unreviewed 437/AOJIT workflow delta')
-    if raw.count(CURRENT_EVIDENCE_PATHS.encode()) != 1:
-        raise ValueError('AOJIT failure evidence paths missing/duplicate')
-    raw = raw.replace(CURRENT_EVIDENCE_PATHS.encode(), BASE_EVIDENCE_PATHS.encode(), 1)
+    if raw.count(STAGE_RELEASE_EVIDENCE_STEP.encode()) != 1:
+        raise ValueError('flat release staging step missing/duplicate')
+    raw = raw.replace(STAGE_RELEASE_EVIDENCE_STEP.encode(), b'', 1)
+    if raw.count(DIAGNOSTIC_STEP.encode()) != 1:
+        raise ValueError('build diagnostic artifact step missing/duplicate')
+    raw = raw.replace(DIAGNOSTIC_STEP.encode(), BASE_DIAGNOSTIC_STEP.encode(), 1)
+    if raw.count(RELEASE_EVIDENCE_STEP.encode()) != 1:
+        raise ValueError('flat release evidence step missing/duplicate')
+    raw = raw.replace(RELEASE_EVIDENCE_STEP.encode(), b'', 1)
     if raw.count(CURRENT_UNAME_CACHE.encode()) != 1:
         raise ValueError('bounded iSH native cache key missing/duplicate')
     raw = raw.replace(CURRENT_UNAME_CACHE.encode(), PRE_UNAME_CACHE.encode(), 1)
