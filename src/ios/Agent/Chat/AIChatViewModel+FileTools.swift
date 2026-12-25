@@ -134,6 +134,9 @@ extension AIChatViewModel {
         case "skills": base = Self.minisSkillsPersistentDir
         case "shared": base = Self.minisSharedPersistentDir
         case "mcp-servers": base = Self.minisMcpServersPersistentDir
+        case "docs":
+            MinisManual.syncIfNeeded()
+            base = MinisManual.hostDir
         default:
             guard let sid = fsSessionId else { return nil }
             base = Self.minisPersistentBase
@@ -466,6 +469,13 @@ extension AIChatViewModel {
             return offloadRefusal
         }
 
+        // [DOC-261103-01] The built-in manual is an official read-only
+        // namespace. Reject before resolving a host path so no mount fallback
+        // can bypass the protection.
+        if let manual = MinisManual.writeRefusal(path: path) {
+            return FileToolResult(output: manual, success: false)
+        }
+
         // Pre-reject writes to read-only mounts using the Linux path directly.
         // This avoids the firmlink / symlink / case-sensitivity pitfalls of
         // comparing resolved host URLs, and catches the bypass regardless of
@@ -668,6 +678,12 @@ extension AIChatViewModel {
             field: "new_string", value: newString, path: path
         ) {
             return offloadRefusal
+        }
+
+        // [DOC-261103-01] Keep the official manual read-only even when an
+        // edit reaches this handler through a debug or sub-agent path.
+        if let manual = MinisManual.writeRefusal(path: path) {
+            return FileToolResult(output: manual, success: false)
         }
 
         // Pre-reject edits to read-only mounts via Linux path first — immune

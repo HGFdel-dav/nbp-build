@@ -188,8 +188,13 @@ final class ProviderTurnContext: @unchecked Sendable {
     let entryId: String?
     let confirm: @MainActor () -> Bool
     let validate: @MainActor () async -> Bool
+    let summaryRoute: @Sendable (Bool) -> ProviderTurnRun.SummaryRoute?
+    let recoveredFormat: @MainActor (Bool, Bool) async -> Void
     init(seed: String, entryId: String?, confirm: @escaping @MainActor () -> Bool = { true },
+         summaryRoute: @escaping @Sendable (Bool) -> ProviderTurnRun.SummaryRoute? = { _ in nil },
+         recoveredFormat: @escaping @MainActor (Bool, Bool) async -> Void = { _, _ in },
          validate: @escaping @MainActor () async -> Bool) {
+        self.summaryRoute = summaryRoute; self.recoveredFormat = recoveredFormat
         self.seed = seed; self.entryId = entryId; self.confirm = confirm; self.validate = validate
     }
 }

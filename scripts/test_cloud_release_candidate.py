@@ -161,7 +161,7 @@ class Tests(unittest.TestCase):
         self.key.write_bytes(b'FAKE_KEY_NOT_CRYPTO')
         self.key.chmod(0o600)
         self.info = {'CFBundleIdentifier': 'com.openminis.app', 'CFBundleExecutable': 'Minis',
-                     'CFBundleShortVersionString': '1.16', 'CFBundleVersion': '160652',
+                     'CFBundleShortVersionString': '1.16', 'CFBundleVersion': '160653',
                      'MinisBuildNumber': 435, 'MinimumOSVersion': '15.5'}
         self.ipa = self.root / p.ipa_name(self.cfg)
         self.executable = image(self.ent)

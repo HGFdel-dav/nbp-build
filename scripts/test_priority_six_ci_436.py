@@ -19,12 +19,12 @@ class Wiring(unittest.TestCase):
     def test_identity_has_one_build_and_old_app_baseline(self):
         cfg=release.config(ROOT/'scripts/app-release.json')
         marker=json.loads((ROOT/'scripts/app-release-validation-only.json').read_text())
-        self.assertIs(type(cfg['build']),int);self.assertEqual(cfg['build'],437)
-        self.assertEqual(cfg['version'],'1.16');self.assertEqual(marker['build'],437)
+        self.assertIs(type(cfg['build']),int);self.assertEqual(cfg['build'],438)
+        self.assertEqual(cfg['version'],'1.16');self.assertEqual(marker['build'],438)
         self.assertIs(marker['publication_allowed'],False)
         self.assertEqual(marker['mode'],'build-verify-only')
         source=(ROOT/'scripts/app_release.py').read_text()
-        self.assertIn("str(info['CFBundleVersion']) == '160652'",source)
+        self.assertIn("str(info['CFBundleVersion']) == '160653'",source)
         self.assertIn("info['MinimumOSVersion'] == '15.5'",source)
     def test_workflow_only_reviewed_build_only_additions(self):
         prior=yaml.load(inverse.reviewed435_workflow(self.raw),Loader=yaml.BaseLoader)

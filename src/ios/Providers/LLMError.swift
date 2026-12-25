@@ -112,3 +112,53 @@ enum LLMError: LocalizedError {
         return (500...599).contains(code)
     }
 }
+
+/// One ordinary stream opening, including its child tasks. Keep only the
+/// longest delay, never a response, body or header. Policy stays with the caller.
+final class OrdinaryRetryHints: @unchecked Sendable {
+    @TaskLocal static var current: OrdinaryRetryHints?
+
+    private let lock = NSLock()
+    private var longest: Int?
+
+    nonisolated init() {}
+
+    var waitSeconds: Int? {
+        lock.lock(); defer { lock.unlock() }
+        return longest
+    }
+
+    func record(retryAfter: String?, now: Date = Date()) {
+        guard !Task.isCancelled, let delay = Self.parseRetryAfter(retryAfter, now: now) else { return }
+        lock.lock(); defer { lock.unlock() }
+        longest = max(longest ?? 0, delay)
+    }
+
+    // Adapted from official 116 RateLimitInfo: accept fractional seconds and
+    // all three HTTP-date forms. Never shorten a long wait to a retryable one.
+    private static func parseRetryAfter(_ value: String?, now: Date) -> Int? {
+        guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let parts = raw.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }) {
+            // Exact decimal ceiling, even just above a cutoff. Saturate overflow
+            // rather than trapping or treating it as a missing header.
+            guard let whole = Int(parts[0]), whole < Int.max else { return Int.max }
+            let roundUp = parts.count == 2 && parts[1].contains(where: { $0 != "0" })
+            return max(1, whole + (roundUp ? 1 : 0))
+        }
+        guard raw.utf8.count <= 64 else { return nil }
+        // The obsolete asctime form space-pads single-digit days ("Nov  6").
+        let dateText = raw.replacingOccurrences(of: "  ", with: " ")
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.timeZone = TimeZone(identifier: "GMT")
+        fmt.isLenient = false
+        for pattern in ["EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy"] {
+            fmt.dateFormat = pattern
+            if let date = fmt.date(from: dateText) {
+                return max(1, Int(exactly: date.timeIntervalSince(now).rounded(.up)) ?? Int.max)
+            }
+        }
+        return nil
+    }
+}

@@ -567,6 +567,7 @@ struct AIChatView: View {
     /// only). Same key OpenAIProvider reads at request-build time; @AppStorage
     /// so the toolbar (menu checkmark + nav bolt badge) re-renders on flip.
     @AppStorage(OpenAIProvider.fastModeDefaultsKey) private var codexFastModeEnabled: Bool = false
+    @AppStorage(SpeedTierSettings.tierDefaultsKey) private var speedTierRaw: String = ""
     // Observe the in-app language so the view's body re-runs the moment
     // the user switches it. Without this, parts of the chat surface that
     // hold UIKit-bridged strings (PastableTextView placeholder, etc.)
@@ -587,6 +588,8 @@ struct AIChatView: View {
     @State private var chatSearchJump: MessageSearchJump? = nil
     /// [T-115-export] Conversation export sheet (long image / PDF).
     @State private var exportKind: ChatExportKind? = nil
+    /// [T-multi-select-share] Snapshot of selected-share rows for this chat.
+    @State private var shareRequest: ChatShareRequest?
     /// [T-115-chat-search] Jump picked in the sheet, applied on dismiss.
     @State private var pendingSearchJump: MessageSearchJump? = nil
     @State private var showSessionSkills = false
@@ -1330,6 +1333,9 @@ struct AIChatView: View {
             // itself (never the possibly-partial visible list state).
             ChatExportSheet(kind: kind, sessionId: vm.sessionId ?? "")
         }
+        .sheet(item: $shareRequest) { request in
+            ChatShareSelectionView(request: request)
+        }
         .sheet(item: $screenshotPreview) { preview in
             ChatScreenshotPreviewSheet(image: preview.image)
         }
@@ -1681,6 +1687,7 @@ struct AIChatView: View {
             injectPendingShareIfNeeded()
             injectPendingTransferIfNeeded()
             isChatViewVisible = true
+            AlwaysOnController.shared.chatAppeared(key: vm.sessionId ?? vm.draftId)
             refreshTitlePillSession()
             // Notify workflow that THIS view is mounted + visible. If
             // the workflow is waiting for our session id, it will
@@ -1707,6 +1714,7 @@ struct AIChatView: View {
         }
         .onDisappear {
             isChatViewVisible = false
+            AlwaysOnController.shared.chatDisappeared(key: vm.sessionId ?? vm.draftId)
             QuestionAlertCenter.shared.clearVisibleSession(sessionId)
             // [T-voice-inputbar-collapse-selfheal] The health probe must not
             // outlive the view — its report would describe a composer that no
@@ -2128,7 +2136,10 @@ _ios15Seg7
             showEnhancedCacheToggle: cached.vm.showEnhancedCacheToggle,
             enhancedCacheEnabled: cached.vm.enhancedCacheEnabled,
             showFastModeToggle: activeModelSupportsFastMode,
-            fastModeEnabled: codexFastModeEnabled,
+            speedTier: displayedSpeedTier,
+            showUltrafast: activeModelSupportsUltrafast,
+            keepAwakeEnabled: AlwaysOnController.shared.visibleEffective,
+            screenSaverNowEnabled: AlwaysOnController.shared.visibleScreenSaverNow,
             onSearch: { showChatSearch = true },
             onNewChat: { requestNewChatFromMenu() },
             // [T-chat-menu-compact-entry] Same effect as the /compact slash
@@ -2165,7 +2176,7 @@ _ios15Seg7
             // [T-codex-fast-mode] Persisted via @AppStorage; OpenAIProvider
             // reads the same key at request-build time, so the flip applies
             // to the very next Codex request.
-            setFastMode: { enabled in codexFastModeEnabled = enabled },
+            setSpeedTier: { tier in SpeedTierSettings.setTier(tier) },
             onTokenUsage: { showTokenUsage = true },
             // LastAPIRequestBody + copySessionDataToClipboard are DEBUG-only (the
             // menu buttons that invoke these closures are #if DEBUG too); guard the
@@ -2191,7 +2202,8 @@ _ios15Seg7
             },
             // [T-115-export] Long-image / PDF export of the full conversation.
             onExportImage: { exportKind = .longImage },
-            onExportPDF: { exportKind = .pdf }
+            onExportPDF: { exportKind = .pdf },
+            onShareMessages: { openSharePicker(selecting: nil) }
         )
         // [T-frosted-circle-3] 圆底统一走 FloatingCircleChrome（iOS15Compat）：
         // 和列表页设置/终端、会话页返回键共用同一份数值，改一处全部同步，
@@ -2199,6 +2211,34 @@ _ios15Seg7
         // 阴影必须由不透明的圆投出来——材质没有形状级透明度，直接给它
         // 加 shadow 会得到一圈圆角方影。
         .floatingCircleChrome()
+    }
+
+    /// [T-multi-select-share] Snapshot the currently visible chat model into the
+    /// official share-cell model. The picker owns this immutable message snapshot,
+    /// so streaming changes after it opens cannot shift the user's selection.
+    @MainActor
+    private func openSharePicker(selecting messageId: UUID?) {
+        let messages = vm.messages
+        let cells = ChatExportContent.cells(for: messages)
+        guard !cells.isEmpty else { return }
+        let folded = ChatExportContent.cells(
+            for: messages, foldTools: true,
+            runningMessageId: vm.toolFoldRunningMessageId,
+            separators: vm.toolFoldSeparators,
+            resumedFloor: vm.toolFoldResumedFloor)
+        let startsFolded = ToolFoldPlanner.isEnabled
+        let units = ChatShareUnits.group(messages.map(ChatShareUnitSource.init(message:)))
+        let unit = messageId.flatMap { ChatShareUnits.unit(containing: $0, in: units)?.id }
+        let title = titlePillSession?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        shareRequest = ChatShareRequest(
+            cells: cells,
+            foldedCells: folded,
+            startsFolded: startsFolded,
+            messages: messages,
+            initialSelection: ChatShareCells.roundSelection(
+                unit: unit, in: startsFolded ? folded : cells),
+            title: (title?.isEmpty == false ? title : nil) ?? AppLocalized("New Chat"),
+            vm: vm)
     }
 
     // MARK: - New Chat (menu entry)
@@ -2326,19 +2366,32 @@ _ios15Seg7
             speakEnabled: cached.vm.speakEnabled,
             showEnhancedCacheToggle: cached.vm.showEnhancedCacheToggle,
             enhancedCacheEnabled: cached.vm.enhancedCacheEnabled,
-            showFastModeToggle: activeModelSupportsFastMode,
-            fastModeEnabled: codexFastModeEnabled
+            speedTier: displayedSpeedTier,
+            showUltrafast: activeModelSupportsUltrafast,
+            keepAwakeEnabled: AlwaysOnController.shared.visibleEffective,
+            screenSaverNowEnabled: AlwaysOnController.shared.visibleScreenSaverNow
         )
     }
 
-    /// [T-codex-fast-mode] True when the session's active model can use Fast
-    /// Mode. Broadened from Codex-OAuth-only to: ANY
-    /// Responses-API provider + a gpt-family model. Concretely the request
-    /// must travel the Responses API path — providerType .openAIResponses
-    /// (any credential/base, e.g. sub2api relays, which pass service_tier
-    /// through), or the genuine Codex OAuth route (.openAI + OAuth + no
-    /// custom base) — and the model id must contain "gpt" (mirrors the
-    /// official fast catalog: gpt-5.6-sol/terra/luna, gpt-5.5, gpt-5.4).
+    private var storedSpeedTier: SpeedTier {
+        SpeedTier(rawValue: speedTierRaw) ?? (codexFastModeEnabled ? .fast : .standard)
+    }
+
+    private var activeModelSupportsUltrafast: Bool {
+        guard activeModelSupportsFastMode else { return false }
+        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId)
+        guard let (instance, modelId) = display.resolvedInstanceAndModel(for: vm.sessionId),
+              instance.providerType != .xAI else { return false }
+        return SpeedTierSettings.supportsUltrafast(modelId: modelId)
+    }
+
+    private var displayedSpeedTier: SpeedTier {
+        guard activeModelSupportsFastMode else { return .standard }
+        let stored = storedSpeedTier
+        if stored == .ultrafast && !activeModelSupportsUltrafast { return .fast }
+        return stored
+    }
+
     private var activeModelSupportsFastMode: Bool {
         let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId)
         guard let (instance, modelId) = display.resolvedInstanceAndModel(for: vm.sessionId) else { return false }
@@ -5102,6 +5155,7 @@ _ios15Seg7
 
 
     private func performEnqueue() {
+        vm.stopTapLockedUntil = StopTapGuard.lockedUntil(sentAt: Date())
         // Dismiss the software keyboard on enqueue. With a hardware keyboard,
         // keep focus so the user can continue typing the next candidate.
         if GCKeyboard.coalesced == nil {
@@ -5129,6 +5183,7 @@ _ios15Seg7
     private func performSend() {
         // Intercept slash commands — execute instead of sending to LLM
         if vm.tryExecuteInputAsSlashCommand() { return }
+        vm.stopTapLockedUntil = StopTapGuard.lockedUntil(sentAt: Date())
 
         minisLogger.info("🔑DRAFT performSend vm=\(vm.vmInstanceId) vm.sessionId=\(vm.sessionId ?? "nil") draftId=\(draftId ?? "nil") inputText='\(String(vm.inputText.prefix(50)))' isProcessing=\(vm.isProcessing)")
         // Keep SwiftUI focus when a hardware keyboard is connected — dropping
@@ -5735,9 +5790,11 @@ private struct ChatToolbarKey: Equatable {
     let speakEnabled: Bool
     let showEnhancedCacheToggle: Bool
     let enhancedCacheEnabled: Bool
-    /// [T-codex-fast-mode] Menu row shown only for Codex OAuth models.
-    let showFastModeToggle: Bool
-    let fastModeEnabled: Bool
+    /// [T-codex-speed-tier] The rendered tier and whether this model offers Ultra.
+    let speedTier: SpeedTier
+    let showUltrafast: Bool
+    let keepAwakeEnabled: Bool
+    let screenSaverNowEnabled: Bool
 }
 
 /// [T-ios-navbar-toolbar-host] Zero-footprint host that owns the navigation
@@ -5791,8 +5848,8 @@ private struct ChatToolbarHost<Leading: View, Title: View, Trailing: View>: View
             if lhs.key.speakEnabled != rhs.key.speakEnabled { diffs.append("speakEnabled") }
             if lhs.key.showEnhancedCacheToggle != rhs.key.showEnhancedCacheToggle { diffs.append("showEnhancedCacheToggle") }
             if lhs.key.enhancedCacheEnabled != rhs.key.enhancedCacheEnabled { diffs.append("enhancedCacheEnabled") }
-            if lhs.key.showFastModeToggle != rhs.key.showFastModeToggle { diffs.append("showFastModeToggle") }
-            if lhs.key.fastModeEnabled != rhs.key.fastModeEnabled { diffs.append("fastModeEnabled") }
+            if lhs.key.showUltrafast != rhs.key.showUltrafast { diffs.append("showUltrafast") }
+            if lhs.key.speedTier != rhs.key.speedTier { diffs.append("speedTier") }
             NavbarEvalStats.logger.info("[NavbarEval] host == FALSE diffs=[\(diffs.joined(separator: ","))]")
         }
         #endif
@@ -5856,9 +5913,12 @@ private struct ChatTrailingMenu: View, Equatable {
     let speakEnabled: Bool
     let showEnhancedCacheToggle: Bool
     let enhancedCacheEnabled: Bool
-    /// [T-codex-fast-mode] Mirrors ChatTrailingMenuButton.
+    /// [T-codex-speed-tier] Mirrors the UIKit menu's effective tier and model gate.
     let showFastModeToggle: Bool
-    let fastModeEnabled: Bool
+    let speedTier: SpeedTier
+    let showUltrafast: Bool
+    let keepAwakeEnabled: Bool
+    let screenSaverNowEnabled: Bool
 
     let onNewChat: () -> Void
     let onCompact: () -> Void
@@ -5874,7 +5934,7 @@ private struct ChatTrailingMenu: View, Equatable {
     let onMemories: () -> Void
     let setSpeakEnabled: (Bool) -> Void
     let setEnhancedCache: (Bool) -> Void
-    let setFastMode: (Bool) -> Void
+    let setSpeedTier: (SpeedTier) -> Void
     let onTokenUsage: () -> Void
     let onCopyRequests: () -> Void
     let onCopySessionData: () -> Void
@@ -5891,8 +5951,8 @@ private struct ChatTrailingMenu: View, Equatable {
             && lhs.speakEnabled == rhs.speakEnabled
             && lhs.showEnhancedCacheToggle == rhs.showEnhancedCacheToggle
             && lhs.enhancedCacheEnabled == rhs.enhancedCacheEnabled
-            && lhs.showFastModeToggle == rhs.showFastModeToggle
-            && lhs.fastModeEnabled == rhs.fastModeEnabled
+            && lhs.showUltrafast == rhs.showUltrafast
+            && lhs.speedTier == rhs.speedTier
     }
 
     var body: some View {
@@ -5991,12 +6051,30 @@ private struct ChatTrailingMenu: View, Equatable {
                     }
                 }
 
-                if showFastModeToggle {
+                if showFastModeToggle && !showUltrafast {
                     Toggle(isOn: Binding(
-                        get: { fastModeEnabled },
-                        set: { setFastMode($0) }
+                        get: { speedTier != .standard },
+                        set: { setSpeedTier($0 ? .fast : .standard) }
                     )) {
-                        Label(AppLocalized("Enable Fast Mode"), systemImage: "bolt.fill")
+                        Label(AppLocalized("Enable Fast Mode"), systemImage: SpeedTier.fast.symbol)
+                    }
+                } else if showFastModeToggle {
+                    Menu {
+                        Picker(selection: Binding(
+                            get: { speedTier },
+                            set: { setSpeedTier($0) }
+                        )) {
+                            ForEach(SpeedTier.allCases, id: \.self) { tier in
+                                Label(tier.title, systemImage: tier.symbol).tag(tier)
+                            }
+                        } label: { EmptyView() }
+                    } label: {
+                        Label {
+                            Text(AppLocalized("Fast Mode"))
+                            Text(verbatim: speedTier.title)
+                        } icon: {
+                            Image(systemName: SpeedTier.entrySymbol)
+                        }
                     }
                 }
             }
@@ -6046,10 +6124,11 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
     let speakEnabled: Bool
     let showEnhancedCacheToggle: Bool
     let enhancedCacheEnabled: Bool
-    /// [T-codex-fast-mode] Shown only when the active model's provider is a
-    /// Codex OAuth instance (OpenAI OAuth, no custom base).
-    let showFastModeToggle: Bool
-    let fastModeEnabled: Bool
+    /// [T-codex-speed-tier] Effective displayed tier and model-specific Ultra gate.
+    let speedTier: SpeedTier
+    let showUltrafast: Bool
+    let keepAwakeEnabled: Bool
+    let screenSaverNowEnabled: Bool
 
     /// [T-chat-search-menu] 搜索从工具栏移进「…」菜单。
     let onSearch: () -> Void
@@ -6067,13 +6146,13 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
     let onMemories: () -> Void
     let setSpeakEnabled: (Bool) -> Void
     let setEnhancedCache: (Bool) -> Void
-    let setFastMode: (Bool) -> Void
+    let setSpeedTier: (SpeedTier) -> Void
     let onTokenUsage: () -> Void
     let onCopyRequests: () -> Void
     let onCopySessionData: () -> Void
-    /// [T-115-export] Long-image / PDF conversation export entries.
     let onExportImage: () -> Void
     let onExportPDF: () -> Void
+    let onShareMessages: () -> Void
 
     /// The displayed-state snapshot — the ONLY trigger for a menu rebuild.
     struct Key: Equatable {
@@ -6085,8 +6164,8 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
         let speakEnabled: Bool
         let showEnhancedCacheToggle: Bool
         let enhancedCacheEnabled: Bool
-        let showFastModeToggle: Bool
-        let fastModeEnabled: Bool
+        let speedTier: SpeedTier
+        let showUltrafast: Bool
     }
 
     private var key: Key {
@@ -6095,8 +6174,8 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
             memoryEnabled: memoryEnabled, speakEnabled: speakEnabled,
             showEnhancedCacheToggle: showEnhancedCacheToggle,
             enhancedCacheEnabled: enhancedCacheEnabled,
-            showFastModeToggle: showFastModeToggle,
-            fastModeEnabled: fastModeEnabled)
+            speedTier: speedTier,
+            showUltrafast: showUltrafast)
     }
 
     final class Coordinator {
@@ -6207,6 +6286,9 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
             UIAction(title: AppLocalized("导出 PDF"),
                      image: UIImage(systemName: "doc.richtext"),
                      attributes: key.messagesEmpty ? [.disabled] : []) { _ in coordinator.parent.onExportPDF() },
+            UIAction(title: AppLocalized("Share Chat…"),
+                     image: UIImage(systemName: "square.and.arrow.up"),
+                     attributes: key.messagesEmpty ? [.disabled] : []) { _ in coordinator.parent.onShareMessages() },
         ]))
 
         // [T-chat-menu-compact-entry] Compact sits ABOVE Clear Chat in its own
@@ -6275,15 +6357,30 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
                 coordinator.parent.setEnhancedCache(!key.enhancedCacheEnabled)
             })
         }
-        // [T-codex-fast-mode] Only for Codex OAuth models. Injects
-        // service_tier=priority (the wire value codex_cli_rs sends for its
-        // Fast mode) into Codex requests while enabled; 2x credit burn.
-        if key.showFastModeToggle {
+        // [T-codex-speed-tier] Keep the existing one-switch UI unless this
+        // model actually supports Ultrafast; only eligible models get the
+        // official single-choice Speed submenu.
+        if key.showFastModeToggle && !key.showUltrafast {
+            let fastOn = key.speedTier != .standard
             modelControlGroup.append(UIAction(title: AppLocalized("Enable Fast Mode"),
-                                              image: UIImage(systemName: "bolt.fill"),
-                                              state: key.fastModeEnabled ? .on : .off) { _ in
-                coordinator.parent.setFastMode(!key.fastModeEnabled)
+                                              image: UIImage(systemName: SpeedTier.fast.symbol),
+                                              state: fastOn ? .on : .off) { _ in
+                coordinator.parent.setSpeedTier(fastOn ? .standard : .fast)
             })
+        } else if key.showFastModeToggle {
+            let tiers = SpeedTier.allCases.map { tier in
+                UIAction(title: tier.title,
+                         image: UIImage(systemName: tier.symbol),
+                         state: key.speedTier == tier ? .on : .off) { _ in
+                    coordinator.parent.setSpeedTier(tier)
+                }
+            }
+            let speedMenu = UIMenu(title: AppLocalized("Fast Mode"),
+                                   image: UIImage(systemName: SpeedTier.entrySymbol),
+                                   options: .singleSelection,
+                                   children: tiers)
+            speedMenu.subtitle = key.speedTier.title
+            modelControlGroup.append(speedMenu)
         }
         if !modelControlGroup.isEmpty {
             groups.append(UIMenu(options: .displayInline, children: modelControlGroup))
@@ -7250,6 +7347,67 @@ private struct ChatSendButton: View {
     /// [T-scheduled-stop-confirm] Confirmation before Stop takes this
     /// conversation's timers down with the reply.
     @State private var showScheduledStopConfirm = false
+    @State private var stopBackgroundWork = BackgroundWorkSnapshot()
+    @State private var showStopScope = false
+    @State private var showStopConfirm = false
+    @State private var stopConfirmOpenedWhileProcessing = false
+    @State private var stopConfirmEndCount = 0
+    @AppStorage(StopConfirmPolicy.settingsKey) private var confirmBeforeStopping = StopConfirmPolicy.defaultValue
+    @State private var stopScopeOpenedWhileProcessing = false
+    @State private var stopScopeEndCount = 0
+    @State private var stopScopeProcessingStartedAt: Date?
+    @State private var processingEndCount = 0
+    @State private var lastObservedProcessing = false
+    @State private var stopScopeStepLabel = ""
+
+    private var stopScopeMessage: String {
+        var lines: [String] = []
+        if stopScopeOpenedWhileProcessing, !stopScopeStepLabel.isEmpty {
+            lines.append(AppLocalizedFormat("Current step: %@", stopScopeStepLabel))
+        }
+        if stopBackgroundWork.queuedSubAgents > 0 {
+            lines.append(AppLocalizedFormat("Sub agents: %lld running, %lld queued",
+                                            stopBackgroundWork.runningSubAgents,
+                                            stopBackgroundWork.queuedSubAgents))
+        } else if stopBackgroundWork.runningSubAgents > 0 {
+            lines.append(AppLocalizedFormat("Sub agents: %lld running", stopBackgroundWork.runningSubAgents))
+        }
+        if stopBackgroundWork.scheduledTasks > 0 {
+            lines.append(AppLocalizedFormat("Scheduled tasks: %lld", stopBackgroundWork.scheduledTasks))
+        }
+        if stopScopeOpenedWhileProcessing {
+            lines.append("")
+            lines.append(AppLocalized("Sub agents and scheduled tasks will keep running and may continue this conversation."))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func openStopScope() {
+        stopBackgroundWork = vm.backgroundWorkSnapshot()
+        stopScopeOpenedWhileProcessing = vm.isProcessing
+        stopScopeEndCount = processingEndCount
+        stopScopeProcessingStartedAt = vm.processingStartedAt
+        let info = vm.sessionId.flatMap { SessionActivityTracker.shared.sessionToolInfo[$0] }
+        stopScopeStepLabel = [info?.toolName, info?.toolStatus]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        showStopScope = true
+    }
+
+    private func chooseStopScope(turnOnly: Bool) {
+        let currentTurnStillApplies = stopScopeOpenedWhileProcessing
+            && vm.isProcessing
+            && stopScopeProcessingStartedAt == vm.processingStartedAt
+            && stopScopeEndCount == processingEndCount
+        let work = vm.backgroundWorkSnapshot()
+        guard turnOnly ? currentTurnStillApplies : (currentTurnStillApplies || !work.isEmpty) else { return }
+        vm.cancel(scope: turnOnly ? .currentTurn : .everything)
+    }
+
+    private func setStopMode(confirm: Bool) {
+        guard confirm != confirmBeforeStopping else { return }
+        confirmBeforeStopping = confirm
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
 
     /// True when this conversation owns a timer that will still fire.
     private var hasLiveScheduled: Bool {
@@ -7263,8 +7421,9 @@ private struct ChatSendButton: View {
         return jobs.hasActiveChildren(parent: sid)
     }
 
-    /// Busy = own loop running, or a sub agent still working for us.
-    private var isBusy: Bool { vm.isProcessing || hasRunningSubAgent }
+    /// Busy = own loop running, a sub agent still working for us, or a live
+    /// schedule that can still fire into this session.
+    private var isBusy: Bool { vm.isProcessing || hasRunningSubAgent || hasLiveScheduled }
 
     var body: some View {
         // Queueing stays tied to the OWN loop: a message typed while only a
@@ -7280,20 +7439,24 @@ private struct ChatSendButton: View {
             .accessibilityLabel(Text("Add to queue", comment: "VoiceOver label for the send button while a reply is generating"))
             .accessibilityHint(Text("Queues this message to send after the current reply finishes", comment: "VoiceOver hint for the queue button"))
         } else if isBusy && !canSend {
+            TimelineView(.explicit(StopTapGuard.refreshDates(now: Date(), until: vm.stopTapLockedUntil))) { _ in
+                let stopLocked = StopTapGuard.isLocked(now: Date(), until: vm.stopTapLockedUntil)
             // Stop. When only a sub agent is running, cancelling stops it
             // rather than a (non-existent) reply — vm.cancel() covers both,
             // and the label says which one the user is stopping.
             Button {
-                // [T-scheduled-stop-confirm] Stop now also cancels this
-                // conversation's scheduled tasks (see AIChatViewModel.cancel),
-                // which is a bigger, less reversible action than stopping a
-                // reply — a loop the user set up hours ago disappears. Confirm
-                // ONLY when there is actually one to lose; a plain "stop the
-                // reply" keeps its immediate, un-prompted behaviour.
-                if hasLiveScheduled {
-                    showScheduledStopConfirm = true
-                } else {
-                    vm.cancel()
+                guard !StopTapGuard.isLocked(now: Date(), until: vm.stopTapLockedUntil) else { return }
+                switch StopConfirmPolicy.onTap(
+                    hasBackgroundWork: !vm.isHelper && (hasRunningSubAgent || hasLiveScheduled),
+                    confirmEnabled: confirmBeforeStopping) {
+                case .chooseScope:
+                    openStopScope()
+                case .confirmStop:
+                    stopConfirmOpenedWhileProcessing = vm.isProcessing
+                    stopConfirmEndCount = processingEndCount
+                    showStopConfirm = true
+                case .stopNow:
+                    vm.cancel(scope: .everything)
                 }
             } label: {
                 // [T-thinking-timer-b2] Same tap target and semantics as the old
@@ -7314,21 +7477,68 @@ private struct ChatSendButton: View {
                         .foregroundStyle(.red)
                 }
             }
+            .disabled(stopLocked)
+            .animation(.easeOut(duration: 0.15), value: stopLocked)
             // Hosted here rather than on the chat root: this button owns the
             // decision, and the existing "Task Running" alert up there belongs
             // to a different action (New Chat from the "…" menu), so the two
             // can never contend — they are driven by separate flags and
             // separate user gestures.
-            .alert(AppLocalized("Scheduled Tasks Planned"), isPresented: $showScheduledStopConfirm) {
-                Button(AppLocalized("Stop All"), role: .destructive) { vm.cancel() }
+            .contextMenu {
+                Picker(selection: Binding(get: { confirmBeforeStopping }, set: { setStopMode(confirm: $0) })) {
+                    Label(AppLocalized("Stop Immediately"), systemImage: "stop.circle").tag(false)
+                    Label(AppLocalized("Confirm Before Stopping"), systemImage: "questionmark.circle").tag(true)
+                } label: {
+                    Text(AppLocalized("Stop Button"))
+                }
+                .pickerStyle(.inline)
+            }
+            .accessibilityAction(named: Text("Stop button options")) {
+                setStopMode(confirm: !confirmBeforeStopping)
+            }
+            .confirmationDialog(AppLocalized("Stop what?"), isPresented: $showStopScope, titleVisibility: .visible) {
+                if stopScopeOpenedWhileProcessing {
+                    Button(AppLocalized("Stop Current Turn Only")) { chooseStopScope(turnOnly: true) }
+                }
+                Button(AppLocalized("Stop Everything"), role: .destructive) { chooseStopScope(turnOnly: false) }
                 Button(AppLocalized("Cancel"), role: .cancel) {}
             } message: {
-                Text(AppLocalized("This conversation has scheduled tasks planned. Stopping will also cancel them."))
+                Text(stopScopeMessage)
+            }
+            .alert(AppLocalized("Stop this task?"), isPresented: $showStopConfirm) {
+                Button(AppLocalized("Stop"), role: .destructive) {
+                    guard StopConfirmPolicy.confirmStillApplies(
+                        openedWhileProcessing: stopConfirmOpenedWhileProcessing,
+                        endCountAtOpen: stopConfirmEndCount,
+                        endCountNow: processingEndCount,
+                        isBusy: isBusy) else { return }
+                    vm.cancel(scope: .everything)
+                }
+                Button(AppLocalized("Keep Running"), role: .cancel) {}
+            } message: {
+                Text(AppLocalized("The current reply and any running tools will be stopped."))
+            }
+            .onReceive(vm.$isProcessing) { processing in
+                if lastObservedProcessing && !processing {
+                    processingEndCount &+= 1
+                    if showStopConfirm && stopConfirmOpenedWhileProcessing { showStopConfirm = false }
+                    if showStopScope && stopScopeOpenedWhileProcessing { showStopScope = false }
+                }
+                lastObservedProcessing = processing
+            }
+            .onChange(of: isBusy) { busy in
+                if !busy {
+                    showStopConfirm = false
+                    showStopScope = false
+                }
             }
             .accessibilityLabel(vm.isProcessing
                 ? Text("Stop generating", comment: "VoiceOver label for the stop button")
-                : Text("Stop sub agents", comment: "VoiceOver label for the stop button while only background sub agents are running"))
+                : hasRunningSubAgent
+                    ? Text("Stop sub agents", comment: "VoiceOver label for the stop button while only background sub agents are running")
+                    : Text("Stop scheduled tasks", comment: "VoiceOver label for the stop button while a session only has scheduled tasks"))
             .accessibilityHint(Text("Stops the reply that is being generated", comment: "VoiceOver hint for the stop button"))
+            }
         } else {
             // Typing while a sub agent runs must still be sendable: the user
             // may want to redirect it, and the parent loop is free to answer.

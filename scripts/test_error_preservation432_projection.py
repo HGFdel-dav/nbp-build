@@ -208,7 +208,81 @@ def before_compaction_repair_vm(text):
     return base
 
 
+# Inverse for this candidate only. Always check both complete files in addition
+# to each hunk. No source discovery, generation or Git fallback during validation.
+from functools import lru_cache
+
+@lru_cache(maxsize=1)
+def api437_rows():
+    data = (FIXTURE.parent/'auto_api437.projection.json').read_bytes()
+    assert digest(data) == '955054b5ef3da48f53a3a916618af3d14f735394fc39159109b9c25a76e3a17e'
+    obj = json.loads(data)
+    assert obj['parent'] == '5acdcf801bcd2485042601dd50242898aa864f9a'
+    assert set(obj['files']) == (PATHS - {'src/ios/Providers/OpenAI/OpenAIProvider.swift'}) | {'src/ios/Agent/Chat/AIChatViewModel+ProviderFactory.swift'}
+    return obj['files']
+
+
+BUILD438_API_LAYER = FIXTURE.parent / 'build438_api_layer.projection.json'
+BUILD438_API_LAYER_SHA = 'b7e501c5371d2814c0b6f045c333c4e56825c621c56e2010aa3f57ed510e15cf'
+
+def project_build438_to_api_layer(path, text):
+    """Remove exact official/ordinary overlays before checking the auto-API layer."""
+    raw = BUILD438_API_LAYER.read_bytes()
+    assert digest(raw) == BUILD438_API_LAYER_SHA, 'Unreviewed build438 API-layer projection'
+    layer = json.loads(raw)
+    assert layer['schema'] == 1 and layer['layer'] == 'api'
+    row = layer['files'].get(path)
+    if row is None or digest(text) == row['to_sha256']:
+        return text
+    assert digest(text) == row['from_sha256'], 'Unreviewed build438 merged file: ' + path
+    lines = text.splitlines(keepends=True)
+    for edit in sorted(row['edits'], key=lambda x: x['start'], reverse=True):
+        start, end = edit['start'], edit['end']
+        assert lines[start:end] == edit['expected'], 'Merged API-layer hunk mismatch: ' + path
+        lines[start:end] = edit['replacement']
+    result = ''.join(lines)
+    assert digest(result) == row['to_sha256'], 'Failed exact build438 API-layer inverse: ' + path
+    return result
+
+
+def before_api437(path, text):
+    text = project_build438_to_api_layer(path, text)
+    row = api437_rows()[path]
+    assert digest(text) == row['after'], 'unauthorized auto-API candidate: ' + path
+    for after, before in row['hunks']:
+        assert after and before and after != before and text.count(after) == 1, path
+        text = text.replace(after, before, 1)
+    assert digest(text) == row['before'], 'not the exact 437 input: ' + path
+    return text
+
+
+def check_api437():
+    count = rejected = 0
+    for path, row in api437_rows().items():
+        live = (ROOT/path).read_bytes().decode('utf-8')
+        api_live = project_build438_to_api_layer(path, live)
+        base = before_api437(path, api_live)
+        assert api_live != base
+        samples = [base, api_live+'\n// other delta\n', api_live.replace('\n','\r\n')]
+        for after, before in row['hunks']:
+            count += 1
+            samples += [api_live.replace(after, alt, 1) for alt in ('', after+after, before, after+' ')]
+        for sample in samples:
+            assert sample != live
+            try:
+                before_api437(path, sample)
+            except AssertionError:
+                rejected += 1
+            else:
+                raise AssertionError('unapproved auto-API delta accepted: '+path)
+    print('AUTO_API437_INVERSE_PASS files=5 hunks=%d rejected=%d' % (count, rejected))
+
+
 def project_error_preservation432(path, text):
+    if path in api437_rows():
+        text = project_build438_to_api_layer(path, text)
+        if digest(text) == api437_rows()[path]['after']:
+            text = before_api437(path, text)
     if path == VM and digest(text) == CONCURRENCY_VM_SHA:
         text = before_compaction_repair_vm(text)
     if path == VM and digest(text) == SCHEDULE_COPY_SHA:
@@ -253,11 +327,14 @@ def check_live433(path, live, current, restored, row, changes):
 
 
 def main():
+    check_api437()
     rejected = 0
     hunks = 0
     new_rejected = 0
     for path, row in fixture()['files'].items():
         live = (ROOT / path).read_bytes().decode('utf-8')
+        if path in api437_rows():
+            live = before_api437(path, live)
         if path == VM and digest(live) == CONCURRENCY_VM_SHA:
             live = before_compaction_repair_vm(live)
         if path == VM:

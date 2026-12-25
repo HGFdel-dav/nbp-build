@@ -545,11 +545,13 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                             default: prelude = false
                             }
                             if !exposed && prelude {
+                                OrdinaryModelAttempt.current?.buffer(event)
                                 // Bound malformed preludes; never buffer unbounded provider output.
                                 if pending.count < 16 { pending.append(event) }
                                 continue
                             }
                             if !exposed {
+                                OrdinaryModelAttempt.current?.releasePrelude()
                                 for item in pending { continuation.yield(item) }
                                 pending.removeAll(); exposed = true
                             }

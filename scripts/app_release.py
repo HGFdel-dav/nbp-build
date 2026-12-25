@@ -90,7 +90,7 @@ def verify_ipa(ipa, evidence, sums, c, commit):
     info = evidence['info']
     need(info['CFBundleIdentifier'] == 'com.openminis.app' and info['CFBundleExecutable'] == 'Minis', 'App identity')
     need(info['CFBundleShortVersionString'] == c['version'] and str(info['MinisBuildNumber']) == str(c['build']), 'App version/build')
-    need(str(info['CFBundleVersion']) == '160652' and info['MinimumOSVersion'] == '15.5', 'App baseline changed')
+    need(str(info['CFBundleVersion']) == '160653' and info['MinimumOSVersion'] == '15.5', 'App baseline changed')
     need(evidence['CRC'] == evidence['codesign_deep_strict'] == 'PASS', 'IPA CRC/signature verification failed')
     need(evidence['entitlements_exact_source'] is True, 'source entitlements mismatch')
     images = evidence['images']

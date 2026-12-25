@@ -1,5 +1,6 @@
-import Foundation
 import Combine
+import Foundation
+import UIKit
 
 /// [T-ios-badge-diag] Diagnostics for the badge/freshness path.
 ///
@@ -39,10 +40,10 @@ enum SessionBadgeState: String, Codable {
     /// [T-ios-session-unread-badge] A background task finished and posted its
     /// completion notification, so this session has an unread new message.
     /// Cleared the moment the user opens the session (loadSession). Rendered as
-    /// a small red dot at the icon's TOP-trailing corner — a different corner
-    /// from `.paused` (bottom-trailing), so the two can coexist. Intentionally
-    /// NOT persisted (see `persist()`): it's a transient, lightweight hint that
-    /// is fine to lose on relaunch.
+    /// Cleared the moment the user opens the session (loadSession) and persisted
+    /// so the Recent section keeps unread chats across relaunches. It is rendered
+    /// as a small red dot at the icon's TOP-trailing corner, independent of the
+    /// bottom-trailing corner badge, so both states can coexist.
     case unread
 }
 
@@ -65,11 +66,103 @@ final class SessionBadgeStore: ObservableObject {
     /// ambient list refresh rather than by a dedicated timer.
     private(set) var badgeTimestamps: [String: [SessionBadgeState: Date]] = [:]
 
+    /// Official Recent/Unread state: read rows are retained briefly after the
+    /// user opens an unread chat, while local activity and running state feed
+    /// the Recent section. These are device-local and persisted separately from
+    /// the existing custom badge queue.
+    @Published private(set) var readTimestamps: [String: Date] = [:] {
+        didSet { if !isRestoring && readTimestamps != oldValue { persist(); scheduleRecentExpiry() } }
+    }
+    @Published private(set) var activeTimestamps: [String: Date] = [:] {
+        didSet { if !isRestoring && activeTimestamps != oldValue { persist(); scheduleRecentExpiry() } }
+    }
+    @Published private(set) var runningIds: Set<String> = [] {
+        didSet { if runningIds != oldValue { scheduleRecentExpiry() } }
+    }
+    static var readRetention: TimeInterval = UnreadRetention.defaultSeconds
+    static var recentWindow: TimeInterval = RecentRetention.windowSeconds
+    private var runningSink: AnyCancellable?
+    private var recentExpiryWork: DispatchWorkItem?
+    private var lifecycleObserver: NSObjectProtocol?
+    private var isRestoring = true
+
     private static let storageKey = "sessionBadgeStates.v1"
     private static let timestampsKey = "sessionBadgeTimestamps.v1"
+    private static let readAtKey = "sessionUnreadReadAt.v1"
+    private static let activeAtKey = "sessionRecentActiveAt.v1"
+
 
     private init() {
         restore()
+        runningSink = SessionActivityTracker.shared.$activeSessions
+            .removeDuplicates()
+            .sink { [weak self] ids in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let changed = self.runningIds.symmetricDifference(ids)
+                    self.runningIds = ids
+                    let now = Date()
+                    for id in changed { self.activeTimestamps[id] = now }
+                }
+            }
+        sweepRecent()
+        lifecycleObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sweepRecent() }
+        }
+    }
+
+    func releaseRead(_ ids: Set<String>, reason: String) {
+        guard !ids.isEmpty else { return }
+        let kept = readTimestamps.filter { !ids.contains($0.key) }
+        guard kept != readTimestamps else { return }
+        readTimestamps = kept
+    }
+
+    func recordLocalActivity(for sessionId: String, at date: Date = Date()) {
+        activeTimestamps[sessionId] = date
+        sweepRecent()
+    }
+
+    func markReadKeepingRecent(for sessionId: String, at date: Date = Date()) {
+        badgeStates[sessionId]?.removeAll { $0 == .unread }
+        readTimestamps[sessionId] = date
+        activeTimestamps[sessionId] = date
+        persist()
+    }
+
+    func sweepRecent(now: Date = Date()) {
+        let unread = unreadSessionIds
+        let activeEpoch = activeTimestamps.mapValues(\.timeIntervalSince1970)
+        let sweptActive = RecentRetention.sweep(
+            activeAt: activeEpoch, unread: unread, running: runningIds,
+            now: now.timeIntervalSince1970, retention: Self.recentWindow)
+        activeTimestamps = sweptActive.mapValues { Date(timeIntervalSince1970: $0) }
+        let readEpoch = readTimestamps.mapValues(\.timeIntervalSince1970)
+        let sweptRead = UnreadRetention.sweep(
+            readAt: readEpoch, unread: unread, now: now.timeIntervalSince1970,
+            retention: Self.readRetention)
+        readTimestamps = sweptRead.mapValues { Date(timeIntervalSince1970: $0) }
+        scheduleRecentExpiry()
+    }
+
+    private func scheduleRecentExpiry() {
+        recentExpiryWork?.cancel()
+        let unread = unreadSessionIds
+        let activeEpoch = activeTimestamps.mapValues(\.timeIntervalSince1970)
+        let readEpoch = readTimestamps.mapValues(\.timeIntervalSince1970)
+        let activityExpiry = RecentRetention.nextExpiry(
+            activeAt: activeEpoch, unread: unread, running: runningIds,
+            retention: Self.recentWindow).map(Date.init(timeIntervalSince1970:))
+        let readExpiry = UnreadRetention.nextExpiry(
+            readAt: readEpoch, unread: unread, retention: Self.readRetention)
+            .map(Date.init(timeIntervalSince1970:))
+        guard let deadline = [activityExpiry, readExpiry].compactMap({ $0 }).min() else { return }
+        let work = DispatchWorkItem { [weak self] in self?.sweepRecent() }
+        recentExpiryWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + max(0.05, deadline.timeIntervalSinceNow), execute: work)
     }
 
     // MARK: - Query
@@ -115,6 +208,14 @@ final class SessionBadgeStore: ObservableObject {
     /// `hasUnread(for:)`: the sidebar grouping calls this ONCE and does hash
     /// lookups per member, instead of entering the store once per member.
     /// O(badged sessions) to build — a small set, unrelated to list size.
+    var unreadTimestamps: [String: Date] {
+        var result: [String: Date] = [:]
+        for (id, queue) in badgeStates where queue.contains(.unread) {
+            result[id] = badgeTimestamps[id]?[.unread] ?? .distantPast
+        }
+        return result
+    }
+
     var unreadSessionIds: Set<String> {
         var out: Set<String> = []
         for (sid, queue) in badgeStates where queue.contains(.unread) {
@@ -193,6 +294,10 @@ final class SessionBadgeStore: ObservableObject {
         queue.removeAll { $0 == state }
         queue.insert(state, at: 0)
         badgeStates[sessionId] = queue
+        if state == .unread {
+            readTimestamps.removeValue(forKey: sessionId)
+            activeTimestamps[sessionId] = Date()
+        }
         let previous = badgeTimestamps[sessionId]?[state]
         let wrote = restamp || previous == nil
         if wrote {
@@ -252,6 +357,11 @@ final class SessionBadgeStore: ObservableObject {
         let before = queue.count
         queue.removeAll { $0 == state }
         guard queue.count != before else { return }
+        if state == .unread {
+            let now = Date()
+            readTimestamps[sessionId] = now
+            activeTimestamps[sessionId] = now
+        }
         if queue.isEmpty {
             badgeStates.removeValue(forKey: sessionId)
         } else {
@@ -411,11 +521,57 @@ final class SessionBadgeStore: ObservableObject {
             "tailDatesAvailable=\(entryDates.count)")
     }
 
-    /// Remove a session's entire queue (e.g. when the session is deleted).
+    /// Official Mark All as Read transition. Returns the unread timestamps for
+    /// a five-second Undo; the currently visible session may be excluded.
+    func markAllUnreadRead(excluding excluded: Set<String> = [], at date: Date = Date()) -> [String: Date] {
+        let ids = unreadSessionIds.subtracting(excluded)
+        guard !ids.isEmpty else { return [:] }
+        var snapshot: [String: Date] = [:]
+        for id in ids { snapshot[id] = badgeTimestamps[id]?[.unread] ?? date }
+        var nextBadges = badgeStates
+        var nextStamps = badgeTimestamps
+        var nextRead = readTimestamps
+        var nextActive = activeTimestamps
+        for id in ids {
+            nextBadges[id]?.removeAll { $0 == .unread }
+            if nextBadges[id]?.isEmpty == true { nextBadges.removeValue(forKey: id) }
+            nextStamps[id]?.removeValue(forKey: .unread)
+            if nextStamps[id]?.isEmpty == true { nextStamps.removeValue(forKey: id) }
+            nextRead[id] = date
+            nextActive[id] = date
+        }
+        badgeStates = nextBadges
+        badgeTimestamps = nextStamps
+        readTimestamps = nextRead
+        activeTimestamps = nextActive
+        persist()
+        return snapshot
+    }
+
+    /// Undo a Mark All as Read. A newer reply stays unread, and the current
+    /// session/deleted rows are not restored as orphan or already-read marks.
+    func restoreUnread(_ snapshot: [String: Date], excluding excluded: Set<String>, exists: (String) -> Bool) {
+        var nextBadges = badgeStates
+        var nextStamps = badgeTimestamps
+        var nextRead = readTimestamps
+        for (id, timestamp) in snapshot where !excluded.contains(id) && exists(id) {
+            guard nextBadges[id]?.contains(.unread) != true else { continue }
+            nextBadges[id, default: []].insert(.unread, at: 0)
+            nextStamps[id, default: [:]][.unread] = timestamp
+            nextRead.removeValue(forKey: id)
+        }
+        badgeStates = nextBadges
+        badgeTimestamps = nextStamps
+        readTimestamps = nextRead
+        persist()
+    }
+
     func clearAll(for sessionId: String) {
-        guard badgeStates[sessionId] != nil else { return }
-        badgeStates.removeValue(forKey: sessionId)
-        badgeTimestamps.removeValue(forKey: sessionId)
+        let hadBadges = badgeStates.removeValue(forKey: sessionId) != nil
+        let hadStamps = badgeTimestamps.removeValue(forKey: sessionId) != nil
+        let hadRead = readTimestamps.removeValue(forKey: sessionId) != nil
+        let hadActivity = activeTimestamps.removeValue(forKey: sessionId) != nil
+        guard hadBadges || hadStamps || hadRead || hadActivity else { return }
         persist()
     }
 
@@ -425,21 +581,19 @@ final class SessionBadgeStore: ObservableObject {
         // Encode [String: [String]] (rawValues) so a future enum-case addition
         // can't fail to decode the whole store — unknown cases are skipped on
         // restore instead.
-        // [T-ios-session-unread-badge] `.unread` is a transient hint that must
-        // not survive relaunch (a completed-in-background task the user hasn't
-        // read yet should not re-flag a red dot forever). Strip it before
-        // encoding; queues that held only `.unread` drop out entirely.
+        // Persist every badge state. Unread entries must survive relaunch so
+        // the Recent section can reconstruct the same unread set.
         let raw = badgeStates
-            .mapValues { $0.filter { $0 != .unread }.map(\.rawValue) }
+            .mapValues { $0.map(\.rawValue) }
             .filter { !$0.value.isEmpty }
         if let data = try? JSONEncoder().encode(raw) {
             UserDefaults.standard.set(data, forKey: Self.storageKey)
         }
-        // Entry stamps ride a parallel key with the same strip-unread rule.
+        // Entry stamps include unreadAt so its ordering survives relaunch.
         let rawTs = badgeTimestamps
             .mapValues { perState -> [String: Double] in
                 var out: [String: Double] = [:]
-                for (state, date) in perState where state != .unread {
+                for (state, date) in perState {
                     out[state.rawValue] = date.timeIntervalSince1970
                 }
                 return out
@@ -448,19 +602,25 @@ final class SessionBadgeStore: ObservableObject {
         if let data = try? JSONEncoder().encode(rawTs) {
             UserDefaults.standard.set(data, forKey: Self.timestampsKey)
         }
+        if let data = try? JSONEncoder().encode(readTimestamps.mapValues(\.timeIntervalSince1970)) {
+            UserDefaults.standard.set(data, forKey: Self.readAtKey)
+        }
+        if let data = try? JSONEncoder().encode(activeTimestamps.mapValues(\.timeIntervalSince1970)) {
+            UserDefaults.standard.set(data, forKey: Self.activeAtKey)
+        }
     }
 
     private func restore() {
-        guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
-              let raw = try? JSONDecoder().decode([String: [String]].self, from: data)
-        else { return }
-        var restored: [String: [SessionBadgeState]] = [:]
-        for (sessionId, rawStates) in raw {
-            // Skip unknown/legacy raw values rather than dropping the session.
-            let states = rawStates.compactMap { SessionBadgeState(rawValue: $0) }
-            if !states.isEmpty { restored[sessionId] = states }
+        if let data = UserDefaults.standard.data(forKey: Self.storageKey),
+           let raw = try? JSONDecoder().decode([String: [String]].self, from: data) {
+            var restored: [String: [SessionBadgeState]] = [:]
+            for (sessionId, rawStates) in raw {
+                // Skip unknown/legacy raw values rather than dropping the session.
+                let states = rawStates.compactMap { SessionBadgeState(rawValue: $0) }
+                if !states.isEmpty { restored[sessionId] = states }
+            }
+            badgeStates = restored
         }
-        badgeStates = restored
 
         if let tsData = UserDefaults.standard.data(forKey: Self.timestampsKey),
            let rawTs = try? JSONDecoder().decode([String: [String: Double]].self, from: tsData) {
@@ -473,5 +633,13 @@ final class SessionBadgeStore: ObservableObject {
             }
             badgeTimestamps = ts
         }
+        func loadDates(_ key: String) -> [String: Date] {
+            guard let data = UserDefaults.standard.data(forKey: key),
+                  let raw = try? JSONDecoder().decode([String: Double].self, from: data) else { return [:] }
+            return raw.mapValues { Date(timeIntervalSince1970: $0) }
+        }
+        readTimestamps = loadDates(Self.readAtKey)
+        activeTimestamps = loadDates(Self.activeAtKey)
+        isRestoring = false
     }
 }

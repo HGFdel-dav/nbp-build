@@ -1508,6 +1508,7 @@ struct ContentView: View {
     // aggregates when a badge flips. Row-level observation alone would only
     // refresh the rows, not the header pass.
     @ObservedObject private var sidebarBadgeStore = SessionBadgeStore.shared
+    @ObservedObject private var recentSection = UnreadSectionModel.shared
     // Snapshot per-session icon revisions into Equatable rows/menu keys. No
     // List identity changes or database refresh is needed after a photo pick.
     @ObservedObject private var sidebarIcons = SessionIconStore.shared
@@ -1554,7 +1555,11 @@ struct ContentView: View {
     /// even when nothing started or stopped.
     private func noteRunningSessionIds(_ ids: Set<String>) {
         guard ids != runningSessionIds else { return }
-        DispatchQueue.main.async { runningSessionIds = ids }
+        let changed = ids.symmetricDifference(runningSessionIds)
+        DispatchQueue.main.async {
+            runningSessionIds = ids
+            for id in changed { SessionBadgeStore.shared.recordLocalActivity(for: id) }
+        }
     }
 
     private func sessionIsRunning(_ id: String) -> Bool {
@@ -2536,6 +2541,7 @@ struct ContentView: View {
             } else {
                 AIChatViewModel.activeSessionId = nil
             }
+            AlwaysOnController.shared.chatSelectionChanged(to: newValue)
             draftLog.info("🔑DRAFT onChange(selectedSessionId) newValue=\(newValue ?? "nil") realId=\(newSessionRealId ?? "nil") draftId=\(activeDraftId ?? "nil")")
             // If user taps the real session row that was created from a draft,
             // redirect back to the draft ID to preserve the AIChatView instance.
@@ -2643,6 +2649,7 @@ struct ContentView: View {
             if navigationPath.isEmpty {
                 currentStackSessionId = nil
                 AIChatViewModel.activeSessionId = nil
+                AlwaysOnController.shared.chatSelectionChanged(to: nil)
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 // If a quick-action workflow asked us to ensure-home,
                 // we're there now — let it advance to pendingDispatch.
@@ -2785,7 +2792,7 @@ struct ContentView: View {
                         SyncCore.shared.isAppInBackground = false
                     }
                     #if DEBUG
-                    UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
+                    IdleTimerLease.set(.debugMenu, held: keepScreenAwake, reason: "debug menu")
                     #endif
                     // [T-home-fab-keyboard-inset] Defense-in-depth behind the
                     // structural .ignoresSafeArea immunity on the session lists:
@@ -3522,6 +3529,7 @@ struct ContentView: View {
             let n = SoulStore.cachedMetadata.name
             soulName = n.isEmpty ? "Minis" : n
         }
+        .onChange(of: isSearching) { _ in recentSection.resetExpansion() }
     }
 
     /// Plain List with NavigationLink for stack (iPhone) layout.
@@ -3751,6 +3759,149 @@ struct ContentView: View {
         )
     }
 
+    private static func recentMirrorSelection(_ selection: Binding<String?>) -> Binding<String?> {
+        Binding(get: { selection.wrappedValue },
+                set: { rowId in selection.wrappedValue = rowId.map(UnreadPartition.sessionId(ofRow:)) })
+    }
+
+    private func recentSectionOutput(for list: [ChatSession]) -> UnreadPartition.Output {
+        let candidates = list.filter { !$0.isChild && !Self.isNewSessionId($0.id) }
+        let inputs = candidates.map {
+            UnreadPartition.Session(id: $0.id, updatedAt: $0.updatedAt.timeIntervalSince1970,
+                                    isPinned: $0.isPinned, folderId: $0.folderId, isChild: $0.isChild)
+        }
+        let folderInputs = folders.map { UnreadPartition.Folder(id: $0.id, name: $0.name) }
+        let unread = recentSection.snapshot.unread.mapValues(\.timeIntervalSince1970)
+        let activeAt = recentSection.snapshot.activeAt.mapValues(\.timeIntervalSince1970)
+        let running = recentSection.snapshot.running
+            .union(runningSessionIds).union(sidebarActivityTracker.resolvedActiveSessionIds)
+            .union(sidebarJobRegistry.parentsWithActiveChildren)
+        let folderIdsWithSessions = Set(inputs.compactMap(\.folderId))
+        let visibleFolders = folderInputs.filter { folderIdsWithSessions.contains($0.id) }
+        let groupCardCount = isSearching ? visibleFolders.count : folders.count
+        let pinnedCount = inputs.filter { session in
+            session.isPinned && !(session.folderId.map(folderIdsWithSessions.contains) ?? false)
+        }.count
+        if !isSearching && !isSelecting {
+            recentSection.reportAboveFold(pinned: pinnedCount, groups: groupCardCount)
+        }
+        return UnreadPartition.partitionRecent(
+            sessions: inputs, folders: folderInputs, unread: unread, activeAt: activeAt,
+            running: running, searchActive: isSearching, enabled: recentSection.isEnabled,
+            maxVisible: recentSection.maxVisible, collapsed: recentSection.isCollapsed,
+            showAll: recentSection.showAll, aboveFoldCount: recentSection.snapshot.aboveFold)
+    }
+
+    private func recentMirrorRow(_ session: ChatSession, rowId: String,
+                                 source: UnreadPartition.Source, isRead: Bool,
+                                 useNavigationLinks: Bool) -> AnyView {
+        let row = SessionRow(
+            session: session,
+            isHighlighted: isSessionHighlighted(session.id),
+            isActive: sessionIsRunning(session.id),
+            isSuspended: sidebarConcurrencyManager.isSuspended(session.id),
+            sidebarSource: source,
+            iconRevision: sidebarIcons.revision(for: session.id)).equatable()
+            .overlay { UnreadFlashBackground(sessionId: session.id) }
+            .opacity(isRead ? 0.55 : 1)
+            .contextMenu(menuItems: {
+                SessionContextMenu(
+                    key: MenuKey(sid: session.id, pinned: session.isPinned, title: session.title,
+                                 filed: session.isFiled,
+                                 collapsed: session.isFiled && collapsedSessionIds.contains(session.id),
+                                 hasCustomIcon: sidebarIcons.icon(for: session.id) != nil),
+                    actions: menuActions)
+                .equatable()
+            })
+        if useNavigationLinks {
+            return AnyView(
+                row.background(NavigationLink(value: session.id) { EmptyView() }.opacity(0))
+                    .id(rowId)
+                    .tag(rowId)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color(.systemBackground))
+                    .modifier(SelectionDisabledIfAvailable()))
+        }
+        return AnyView(
+            row.id(rowId)
+                .contentShape(Rectangle())
+                .onTapGesture { openSession(session.id) }
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color(.systemBackground)))
+    }
+
+    @ViewBuilder
+    private func recentSectionRows(for list: [ChatSession], useNavigationLinks: Bool) -> some View {
+        recentSection.setListSuppressed(isSearching || isSelecting)
+        let output = recentSectionOutput(for: list)
+        Section {
+            if !isSelecting, let section = output.section {
+                    HStack(spacing: 6) {
+                        Button { recentSection.toggleCollapsed() } label: {
+                            HStack(spacing: 6) {
+                                Text("Recent")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color(UIColor.secondaryLabel))
+                                if section.totalUnread > 0 {
+                                    Text("\(section.totalUnread)")
+                                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 5).frame(minWidth: 16, minHeight: 16)
+                                        .background(Capsule().fill(Color.red))
+                                }
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .rotationEffect(.degrees(section.collapsed ? -90 : 0))
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .modifier(SelectionDisabledIfAvailable())
+                        if section.totalUnread > 0 {
+                            Button("Mark All as Read") {
+                                recentSection.markAllRead {
+                                    Set([AIChatViewModel.activeSessionId].compactMap { $0 })
+                                }
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .buttonStyle(.borderless)
+                            .modifier(SelectionDisabledIfAvailable())
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 4)
+                    .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+                    if !section.collapsed {
+                        ForEach(section.rows, id: \.rowId) { mirror in
+                            if let session = sessionForRow(mirror.id) {
+                                recentMirrorRow(session, rowId: mirror.rowId, source: mirror.source,
+                                                isRead: mirror.isRead, useNavigationLinks: useNavigationLinks)
+                            }
+                        }
+                        if section.hiddenCount > 0 {
+                            Button {
+                                recentSection.expandAll()
+                            } label: {
+                                Label("Show \(section.hiddenCount) More", systemImage: "chevron.down")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(Color.accentColor)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 16).padding(.vertical, 10)
+                            }
+                            .buttonStyle(.plain)
+                            .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+                            .modifier(SelectionDisabledIfAvailable())
+                        }
+                    }
+                }
+        } header: {
+            EmptyView()
+        }
+        .modifier(UnreadSectionAnimation(section: output.section))
+    }
+
     private var stackList: some View {
         ScrollViewReader { scrollProxy in
         stackListBody(scrollProxy: scrollProxy)
@@ -3766,6 +3917,7 @@ struct ContentView: View {
         List {
             // [T-ios-session-list-equatable-jank] id-list projection — see splitList.
             let groups = groupedSessionIDs(filteredSessions)
+            recentSectionRows(for: filteredSessions, useNavigationLinks: false)
             // [T-ios-foreach-lazyedits-dup-guard] Record the identity sequence
             // ForEach is about to diff. DEBUG-only, transition-gated, and the
             // result is discarded so the ViewBuilder's shape is unchanged.
@@ -3838,6 +3990,7 @@ struct ContentView: View {
 
         }
         .listStyle(.plain)
+        .background(UnreadListProbe().allowsHitTesting(false))
         #if DEBUG
         // TEMPORARY scroll-phase markers to bracket the jitter window in the
         // log. Pair with the [ROWH] probe: a [ROWH] line appearing during
@@ -3869,11 +4022,12 @@ struct ContentView: View {
     /// ScrollViewReader: same mini-bar jump wiring as stackList.
     private var splitList: some View {
         ScrollViewReader { scrollProxy in
-        List(selection: $selectedSessionId) {
+        List(selection: Self.recentMirrorSelection($selectedSessionId)) {
             // [T-ios-session-list-equatable-jank] Diff a (label, ids) projection
             // so SwiftUI compares a [String] id list, not a [ChatSession] value
             // array. Rows resolve the model via displaySessionsById.
             let groups = groupedSessionIDs(displaySessions)
+            recentSectionRows(for: displaySessions, useNavigationLinks: true)
             // [T-ios-foreach-lazyedits-dup-guard] See the sidebar list above.
             #if DEBUG
             let _ = SidebarIdentityTracer.note(groups, site: "selection")
@@ -4036,6 +4190,7 @@ struct ContentView: View {
 
         }
         .listStyle(.plain)
+        .background(UnreadListProbe().allowsHitTesting(false))
         // [T-macos27-liquid-glass-navbar] See MacOS27GlassWorkaround. Applied to
         // the Mac sidebar List only; the iPhone compact list (the other branch
         // of sessionList) is unaffected and does not get it.
@@ -4432,7 +4587,7 @@ struct ContentView: View {
                     // state. Memory-only (not persisted). DEBUG builds only.
                     Button {
                         keepScreenAwake.toggle()
-                        UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
+                        IdleTimerLease.set(.debugMenu, held: keepScreenAwake, reason: "debug menu")
                     } label: {
                         Label("Keep Screen Awake", systemImage: keepScreenAwake ? "checkmark.circle.fill" : "sun.max")
                     }
@@ -7734,6 +7889,7 @@ private struct SessionRow: View, Equatable {
             && lhs.isHighlighted == rhs.isHighlighted
             && lhs.highlightQuery == rhs.highlightQuery
             && lhs.matchSnippet == rhs.matchSnippet
+            && lhs.sidebarSource == rhs.sidebarSource
             && lhs.isActiveOverride == rhs.isActiveOverride
             && lhs.isSuspendedOverride == rhs.isSuspendedOverride
             && lhs.iconSessionId == rhs.iconSessionId
@@ -7751,6 +7907,7 @@ private struct SessionRow: View, Equatable {
     /// title matches keep the highlighted title in the title slot and fall
     /// back to `lastMessage` below. (T-search-highlight 8edb74f2)
     var matchSnippet: String? = nil
+    var sidebarSource: UnreadPartition.Source? = nil
     /// Running / suspended state passed in as VALUES by the sidebar list so a
     /// flip changes this view's value and re-evaluates `body` in place (same
     /// ForEach identity — no cell rebuild / scroll jump). When nil (e.g. the
@@ -7777,6 +7934,7 @@ private struct SessionRow: View, Equatable {
          isSuspended: Bool? = nil,
          highlightQuery: String? = nil,
          matchSnippet: String? = nil,
+         sidebarSource: UnreadPartition.Source? = nil,
          iconSessionId: String? = nil,
          iconRevision: UInt64 = 0) {
         self.session = session
@@ -7787,6 +7945,8 @@ private struct SessionRow: View, Equatable {
         self.isSuspendedOverride = isSuspended
         self.highlightQuery = highlightQuery
         self.matchSnippet = matchSnippet
+        self.sidebarSource = sidebarSource
+        self.sidebarSource = sidebarSource
     }
 
     private var isActive: Bool {
@@ -7916,6 +8076,29 @@ private struct SessionRow: View, Equatable {
                         color: Color(UIColor.secondaryLabel)
                     )
                     .lineLimit(1)
+                }
+                if let sidebarSource {
+                    HStack(spacing: 3) {
+                        switch sidebarSource {
+                        case .none:
+                            EmptyView()
+                        case .pinned:
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 9))
+                            Text(AppLocalized("Pinned"))
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                        case .folder(_, let name):
+                            Image(systemName: "rectangle.stack.fill")
+                                .font(.system(size: 9))
+                            Text(name.count > 12 ? String(name.prefix(12)) + "…" : name)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(Color(UIColor.secondaryLabel))
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(Capsule().fill(Color(UIColor.tertiarySystemFill)))
                 }
             }
             // Blur the locked content. Compared to the earlier hard
@@ -8594,9 +8777,11 @@ private struct AppearanceSettingsView: View {
     @AppStorage("toolPreviewEnabled") private var toolPreviewEnabled: Bool = true
     /// 0 = Return inserts a newline (default), 1 = Return sends the message.
     @AppStorage("returnKeyBehavior") private var returnKeyBehavior: Int = 0
+    @AppStorage(StopConfirmPolicy.settingsKey) private var confirmBeforeStopping: Bool = StopConfirmPolicy.defaultValue
     /// When true, holds `UIApplication.isIdleTimerDisabled` while any session
     /// is running a task. See `KeepScreenAwakeController`.
     @AppStorage("keepScreenAwakeDuringTasks") private var keepScreenAwakeDuringTasks: Bool = false
+    @AppStorage(AlwaysOnController.idleSecondsKey) private var alwaysOnIdleSeconds: Int = 0
     /// [T-keyboard-auto-pop default flip] When true, the input field becomes
     /// the first responder ~1.5 s after the model finishes a reply (the
     /// historical behavior). ON by default — most users want the composer
@@ -8614,6 +8799,7 @@ private struct AppearanceSettingsView: View {
     @AppStorage(ToolFoldPlanner.settingsKey) private var collapseConsecutiveToolCalls: Bool = ToolFoldPlanner.defaultValue
     @AppStorage(ToolDetailsDisplayPolicy.settingsKey) private var showToolDetails = ToolDetailsDisplayPolicy.defaultValue
     @ObservedObject private var fontSettings = FontSettings.shared
+    @ObservedObject private var recentSection = UnreadSectionModel.shared
 
     private let iconOptions: [AppIconOption] = [
         AppIconOption(id: 0, title: "Automatic", subtitle: "Follows system", iconName: nil, imageName: "AlternateIcons/AppIcon-Light"),
@@ -8684,7 +8870,35 @@ private struct AppearanceSettingsView: View {
             }
 
             Section {
+                Toggle("Show Recent Section", isOn: $recentSection.isEnabled)
+                Picker("Recent Section Size", selection: $recentSection.maxVisible) {
+                    ForEach(UnreadSectionModel.sizeChoices, id: \.self) { size in
+                        Text("\(size)").tag(size)
+                    }
+                }
+            } header: {
+                Text("Recent / Unread")
+            } footer: {
+                Text("Unread chats and locally active recent chats are mirrored at the top of the session list. The original rows remain in their groups.")
+            }
+
+            Section {
+                Toggle(AppLocalized("Confirm Before Stopping"), isOn: $confirmBeforeStopping)
+            } header: {
+                Text(AppLocalized("Stop Button"))
+            } footer: {
+                Text(AppLocalized("Ask before stopping the current reply when no sub agents or scheduled tasks are running. Long-press the Stop button to switch this option quickly."))
+            }
+
+            Section {
                 Toggle(AppLocalized("Keep Screen Awake"), isOn: $keepScreenAwakeDuringTasks)
+                Picker(AppLocalized("Screen Saver"), selection: $alwaysOnIdleSeconds) {
+                    Text(AppLocalized("Off")).tag(0)
+                    Text(AppLocalized("30 seconds")).tag(30)
+                    Text(AppLocalized("1 minute")).tag(60)
+                    Text(AppLocalized("2 minutes")).tag(120)
+                    Text(AppLocalized("5 minutes")).tag(300)
+                }
             } header: {
                 Text("Keep Screen Awake")
             } footer: {

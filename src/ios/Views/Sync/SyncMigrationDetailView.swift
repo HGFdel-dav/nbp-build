@@ -844,7 +844,7 @@ struct SyncMigrationDetailView: View {
 
     private func setIdleTimerDisabled(_ disabled: Bool) {
 #if canImport(UIKit) && !os(macOS)
-        UIApplication.shared.isIdleTimerDisabled = disabled
+        IdleTimerLease.set(.syncMigration, held: disabled, reason: "migration")
 #endif
     }
 

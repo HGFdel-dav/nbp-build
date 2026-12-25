@@ -239,7 +239,42 @@ enum OpenAIModelsAPI {
             throw LLMError.providerError(
                 message: "Codex model discovery failed (HTTP \(status)): \(body.prefix(300))")
         }
-        return parseCodexModels(data)
+        let models = parseCodexModels(data)
+        // [T-codex-ultrafast-echo] Record only entries actually offered by the
+        // signed-in Codex catalogue; never derive entitlement from a generic
+        // API-key model list. Replace on every successful discovery so a
+        // withdrawn capability is not retained.
+        let root = try? JSONSerialization.jsonObject(with: data)
+        let items = codexCatalogItems(root)
+        let ultrafastIds = items.filter {
+            isListedInCodexCatalog($0) && SpeedTierSettings.catalogDeclaresUltrafast($0)
+        }.compactMap { ($0["slug"] as? String) ?? ($0["id"] as? String) }
+        SpeedTierSettings.recordCatalogUltrafast(modelIds: ultrafastIds)
+        logger.info("Codex discovery: catalogue declares ultrafast for \(ultrafastIds.count) model(s)")
+        return models
+    }
+
+    static let hiddenCodexVisibilities: Set<String> = ["hide", "hidden", "internal", "none"]
+
+    static func isListedInCodexCatalog(_ item: [String: Any]) -> Bool {
+        if let visibility = (item["visibility"] as? String)?.lowercased(),
+           hiddenCodexVisibilities.contains(visibility) {
+            return false
+        }
+        for flag in ["is_visible", "visible", "enabled", "available"] {
+            if let value = item[flag] as? Bool, !value { return false }
+        }
+        return true
+    }
+
+    private static func codexCatalogItems(_ root: Any?) -> [[String: Any]] {
+        if let array = root as? [[String: Any]] { return array }
+        if let object = root as? [String: Any] {
+            return (object["models"] as? [[String: Any]])
+                ?? (object["data"] as? [[String: Any]])
+                ?? []
+        }
+        return []
     }
 
     /// Map the Codex catalogue onto `LLMModel`.
@@ -264,16 +299,7 @@ enum OpenAIModelsAPI {
             guard let id = (item["id"] as? String) ?? (item["slug"] as? String) ?? (item["model"] as? String),
                   !id.isEmpty else { return nil }
 
-            // Respect visibility: a model the backend marks hidden/unavailable
-            // stays out of the picker rather than becoming a 400 the user only
-            // discovers by sending a message.
-            if let visibility = (item["visibility"] as? String)?.lowercased(),
-               visibility == "hidden" || visibility == "internal" || visibility == "none" {
-                return nil
-            }
-            for flag in ["is_visible", "visible", "enabled", "available"] {
-                if let v = item[flag] as? Bool, v == false { return nil }
-            }
+            guard isListedInCodexCatalog(item) else { return nil }
 
             let display = (item["display_name"] as? String)
                 ?? (item["displayName"] as? String)
@@ -408,6 +434,7 @@ enum OpenAIModelsAPI {
             return LLMModel(id: id, displayName: displayName, provider: "OpenAI", modalityOverride: modality)
         }
 
+        let enriched = ModelsDevAPI.enrichModels(models)
         let enriched = ModelsDevAPI.enrichModels(models)
         logger.info("Fetched \(modelsArray.count) total models, \(enriched.count) returned (filterOpenAIOnly: \(filterOpenAIOnly))")
         if let first = modelsArray.first,

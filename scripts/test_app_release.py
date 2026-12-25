@@ -112,7 +112,7 @@ class PublicationTests(unittest.TestCase):
         self.evidence = {'ipa': self.ipa.name, 'commit': self.commit, 'bytes': self.m['size'], 'sha256': self.m['sha256'],
                          'CRC': 'PASS', 'codesign_deep_strict': 'PASS', 'entitlements_exact_source': True,
                          'info': {'CFBundleIdentifier': 'com.openminis.app', 'CFBundleExecutable': 'Minis',
-                                  'CFBundleShortVersionString': '1.16', 'CFBundleVersion': '160652',
+                                  'CFBundleShortVersionString': '1.16', 'CFBundleVersion': '160653',
                                   'MinisBuildNumber': '386', 'MinimumOSVersion': '15.5'},
                          'images': [{'path': 'Minis', 'slices': [{'codeDirectories': [{'codePagesVerified': True}]}]}],
                          'tampered_codepages_rejected': [{'image': 'Minis', 'rejected': 'code page 1 rejected'}]}

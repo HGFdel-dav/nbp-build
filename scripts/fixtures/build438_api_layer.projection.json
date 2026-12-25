@@ -1,0 +1,714 @@
+{
+  "schema": 1,
+  "layer": "api",
+  "files": {
+    "src/ios/Providers/OpenAI/OpenAIAgentProvider.swift": {
+      "from_sha256": "b6dfe5173c22c3f7f25433aa1c39e6cf7b5118861c6bf2c199c1387a5c5310a7",
+      "to_sha256": "9ef3b35d9550afbf30672ddc7110f1e7b255e0343609ff6adbcd7fa5c65c2420",
+      "edits": [
+        {
+          "start": 1305,
+          "end": 1314,
+          "expected": [
+            "        // [T-codex-speed-tier] Keep the official three-state behavior in the\n",
+            "        // Agent Responses path as well as the offload path.\n",
+            "        if let tier = SpeedTierSettings.responsesServiceTier(\n",
+            "            stored: SpeedTierSettings.storedTier(), modelId: model.id) {\n",
+            "            body[\"service_tier\"] = tier\n",
+            "        }\n",
+            "        if let note = SpeedTierSettings.ultrafastUnsupportedNote(\n",
+            "            stored: SpeedTierSettings.storedTier(), modelId: model.id) {\n",
+            "            logger.info(\"[SpeedTier] \\(note)\")\n"
+          ],
+          "replacement": [
+            "        if UserDefaults.standard.bool(forKey: OpenAIProvider.fastModeDefaultsKey),\n",
+            "           model.id.lowercased().contains(\"gpt\") {\n",
+            "            body[\"service_tier\"] = \"priority\"\n"
+          ]
+        }
+      ]
+    },
+    "src/ios/Providers/ProviderTurnCompaction.swift": {
+      "from_sha256": "2b63589cefea981b9816d5f654ef173eb9a5c28633708d976bb5b279a28938f6",
+      "to_sha256": "22257f1a77264949f99b0f4451057a1d1733d274e998a46152c303e8180bb479",
+      "edits": [
+        {
+          "start": 120,
+          "end": 122,
+          "expected": [
+            "        let code = error[\"code\"] as? String\n",
+            "        let type = error[\"type\"] as? String\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 123,
+          "end": 133,
+          "expected": [
+            "        let symbolic = [code, type].contains(\"session_turn_limit_exceeded\")\n",
+            "        // Some compatible gateways preserve the turn-limit meaning but\n",
+            "        // downgrade both fields to invalid_request_error. Accept that only\n",
+            "        // with a strict message shape; never widen this to generic 400s.\n",
+            "        let compatibleInvalidRequest = [code, type].contains(\"invalid_request_error\")\n",
+            "            && Self.hasExplicitTurnLimitMessage(message)\n",
+            "        guard symbolic || compatibleInvalidRequest else { return nil }\n",
+            "        // The symbolic code permits recovery; the compatibility path also\n",
+            "        // stores a numeric limit when the message exposes one, but never\n",
+            "        // invents a universal default such as 100 when the server omitted it.        var limit: Int?\n"
+          ],
+          "replacement": [
+            "        let labels = [error[\"code\"], error[\"type\"]].compactMap { $0 }.filter { !($0 is NSNull) }\n",
+            "        let symbolic = labels.contains { ($0 as? String) == \"session_turn_limit_exceeded\" }\n",
+            "        if !symbolic {\n",
+            "            // Some OpenAI-compatible relays return only the generic type.\n",
+            "            // Require an explicit session, a reached limit and a turn unit.\n",
+            "            // Do not act on a displayed string, a warning, a quota or a token limit.\n",
+            "            guard !labels.isEmpty, labels.allSatisfy({ ($0 as? String) == \"invalid_request_error\" }),\n",
+            "                  error[\"param\"] == nil || error[\"param\"] is NSNull,\n",
+            "                  message.utf8.count <= 768 else { return nil }\n",
+            "            let text = message.precomposedStringWithCompatibilityMapping.lowercased()\n",
+            "                .split(whereSeparator: { $0.isWhitespace }).joined(separator: \" \")\n",
+            "            let patterns = [\n",
+            "                #\"^(?:当前|本|此|该)(?:会话|对话)(?:已达到|已达|已超过) *([1-9][0-9]{0,5}) *轮(?:回复|对话)?(?:的)?上限(?:[,。;] *请(?:新开|开启新|新建)(?:会话|对话)(?:继续)?(?: *\\(前面已完成对话不受影响\\))?)?[。.!]?\\z\"#,\n",
+            "                #\"^(?=.*\\blimit\\b)(?:this|the current) (?:conversation|session) has (?:reached|exceeded) (?:its |the )?(?:limit of )?([1-9][0-9]{0,5})[ -](?:model )?turns?(?: limit)?(?:[.;,] please (?:start|open) a new (?:conversation|session)(?: to continue)?)?[.!]?\\z\"#\n",
+            "            ]\n",
+            "            for pattern in patterns {\n",
+            "                guard let regex = try? NSRegularExpression(pattern: pattern),\n",
+            "                      let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),\n",
+            "                      let range = Range(match.range(at: 1), in: text),\n",
+            "                      let number = Int(text[range]), number >= 2 else { continue }\n",
+            "                if let stated = error[\"limit\"], !(stated is NSNull), (stated as? Int) != number { return nil }\n",
+            "                return Self(limit: number)\n",
+            "            }\n",
+            "            return nil\n",
+            "        }\n",
+            "        // The symbolic code permits recovery; only explicit count phrases or\n",
+            "        // a structured limit permit storing a numeric limit. No universal 100.\n",
+            "        var limit: Int?\n"
+          ]
+        },
+        {
+          "start": 136,
+          "end": 140,
+          "expected": [
+            "                            #\"(?i)(?:limit|maximum|max|cap)\\s*(?:of|is|:)?\\s*(\\d{1,6})\\s*turns\"#,\n",
+            "                            #\"(?:已回复|已响应|上限为|最多)\\s*(\\d{1,6})\\s*轮\"#,\n",
+            "            #\"(?i)(?:reached|hit|exceeded)\\s+(?:the\\s+)?(\\d{1,6})\\s*-\\s*turns?\\s+(?:limit|maximum|cap)\"#,\n",
+            "            #\"(?:会话|对话|线程)\\s*(?:已达|已达到|超过)\\s*(\\d{1,6})\\s*(?:轮|回合|次)\"#]\n"
+          ],
+          "replacement": [
+            "                            #\"(?i)(?:limit|maximum|max)\\s*(?:of|is|:)?\\s*(\\d{1,6})\\s*turns\"#,\n",
+            "                            #\"(?:已回复|已响应|上限为|最多)\\s*(\\d{1,6})\\s*轮\"#]\n"
+          ]
+        },
+        {
+          "start": 149,
+          "end": 171,
+          "expected": [
+            "    }\n",
+            "\n",
+            "    /// Exact compatibility-gateway wording accepted when code/type is only\n",
+            "    /// invalid_request_error. This is deliberately narrower than the numeric\n",
+            "    /// extraction patterns above: a bare \"100 turns\" or arbitrary 400 text is\n",
+            "    /// not enough to authorize compaction and replay.\n",
+            "    private static func hasExplicitTurnLimitMessage(_ message: String) -> Bool {\n",
+            "        let normalized = message\n",
+            "            .replacingOccurrences(of: \"\\u{00A0}\", with: \" \")\n",
+            "            .replacingOccurrences(of: \"\\u{3000}\", with: \" \")\n",
+            "            .split(whereSeparator: { $0.isWhitespace })\n",
+            "            .joined(separator: \" \")\n",
+            "        let patterns = [\n",
+            "            #\"(?i)^(?:当前\\s*)?(?:会话|对话|线程)\\s*(?:已达|已达到|超过)\\s*\\d{1,6}\\s*(?:轮|回合|次)\\s*(?:上限|限制)(?:[，。.!！].*)?$\"#,\n",
+            "            #\"(?i)^(?:(?:the\\s+)?current\\s+|this\\s+|the\\s+)?(?:session|conversation|thread)\\s+(?:has\\s+)?(?:reached|hit|exceeded)\\s+(?:(?:the|its)\\s+)?(?:maximum|limit|cap)\\s*(?:of|is|:)?\\s*\\d{1,6}\\s*-?\\s*(?:turns?|rounds?)(?:[.!].*)?$\"#,\n",
+            "            #\"(?i)^(?:(?:the\\s+)?current\\s+|this\\s+|the\\s+)?(?:session|conversation|thread)\\s+(?:has\\s+)?(?:reached|hit|exceeded)\\s+(?:(?:the|its)\\s+)?\\d{1,6}\\s*-?\\s*(?:turns?|rounds?)\\s*(?:limit|maximum|cap)(?:[.!].*)?$\"#\n",
+            "        ]\n",
+            "        return patterns.contains { pattern in\n",
+            "            guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }\n",
+            "            let range = NSRange(normalized.startIndex..., in: normalized)\n",
+            "            return regex.firstMatch(in: normalized, range: range) != nil\n",
+            "        }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 556,
+          "end": 573,
+          "expected": [
+            "    // Ordinary chat owns a separate consecutive-failure window. Do not reset\n",
+            "    // on open, metadata, transient text, a context repair, or an auto-handoff.\n",
+            "    private var ordinaryFailures = 0\n",
+            "    func takeOrdinaryRetry(limit: Int) -> Int? {\n",
+            "        lock.lock(); defer { lock.unlock() }\n",
+            "        guard ordinaryFailures < min(5, limit) else { return nil }\n",
+            "        ordinaryFailures += 1\n",
+            "        return ordinaryFailures\n",
+            "    }\n",
+            "    var hasOrdinaryRetries: Bool {\n",
+            "        lock.lock(); defer { lock.unlock() }\n",
+            "        return ordinaryFailures > 0\n",
+            "    }\n",
+            "    func ordinaryStepCommitted() {\n",
+            "        lock.lock(); defer { lock.unlock() }\n",
+            "        ordinaryFailures = 0\n",
+            "    }\n"
+          ],
+          "replacement": []
+        }
+      ]
+    },
+    "src/ios/Providers/ProviderChatAPI.swift": {
+      "from_sha256": "787d027494c97c3749b9613a5808bf1260fcf92b9943b8fa53d0eef14e8993cb",
+      "to_sha256": "2b88b0715c6eb5964e38dbcc5286b0c6834e3517c29e991f8124eb8b8ba4b04f",
+      "edits": [
+        {
+          "start": 224,
+          "end": 229,
+          "expected": [
+            "    // Read-only fence: a failed one-shot endpoint correction must never\n",
+            "    // turn into five new negotiations at the ordinary chat layer.\n",
+            "    var didCorrectEndpoint: Bool {\n",
+            "        lock.lock(); defer { lock.unlock() }; return spent\n",
+            "    }\n"
+          ],
+          "replacement": []
+        }
+      ]
+    },
+    "src/ios/Agent/Chat/AIChatViewModel.swift": {
+      "from_sha256": "07a5792621af25e1faeaadfde5776948f8c3ba072fceab69c9a5d5323e41ad38",
+      "to_sha256": "f7366d815f08fa0fc8c518297b241344d8c7435af44806d8fdce6ca8edb05918",
+      "edits": [
+        {
+          "start": 12,
+          "end": 24,
+          "expected": [
+            "\n",
+            "enum StopScope: String {\n",
+            "    case currentTurn\n",
+            "    case everything\n",
+            "}\n",
+            "\n",
+            "struct BackgroundWorkSnapshot: Equatable {\n",
+            "    var runningSubAgents = 0\n",
+            "    var queuedSubAgents = 0\n",
+            "    var scheduledTasks = 0\n",
+            "    var isEmpty: Bool { runningSubAgents == 0 && queuedSubAgents == 0 && scheduledTasks == 0 }\n",
+            "}\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 849,
+          "end": 851,
+          "expected": [
+            "    /// [FEAT-261027-13] Stop remains temporarily disabled after a user send or enqueue.\n",
+            "    var stopTapLockedUntil: Date?\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 2598,
+          "end": 2600,
+          "expected": [
+            "            + \"  /var/minis/mounts/<name>/ — User-mounted external folders from iOS Files (e.g. an Obsidian vault, Downloads, another app's iCloud container). Presence and names vary per user. Check this directory first when the task references external/user files. Some mounts may be read-only; write tools will reject writes with a clear error.\\n\"\n",
+            "            + \"Minis manual: /var/minis/docs/ (read-only). For anything about Minis itself — config, providers, models, image/voice, env vars, mounts, network, scheduled tasks, deeplinks, Minis CLI commands, or an unclear tool error — search it before guessing: rg -il '<keyword>' /var/minis/docs ; errors: rg -F '<text>' /var/minis/docs/errors\\n\\n\"\n"
+          ],
+          "replacement": [
+            "            + \"  /var/minis/mounts/<name>/ — User-mounted external folders from iOS Files (e.g. an Obsidian vault, Downloads, another app's iCloud container). Presence and names vary per user. Check this directory first when the task references external/user files. Some mounts may be read-only; write tools will reject writes with a clear error.\\n\\n\"\n"
+          ]
+        },
+        {
+          "start": 2975,
+          "end": 2976,
+          "expected": [
+            "    var stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 3602,
+          "end": 3603,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 3680,
+          "end": 3681,
+          "expected": [
+            "        if let sid = sessionId { SessionBadgeStore.shared.recordLocalActivity(for: sid) }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 3997,
+          "end": 3998,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 4256,
+          "end": 4257,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 4463,
+          "end": 4464,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 4665,
+          "end": 4666,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 4792,
+          "end": 4793,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 5076,
+          "end": 5077,
+          "expected": [
+            "            stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 5114,
+          "end": 5115,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 5428,
+          "end": 5438,
+          "expected": [
+            "    @MainActor\n",
+            "    func backgroundWorkSnapshot() -> BackgroundWorkSnapshot {\n",
+            "        guard let sid = sessionId, !isHelper else { return BackgroundWorkSnapshot() }\n",
+            "        let registry = AgentJobRegistry.shared\n",
+            "        return BackgroundWorkSnapshot(\n",
+            "            runningSubAgents: registry.activeChildren(parent: sid).filter { $0.state == .running && !$0.looksStuck }.count,\n",
+            "            queuedSubAgents: registry.queuedCount(parent: sid),\n",
+            "            scheduledTasks: registry.liveScheduledJobs(createdBy: sid).count)\n",
+            "    }\n",
+            "\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 5512,
+          "end": 5513,
+          "expected": [
+            "    func cancel(scope: StopScope = .everything) {\n"
+          ],
+          "replacement": [
+            "    func cancel() {\n"
+          ]
+        },
+        {
+          "start": 5531,
+          "end": 5533,
+          "expected": [
+            "        delegationResultsMuted = scope == .everything && !isHelper\n",
+            "        stopKeepsBackgroundWork = scope == .currentTurn\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 5535,
+          "end": 5536,
+          "expected": [
+            "            if scope == .everything {\n"
+          ],
+          "replacement": [
+            "            // [T-sub-agents-busy] Stop means stop everything this conversation\n",
+            "            // has in flight, including sub agents delegated in the background.\n",
+            "            // The composer now shows Stop while only they are running, so it\n",
+            "            // has to actually stop them; leaving them alive would tick the\n",
+            "            // button back to Stop and post a result the user just cancelled.\n",
+            "            // Each cancelled job still reports back through its own callback.\n",
+            "            if !isHelper {\n",
+            "                // [T-sub-agents-queue] Drop the backlog FIRST: cancelling a\n",
+            "                // running job drains the queue, which would start the very\n",
+            "                // delegations the user just stopped.\n"
+          ]
+        },
+        {
+          "start": 5537,
+          "end": 5537,
+          "expected": [],
+          "replacement": [
+            "                // silent: a cancelled job normally reports back so a waiting\n",
+            "                // model learns what happened — but here the callback IS what\n",
+            "                // the user is stopping. Delivered, it wakes the parent, which\n",
+            "                // reads \"cancelled\" as a sub-task that failed and delegates it\n",
+            "                // again: three agents go grey and a fresh one starts, with\n",
+            "                // nothing touched. Stop has to leave the conversation quiet.\n"
+          ]
+        },
+        {
+          "start": 5538,
+          "end": 5541,
+          "expected": [
+            "                AgentJobRegistry.shared.cancelScheduled(createdBy: sid,\n",
+            "                                                        reason: \"user stopped the conversation\")\n",
+            "            }\n"
+          ],
+          "replacement": [
+            "            }\n",
+            "            // [T-scheduled-session-ownership] Also stop the TIMERS this\n",
+            "            // conversation created. `cancelAll(parent:)` above only reaches\n",
+            "            // `.childOfCurrent` jobs, so a `--target follow-up`/`new` loop\n",
+            "            // started from here survived Stop and kept firing into the chat the\n",
+            "            // user had just silenced — the one thing Stop is supposed to\n",
+            "            // guarantee.\n",
+            "            //\n",
+            "            // NOT silent, unlike the sub agent sweep above: that one is quiet\n",
+            "            // because a cancelled delegation would otherwise wake the parent\n",
+            "            // and get re-delegated. A timer has no such loop — the user\n",
+            "            // deliberately cancelled it, and the model should see that its\n",
+            "            // schedule is gone rather than wait for a fire that never comes.\n",
+            "            AgentJobRegistry.shared.cancelScheduled(createdBy: sid,\n",
+            "                                                    reason: \"user stopped the conversation\")\n"
+          ]
+        },
+        {
+          "start": 7061,
+          "end": 7061,
+          "expected": [],
+          "replacement": [
+            "            // API format does not depend on the independent turn-limit switch.\n"
+          ]
+        },
+        {
+          "start": 7202,
+          "end": 7204,
+          "expected": [
+            "                guard let newEntry = resolveCurrentEntry() else { throw CancellationError() }\n",
+            "                if newEntry.id != activeEntryId {\n"
+          ],
+          "replacement": [
+            "                if let newEntry = resolveCurrentEntry(), newEntry.id != activeEntryId {\n"
+          ]
+        },
+        {
+          "start": 7207,
+          "end": 7208,
+          "expected": [
+            "                    let switchedCredentials = await ProviderMultiKeyManager.shared.currentCredentialSnapshotAsync(for: newEntry.providerInstanceId)\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 7215,
+          "end": 7216,
+          "expected": [
+            "                    activeCompactionCredentialSnapshot = switchedCredentials\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 7217,
+          "end": 7217,
+          "expected": [],
+          "replacement": [
+            "                    activeGroupId = nil\n",
+            "                    if let sid = sessionId,\n",
+            "                       let binding = ProviderConfigStore.shared.binding(for: sid),\n",
+            "                       case .group(let gid, _) = binding.primarySource {\n",
+            "                        activeGroupId = gid\n",
+            "                    }\n"
+          ]
+        },
+        {
+          "start": 7231,
+          "end": 7237,
+          "expected": [
+            "                }\n",
+            "                // Changing between a group and an explicit pick can resolve to\n",
+            "                // the SAME entry. The next request must still use the new policy.\n",
+            "                activeGroupId = nil\n",
+            "                if let binding = switchedBinding, case .group(let gid, _) = binding.primarySource {\n",
+            "                    activeGroupId = gid\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 7716,
+          "end": 7759,
+          "expected": [
+            "            // Retry the model step, not the user's send or any tool. The input,\n",
+            "            // owner, history and committed prefix are immutable across attempts.\n",
+            "            let step = ordinaryStep(group: activeGroupId, entryID: activeEntryId, message: messages[msgIdx])\n",
+            "            var streamResult: StreamResult\n",
+            "            var ordinaryResends = 0\n",
+            "            var uncommittedDraft: [AssistantBlock] = []\n",
+            "            defer {\n",
+            "                // A later failed open must not make the last partial answer vanish.\n",
+            "                if !uncommittedDraft.isEmpty, let step, activeTurnRecoveryRun === learnedRun,\n",
+            "                   step.message.id == runMsgId, !step.message.isCompactedHistory,\n",
+            "                   step.message.blocks.prefix(step.prefix.count).map(\\.id) == step.prefix, step.message.error == nil,\n",
+            "                   messages.last(where: { $0.role == .assistant }) === step.message,\n",
+            "                   step.message.blocks.dropFirst(step.prefix.count).allSatisfy({ block in\n",
+            "                       block.toolUseId == nil && block.toolStatus == nil &&\n",
+            "                       (block.kind == .thinking || (block.kind == .text && block.content.isEmpty))\n",
+            "                   }) {\n",
+            "                    Self.clearUncommittedStreamTail(step.message, committedBlockCount: step.prefix.count)\n",
+            "                    step.message.blocks.append(contentsOf: uncommittedDraft)\n",
+            "                }\n",
+            "            }\n",
+            "            requestAttempts: while true {\n",
+            "            let ordinary = step.map { _ in OrdinaryModelAttempt() }\n",
+            "            // Complete the wait before removing a draft. No await between the\n",
+            "            // final scope check and re-anchoring the same assistant row.\n",
+            "            func recoverOrdinary(error: Error? = nil, incomplete: OrdinaryRetryCause? = nil) async throws -> Bool {\n",
+            "                guard let step, let ordinary,\n",
+            "                      try await waitForOrdinaryStep(step, attempt: ordinary, run: learnedRun,\n",
+            "                                                    committed: committedBlockCount, error: error, incomplete: incomplete)\n",
+            "                else { return false }\n",
+            "                try Task.checkCancellation()\n",
+            "                guard ordinaryRunIsCurrent(learnedRun),\n",
+            "                      !pendingModelSwitch, sessionId == step.session, activeGroupId == nil,\n",
+            "                      activeEntryId == step.entryID, step.message.id == runMsgId,\n",
+            "                      let liveIndex = messages.firstIndex(where: { $0 === step.message }) else { throw CancellationError() }\n",
+            "                msgIdx = liveIndex\n",
+            "                flushDeferredStreamingTextUpdateIfNeeded()\n",
+            "                let draft = step.message.blocks.dropFirst(committedBlockCount)\n",
+            "                if draft.contains(where: { $0.kind == .text && !$0.content.isEmpty }) { uncommittedDraft = Array(draft) }\n",
+            "                Self.clearUncommittedStreamTail(step.message, committedBlockCount: committedBlockCount)\n",
+            "                step.message.isAwaitingModelResponse = true\n",
+            "                ordinaryResends += 1\n",
+            "                return true\n",
+            "            }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 7761,
+          "end": 7770,
+          "expected": [
+            "                stream = try await OrdinaryModelAttempt.open(ordinary, run: learnedRun) {\n",
+            "                    if ordinaryResends > 0 {\n",
+            "                        guard let step, ordinaryRunIsCurrent(learnedRun), !pendingModelSwitch,\n",
+            "                              messages.indices.contains(msgIdx), messages[msgIdx] === step.message,\n",
+            "                              sessionId == step.session, activeGroupId == nil, activeEntryId == step.entryID,\n",
+            "                              ProviderConfigStore.shared.binding(for: step.session) == turnExpectedBinding else {\n",
+            "                            throw CancellationError()\n",
+            "                        }\n",
+            "                    }\n"
+          ],
+          "replacement": [
+            "                stream = try await ProviderTurnRun.$current.withValue(learnedRun) {\n"
+          ]
+        },
+        {
+          "start": 7821,
+          "end": 7828,
+          "expected": [
+            "                // A pooled provider can buffer just the announced model name.\n",
+            "                // Keep the legacy event veto for every other pre-open failure.\n",
+            "                let buffered = ordinary?.snapshot()\n",
+            "                if events, buffered?.received == true, buffered?.unsafe == false {\n",
+            "                    if try await recoverOrdinary(error: error) { continue requestAttempts }\n",
+            "                    throw error\n",
+            "                }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 7833,
+          "end": 7837,
+          "expected": [
+            "                if ordinary != nil {\n",
+            "                    if try await recoverOrdinary(error: error) { continue requestAttempts }\n",
+            "                    throw error // no second chance through the legacy task-wide pair\n",
+            "                }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 8005,
+          "end": 8005,
+          "expected": [],
+          "replacement": [
+            "            let streamResult: StreamResult\n"
+          ]
+        },
+        {
+          "start": 8010,
+          "end": 8012,
+          "expected": [
+            "                    provider: provider,\n",
+            "                    ordinaryAttempt: ordinary\n"
+          ],
+          "replacement": [
+            "                    provider: provider\n"
+          ]
+        },
+        {
+          "start": 8013,
+          "end": 8019,
+          "expected": [
+            "                // An EOF without a terminal event can be a dropped, partial\n",
+            "                // answer. Do this *before* appending the assistant or any tools.\n",
+            "                if ordinary != nil, result.stopReason == nil, result.toolEntries.isEmpty,\n",
+            "                   !isEmptyResponse(result), try await recoverOrdinary(incomplete: .interrupted) {\n",
+            "                    continue requestAttempts\n",
+            "                }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 8024,
+          "end": 8039,
+          "expected": [
+            "                if ordinary != nil, isEmptyResponse(result), !learnedRun.isRewritingStream() {\n",
+            "                    // Keep the old one-shot nudge, but charge its request to\n",
+            "                    // this same window. Never write it to the stored tool result.\n",
+            "                    guard try await recoverOrdinary(incomplete: .empty) else {\n",
+            "                        throw LLMError.providerError(message: AppLocalized(\"Model returned an empty response. Please try again or switch models.\"))\n",
+            "                    }\n",
+            "                    if !didInjectEmptyToolReminderThisRun {\n",
+            "                        let afterTool = lastEffectiveMessageIsToolResult()\n",
+            "                        if afterTool || lastEffectiveMessageIsBareAgentCallback() {\n",
+            "                            didInjectEmptyToolReminderThisRun = true\n",
+            "                            contextHistory = applyRequestImageBudget(afterTool ? historyWithEmptyToolResultReminder() : historyWithEmptyCallbackReminder())\n",
+            "                        }\n",
+            "                    }\n",
+            "                    continue requestAttempts\n",
+            "                } else if isEmptyResponse(result) {\n"
+          ],
+          "replacement": [
+            "                if isEmptyResponse(result) {\n"
+          ]
+        },
+        {
+          "start": 8142,
+          "end": 8156,
+          "expected": [
+            "            } catch let failure where ordinary != nil && !learnedRun.isRewritingStream() && !learnedRun.hasSpentRecovery() {\n",
+            "                // Keep protocol/key/capacity retries closed. Only this exact\n",
+            "                // consumer can prove the failed step has no irreversible effect.\n",
+            "                try Task.checkCancellation()\n",
+            "                if try await recoverOrdinary(error: failure) { continue requestAttempts }\n",
+            "                if let llm = failure as? LLMError, llm.isRetryable || llm.isFallbackable {\n",
+            "                    if !learnedRun.hasStreamEvents() {\n",
+            "                        Self.noteImageLimitError(llm, entryId: activeEntryId)\n",
+            "                        throw llm\n",
+            "                    }\n",
+            "                    ProviderRequestFailure.trace(llm, veto: \"ordinary_receipt_or_limit\", events: true)\n",
+            "                    throw ProviderChatAPINoReplayFailure(underlying: llm, exposedOutput: true)\n",
+            "                }\n",
+            "                throw failure\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 8340,
+          "end": 8343,
+          "expected": [
+            "            break requestAttempts\n",
+            "            }\n",
+            "            uncommittedDraft.removeAll()\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 8346,
+          "end": 8355,
+          "expected": [
+            "            if ordinaryResends > 0 {\n",
+            "                try Task.checkCancellation()\n",
+            "                guard ordinaryRunIsCurrent(learnedRun), messages.indices.contains(msgIdx),\n",
+            "                      messages[msgIdx].id == runMsgId else { throw CancellationError() }\n",
+            "                if !toolEntries.isEmpty, streamResult.stopReason != .toolUse {\n",
+            "                    throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.brokenTools)\n",
+            "                }\n",
+            "            }\n",
+            "            if (learnedRun.isRewritingStream() || learnedRun.hasCorrectedToolTail() || ordinaryResends > 0), !toolEntries.isEmpty {\n"
+          ],
+          "replacement": [
+            "            if (learnedRun.isRewritingStream() || learnedRun.hasCorrectedToolTail()), !toolEntries.isEmpty {\n"
+          ]
+        },
+        {
+          "start": 8649,
+          "end": 8652,
+          "expected": [
+            "                if stopReason == .endTurn, !assistantText.isEmpty, messages[msgIdx].error == nil {\n",
+            "                    messages[msgIdx].streamInterruptCount += ordinaryResends\n",
+            "                }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 8668,
+          "end": 8675,
+          "expected": [
+            "                    if let step, taskBudget.hasOrdinaryRetries, stopReason == .endTurn,\n",
+            "                       !assistantText.isEmpty, step.message.error == nil, ordinaryRunIsCurrent(learnedRun),\n",
+            "                       await ChatStore.shared.messageSessionId(id: persistedId) == step.session,\n",
+            "                       ordinaryRunIsCurrent(learnedRun), agentHistory.indices.contains(assistantAgentIdx),\n",
+            "                       agentHistory[assistantAgentIdx].dbMessageId == persistedId {\n",
+            "                        taskBudget.ordinaryStepCommitted()\n",
+            "                    }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 8958,
+          "end": 8980,
+          "expected": [
+            "            }\n",
+            "\n",
+            "            // A completed model/tool exchange is real progress, unlike a fresh\n",
+            "            // connection. Keep the window spent on an all-failed batch. Never\n",
+            "            // re-dispatch a command here: its actual result is already in history.\n",
+            "            if let step, taskBudget.hasOrdinaryRetries, ordinaryRunIsCurrent(learnedRun),\n",
+            "               messages[msgIdx] === step.message, let requestId = deferredAssistantRaw?.id,\n",
+            "               agentHistory.indices.contains(toolResultAgentIdx),\n",
+            "               let resultId = agentHistory[toolResultAgentIdx].dbMessageId,\n",
+            "               toolEntries.contains(where: { toolStatusStrings[$0.id] == \"success\" }),\n",
+            "               toolEntries.allSatisfy({ toolStatusStrings[$0.id] == \"success\" || toolStatusStrings[$0.id] == \"failed\" }) {\n",
+            "                let requestSession = await ChatStore.shared.messageSessionId(id: requestId)\n",
+            "                let resultSession = await ChatStore.shared.messageSessionId(id: resultId)\n",
+            "                guard ordinaryRunIsCurrent(learnedRun), messages.indices.contains(msgIdx),\n",
+            "                      messages[msgIdx] === step.message, agentHistory.indices.contains(assistantAgentIdx),\n",
+            "                      agentHistory.indices.contains(toolResultAgentIdx),\n",
+            "                      agentHistory[assistantAgentIdx].dbMessageId == requestId,\n",
+            "                      agentHistory[toolResultAgentIdx].dbMessageId == resultId else { throw CancellationError() }\n",
+            "                if requestSession == step.session, resultSession == step.session, compactionResumeToolsArePaired() {\n",
+            "                    taskBudget.ordinaryStepCommitted()\n",
+            "                    if ordinaryResends > 0 { step.message.streamInterruptCount += ordinaryResends }\n",
+            "                }\n"
+          ],
+          "replacement": []
+        }
+      ]
+    },
+    "src/ios/Agent/Chat/AIChatViewModel+ProviderFactory.swift": {
+      "from_sha256": "2ca0393e609b0a2b36613dddc0d0ccc658c595d7f900e29e6269d18693586c23",
+      "to_sha256": "2ca0393e609b0a2b36613dddc0d0ccc658c595d7f900e29e6269d18693586c23",
+      "edits": []
+    }
+  }
+}

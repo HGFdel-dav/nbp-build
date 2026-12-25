@@ -117,17 +117,27 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
         guard [400,409,422].contains(status), body.utf8.count <= 16_384,
               let data = body.data(using: .utf8),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String:Any],
-              let error = root["error"] as? [String:Any],
-              [error["code"], error["type"]].contains(where: { ($0 as? String) == "session_turn_limit_exceeded" }) else { return nil }
+              let error = root["error"] as? [String:Any] else { return nil }
+        let code = error["code"] as? String
+        let type = error["type"] as? String
         let message = error["message"] as? String ?? ""
-        // The symbolic code permits recovery; only explicit count phrases or
-        // a structured limit permit storing a numeric limit. No universal 100.
-        var limit: Int?
+        let symbolic = [code, type].contains("session_turn_limit_exceeded")
+        // Some compatible gateways preserve the turn-limit meaning but
+        // downgrade both fields to invalid_request_error. Accept that only
+        // with a strict message shape; never widen this to generic 400s.
+        let compatibleInvalidRequest = [code, type].contains("invalid_request_error")
+            && Self.hasExplicitTurnLimitMessage(message)
+        guard symbolic || compatibleInvalidRequest else { return nil }
+        // The symbolic code permits recovery; the compatibility path also
+        // stores a numeric limit when the message exposes one, but never
+        // invents a universal default such as 100 when the server omitted it.        var limit: Int?
         if let number = error["limit"] as? Int, (2...1_000_000).contains(number) { limit = number }
         if limit == nil {
             let patterns = [#"(?i)(?:replied|responded)\s+(\d{1,6})\s+turns"#,
-                            #"(?i)(?:limit|maximum|max)\s*(?:of|is|:)?\s*(\d{1,6})\s*turns"#,
-                            #"(?:已回复|已响应|上限为|最多)\s*(\d{1,6})\s*轮"#]
+                            #"(?i)(?:limit|maximum|max|cap)\s*(?:of|is|:)?\s*(\d{1,6})\s*turns"#,
+                            #"(?:已回复|已响应|上限为|最多)\s*(\d{1,6})\s*轮"#,
+            #"(?i)(?:reached|hit|exceeded)\s+(?:the\s+)?(\d{1,6})\s*-\s*turns?\s+(?:limit|maximum|cap)"#,
+            #"(?:会话|对话|线程)\s*(?:已达|已达到|超过)\s*(\d{1,6})\s*(?:轮|回合|次)"#]
             for pattern in patterns {
                 guard let regex = try? NSRegularExpression(pattern: pattern),
                       let match = regex.firstMatch(in: message, range: NSRange(message.startIndex..., in: message)),
@@ -137,6 +147,28 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
             }
         }
         return Self(limit: limit)
+    }
+
+    /// Exact compatibility-gateway wording accepted when code/type is only
+    /// invalid_request_error. This is deliberately narrower than the numeric
+    /// extraction patterns above: a bare "100 turns" or arbitrary 400 text is
+    /// not enough to authorize compaction and replay.
+    private static func hasExplicitTurnLimitMessage(_ message: String) -> Bool {
+        let normalized = message
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: "\u{3000}", with: " ")
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        let patterns = [
+            #"(?i)^(?:当前\s*)?(?:会话|对话|线程)\s*(?:已达|已达到|超过)\s*\d{1,6}\s*(?:轮|回合|次)\s*(?:上限|限制)(?:[，。.!！].*)?$"#,
+            #"(?i)^(?:(?:the\s+)?current\s+|this\s+|the\s+)?(?:session|conversation|thread)\s+(?:has\s+)?(?:reached|hit|exceeded)\s+(?:(?:the|its)\s+)?(?:maximum|limit|cap)\s*(?:of|is|:)?\s*\d{1,6}\s*-?\s*(?:turns?|rounds?)(?:[.!].*)?$"#,
+            #"(?i)^(?:(?:the\s+)?current\s+|this\s+|the\s+)?(?:session|conversation|thread)\s+(?:has\s+)?(?:reached|hit|exceeded)\s+(?:(?:the|its)\s+)?\d{1,6}\s*-?\s*(?:turns?|rounds?)\s*(?:limit|maximum|cap)(?:[.!].*)?$"#
+        ]
+        return patterns.contains { pattern in
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
+            let range = NSRange(normalized.startIndex..., in: normalized)
+            return regex.firstMatch(in: normalized, range: range) != nil
+        }
     }
 }
 
@@ -522,6 +554,23 @@ final class ProviderTurnTaskBudget: @unchecked Sendable {
     private var recoverySpent = false
     private var handoffSpent = false
     private var transientRetries = 0
+    // Ordinary chat owns a separate consecutive-failure window. Do not reset
+    // on open, metadata, transient text, a context repair, or an auto-handoff.
+    private var ordinaryFailures = 0
+    func takeOrdinaryRetry(limit: Int) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        guard ordinaryFailures < min(5, limit) else { return nil }
+        ordinaryFailures += 1
+        return ordinaryFailures
+    }
+    var hasOrdinaryRetries: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return ordinaryFailures > 0
+    }
+    func ordinaryStepCommitted() {
+        lock.lock(); defer { lock.unlock() }
+        ordinaryFailures = 0
+    }
     private var entryRepairSpent = false
     func takeEntryRepair() -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -555,6 +604,28 @@ final class ProviderTurnTaskBudget: @unchecked Sendable {
 final class ProviderTurnRun: @unchecked Sendable {
     @TaskLocal static var current: ProviderTurnRun?
     @TaskLocal static var isRecoverySummary = false
+    // A summary may run with current=nil. Carry only the route required by
+    // this one entry/credential scope, never a key or a global preference.
+    struct SummaryRoute: Sendable {
+        let entryId: String?
+        let scope: String
+        let credentialFingerprint: String
+        let responses: Bool
+    }
+    @TaskLocal static var summaryRoute: SummaryRoute?
+    let permitsFormatCorrection: @MainActor (Bool) -> Bool
+    private var correctedScopes = Set<String>()
+    private var toolCorrection = false
+    func reserveFormatCorrection(_ scope: String, toolTail: Bool) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !streamEvents, !scope.isEmpty, correctedScopes.count < 64,
+              correctedScopes.insert(scope).inserted else { return false }
+        toolCorrection = toolCorrection || toolTail
+        return true
+    }
+    func hasCorrectedToolTail() -> Bool {
+        lock.lock(); defer { lock.unlock() }; return toolCorrection
+    }
     @TaskLocal static var continuationRequest: ProviderTurnContinuationRequest?
     // Diagnostics only. Never bind this to the continuation codec or its rewrite policy.
     @TaskLocal static var summaryRequest: ProviderTurnContinuationRequest?
@@ -674,10 +745,10 @@ final class ProviderTurnRun: @unchecked Sendable {
         }
     }
     @MainActor
-    func performCompaction(_ entryId: String?) async -> [AgentMessage]? {
+    func performCompaction(_ entryId: String?, route: SummaryRoute? = nil) async -> [AgentMessage]? {
         lifecycle()?.event("begin", ["trigger":"learned_limit"])
         setCompacting(true); defer { setCompacting(false) }
-        let reduced = await compact(entryId)
+        let reduced = await ProviderTurnRun.$summaryRoute.withValue(route) { await compact(entryId) }
         if reduced != nil { markSummaryRecovery() }
         return reduced
     }
@@ -687,8 +758,10 @@ final class ProviderTurnRun: @unchecked Sendable {
          mayRetryTransient: @escaping @Sendable (Error) -> Bool = { _ in false },
          notice: @escaping @MainActor (String, Int, Int) -> Void = { _, _, _ in },
          enabled: @escaping @MainActor () -> Bool,
+         permitsFormatCorrection: @escaping @MainActor (Bool) -> Bool = { !$0 },
          ownsTurn: (@MainActor () -> Bool)? = nil,
          compact: @escaping @MainActor (String?) async -> [AgentMessage]?) {
+        self.permitsFormatCorrection = permitsFormatCorrection
         self.taskBudget = taskBudget; self.historyTokens = historyTokens
         self.mayRetryTransient = mayRetryTransient
         self.sessionForTrace = session; self.enabled = enabled; self.compact = compact
@@ -717,8 +790,13 @@ final class ProviderTurnContext: @unchecked Sendable {
     let entryId: String?
     let validate: @MainActor () async -> Bool
     let confirm: @MainActor () -> Bool
+    let summaryRoute: @Sendable (Bool) -> ProviderTurnRun.SummaryRoute?
+    let recoveredFormat: @MainActor (Bool, Bool) async -> Void
     init(seed: String, entryId: String?, confirm: @escaping @MainActor () -> Bool = { true },
+         summaryRoute: @escaping @Sendable (Bool) -> ProviderTurnRun.SummaryRoute? = { _ in nil },
+         recoveredFormat: @escaping @MainActor (Bool, Bool) async -> Void = { _, _ in },
          validate: @escaping @MainActor () async -> Bool) {
+        self.summaryRoute = summaryRoute; self.recoveredFormat = recoveredFormat
         self.seed = seed; self.entryId = entryId; self.validate = validate; self.confirm = confirm
     }
     @MainActor
@@ -763,7 +841,19 @@ enum ProviderTurnCompaction {
             return false
         }
         let credentialKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        provider.turnCompactionContext = ProviderTurnContext(seed: scopedSeed, entryId: entry?.id, confirm: matches) {
+        let automatic = provider.chatAPIContext
+        let entryID = entry?.id
+        provider.turnCompactionContext = ProviderTurnContext(seed: scopedSeed, entryId: entryID, confirm: matches,
+            summaryRoute: { responses in
+                guard let automatic else { return nil }
+                return ProviderTurnRun.SummaryRoute(entryId: entryID, scope: automatic.scope,
+                    credentialFingerprint: automatic.credentialFingerprint, responses: responses)
+            }, recoveredFormat: { responses, completeText in
+                guard let automatic, !Task.isCancelled, matches(), await automatic.validate() else { return }
+                let format: ProviderChatAPIFormat = responses ? .responses : .chatCompletions
+                automatic.acceptWorkingFormat(format)
+                if completeText { try? await automatic.record(format) }
+            }) {
             guard !Task.isCancelled, matches() else { return false }
             let manager = ProviderMultiKeyManager.shared
             guard let credentials = await manager.currentCredentialSnapshotAsync(for: instance.id) else {

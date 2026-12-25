@@ -14,7 +14,7 @@ VM = (P/'Agent/Chat/AIChatViewModel.swift').read_text()
 COMPACT = (P/'Agent/Chat/AIChatViewModel+Compaction.swift').read_text()
 WRAPPER = AGENT.split('    func streamAgentMessageClamped(',1)[1].split('    /// Request-only history continuation.',1)[0]
 checks = {
- 'structured symbolic code, bounded body, no substring retry': all(t in ENGINE for t in ['[400,409,422].contains(status)','body.utf8.count <= 16_384','root["error"] as? [String:Any]','== "session_turn_limit_exceeded"']),
+ 'structured symbolic code, bounded body, no substring retry': all(t in ENGINE for t in ['[400,409,422].contains(status)','body.utf8.count <= 16_384','root["error"] as? [String:Any]','contains("session_turn_limit_exceeded")','hasExplicitTurnLimitMessage(message)']),
  'reject before identity retry or parser stream': RAW.index('ProviderTurnLimitRejection.parse') < RAW.index('if identityRetry < CodexClientMask.identityRetryLimit'),
  'fixed + auto configured without enabling format detection': 'defer { ProviderTurnCompaction.configure(provider' in (P/'Providers/ProviderChatAPI.swift').read_text(),
  'no key rotation or key failure penalty': (P/'Providers/AgentProvider.swift').read_text().index('if error is ProviderTurnLimitRejection') < (P/'Providers/AgentProvider.swift').read_text().index('let kind = MultiKeyFailureKind.classify(error)'),
@@ -23,7 +23,7 @@ checks = {
  'actual rejected endpoint used on recovery': all(t in WRAPPER for t in ['if let failure {','if failure.responses {','stream = try await streamResponsesAPI','stream = try await streamChatCompletions']),
  'verified only normal nonempty completed reduced history': all(t in WRAPPER+ENGINE for t in ['content && completed','completed = reason == .endTurn','reducedCount < observation.rejectedCount','pendingObservations.removeValue(forKey: observation.observationId)']),
  'observed alone never anticipates': 'guard verified, rejectedCount >= 6' in ENGINE,
- 'request budget once per run not per key': 'let learnedRun = ProviderTurnRun(' in VM and 'ProviderTurnRun.$current.withValue(learnedRun)' in VM and 'guard !recoverySpent else' in ENGINE,
+ 'request budget once per run not per key': 'let learnedRun = ProviderTurnRun(' in VM and 'taskBudget: taskBudget' in VM and 'OrdinaryModelAttempt.open(ordinary, run: learnedRun)' in VM and 'ProviderTurnRun.$current.withValue(run)' in (P/'Agent/Chat/AIChatViewModel+Fallback.swift').read_text() and 'takeRecovery()' in ENGINE and 'hasSpentRecovery()' in (P/'Agent/Chat/AIChatViewModel+Fallback.swift').read_text(),
  'original tool results/current task retained': all(t in VM for t in ['budgetCompactionTarget(before: budgetProtectedRawId)','explicitRawAnchor: target.rawId','Self.limitedMessages(self.applyRequestImageBudget(history), entryId: entryId)']),
  'recursive summary disabled': 'ProviderTurnRun.$current.withValue(nil)' in VM,
  'cancel binding run fences': all(t in VM for t in ['self.sessionId == learnedSession','self.learnedTurnRunToken == learnedRunToken','!self.pendingModelSwitch','== self.turnExpectedBinding']),
@@ -36,7 +36,7 @@ checks = {
  'observations applied on MainActor with final validity': '@MainActor\n    func observe(' in ENGINE and '@MainActor\n    func verify(' in ENGINE and 'confirm(), run.enabled(), !Task.isCancelled' in ENGINE,
  'workflow requires native test': 'V64R_REQUIRE_SWIFT=1 python3 scripts/test_turn_compaction_20261127.py' in (ROOT/'.github/workflows/openminis-app.yml').read_text(),
  'summary time has separate finite allowance': 'summaryTimeout: TimeInterval = 900' in ENGINE and 'elapsed - summary' in ENGINE and 'summary >= summaryTimeout' in ENGINE,
- 'all compactions use stage tracking': WRAPPER.count('await run.performCompaction(context.entryId)') == 2 and 'await run.compact(context.entryId)' not in WRAPPER,
+ 'all compactions use stage tracking': WRAPPER.count('await run.performCompaction(context.entryId, route: context.summaryRoute(') == 2 and 'route: context.summaryRoute(rejection.responses)' in WRAPPER and 'await run.compact(context.entryId)' not in WRAPPER,
  'stage errors survive outer catch': 'else if let rejection = error as? ProviderTurnLimitRejection' in WRAPPER and 'failure.map { $0 as Error } ?? error' not in WRAPPER,
  'reduced and repeat refusal distinguished': 'rejection.stopped(.notReduced)' in WRAPPER and 'rejection.stopped(.retryRejected)' in WRAPPER,
  'summary cause delivered without raw response': 'noteCompactionFailure(.summaryFailed, error: error)' in COMPACT and 'causeCode' in ENGINE,
@@ -65,7 +65,7 @@ checks = {
 
 def preflight_contracts(wrapper):
     preflight = wrapper.split('                    while true {', 1)[0]
-    summary = 'let reduced = await run.performCompaction(context.entryId)'
+    summary = 'let reduced = await run.performCompaction(context.entryId, route: context.summaryRoute(initialResponses))'
     valid = 'guard await context.validate(), await run.enabled() else { throw preflight.stopped(.scopeChanged) }'
     nil_stop = 'guard let reduced else { throw run.compactionFailure(preflight) }'
     reduced_stop = 'guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) && run.historyTokens(reduced) < run.historyTokens(history) else { throw preflight.stopped(.notReduced) }'

@@ -30,6 +30,14 @@ typedef void (^ISHCommandCompletionCallback)(NSString *output, NSError * _Nullab
 /// Runtime report, equivalent to /proc/ish/jit. Image counts are meaningful
 /// after the guest JIT runtime has initialized.
 + (NSString *)aojitStatusReport;
+/// Whether this build contains the runtime JIT emitter.
++ (BOOL)isRuntimeJITBuildEnabled;
+/// Whether this process is currently using the runtime JIT path. This is
+/// read from the guest JIT report, not from the compile-time feature flag.
++ (BOOL)isRuntimeJITActive;
++ (BOOL)isRuntimeJITProcessDebugged;
+/// Attempt to activate runtime JIT only when CS_DEBUGGED is present.
++ (BOOL)refreshRuntimeJIT;
 
 /// Output callback for terminal output
 @property (nonatomic, copy, nullable) ISHOutputCallback outputCallback;

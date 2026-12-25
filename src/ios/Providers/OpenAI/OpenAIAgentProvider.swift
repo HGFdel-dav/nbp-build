@@ -2,6 +2,47 @@ import Foundation
 import CryptoKit
 import os.log
 
+// BEGIN ResponsesReasoningBuffer
+// A single SSE stream owns this buffer. Never share it with retries or persist it.
+private struct ResponsesReasoningBuffer {
+    private var items: [String: [String: Any]] = [:]
+    private var order: [String] = []
+    private var positions: [String: Int] = [:]
+    private var closed = false
+
+    mutating func record(_ item: [String: Any], index: Int?) {
+        guard !closed, item["type"] as? String == "reasoning",
+              let id = item["id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              item["status"] == nil || item["status"] as? String == "completed" else { return }
+        if items[id] == nil { order.append(id) }
+        if let index, index >= 0, positions[id] == nil { positions[id] = index }
+        var value = items[id] ?? ["id": id, "type": "reasoning"]
+        if let encrypted = item["encrypted_content"] as? String, !encrypted.isEmpty {
+            value["encrypted_content"] = encrypted
+        }
+        if let summary = item["summary"] as? [[String: Any]], !summary.isEmpty {
+            value["summary"] = summary
+        }
+        items[id] = value
+    }
+
+    mutating func finish(_ response: [String: Any]?, output: [[String: Any]]) -> [[String: Any]] {
+        defer { self = Self(); closed = true }
+        guard !closed, let response,
+              response["status"] == nil || response["status"] as? String == "completed",
+              response["error"] == nil || response["error"] is NSNull,
+              response["incomplete_details"] == nil || response["incomplete_details"] is NSNull else { return [] }
+        for (index, item) in output.enumerated() { record(item, index: index) }
+        let sorted = order.enumerated().sorted { a, b in
+            let left = positions[a.element] ?? a.offset
+            let right = positions[b.element] ?? b.offset
+            return left == right ? a.offset < b.offset : left < right
+        }
+        return sorted.compactMap { items[$0.element] }
+    }
+}
+// END ResponsesReasoningBuffer
+
 private let logger = AppLogger(category: "OpenAIAgent")
 
 /// [T-thinking-rules-phase1] Separate category so the resolution trace can be grepped
@@ -113,7 +154,7 @@ final class OpenAIAgentProvider: AgentProvider {
                         // Reserve the one summary attempt before awaiting. A failed preflight
                         // ends this run; never send the unchanged history with its budget spent.
                         let preflight = ProviderTurnLimitRejection(limit: nil, responses: initialResponses, confirmedServerRejection: false)
-                        let reduced = await run.performCompaction(context.entryId)
+                        let reduced = await run.performCompaction(context.entryId, route: context.summaryRoute(initialResponses))
                         try Task.checkCancellation()
                         guard await context.validate(), await run.enabled() else { throw preflight.stopped(.scopeChanged) }
                         try Task.checkCancellation()
@@ -183,6 +224,14 @@ final class OpenAIAgentProvider: AgentProvider {
                                 }
                                 guard await run.ownsTurn() else { throw CancellationError() }
                             }
+                            // The direct retry uses the endpoint on the refusal, bypassing
+                            // negotiation. Carry proven tool calls into this task; only
+                            // a clean, non-empty text finish can update durable history.
+                            if let failure, run.hasSummaryRecovery(), await run.enabled(),
+                               await run.ownsTurn(), await context.validate() {
+                                try Task.checkCancellation()
+                                await context.recoveredFormat(failure.responses, content && completed && !sawTool)
+                            }
                             var verifiedRecovery = false
                             if let observation, content && completed, await run.enabled(), await context.validate() {
                                 try Task.checkCancellation()
@@ -220,7 +269,7 @@ final class OpenAIAgentProvider: AgentProvider {
                             if retried { throw rejection.stopped(.retryRejected) }
                             guard !exposed, !retried, run.takeRecovery() else { throw rejection }
                             failure = rejection; retried = true
-                            guard let reduced = await run.performCompaction(context.entryId) else { throw run.compactionFailure(rejection) }
+                            guard let reduced = await run.performCompaction(context.entryId, route: context.summaryRoute(rejection.responses)) else { throw run.compactionFailure(rejection) }
                             guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) && run.historyTokens(reduced) < run.historyTokens(history) else { throw rejection.stopped(.notReduced) }
                             try Task.checkCancellation()
                             guard await context.validate(), await run.enabled() else { throw rejection.stopped(.scopeChanged) }
@@ -522,6 +571,45 @@ final class OpenAIAgentProvider: AgentProvider {
         }
     }
 
+    // Validate only on an explicit pre-stream rejection. Tool results carry
+    // the user role but are NOT new prompts. Require actual completed pairs
+    // in both the outbound slice and the owning UI; never run a tool here.
+    private static func completedToolHistory(_ messages: [AgentMessage], responses: Bool) -> Set<String>? {
+        guard let last = messages.last, !last.parts.isEmpty,
+              last.parts.allSatisfy({ if case .toolResult = $0 { return true }; return false }) else { return nil }
+        var prior = Set<String>()
+        var chatIDs = Set<String>()
+        var pending = [String: (id: String, name: String)]()
+        for message in messages {
+            // A wire-level id collision is ambiguous even if the full ids
+            // differ (Chat caps them earlier than Responses).
+            if !pending.isEmpty {
+                guard message.role == .user, !message.parts.isEmpty,
+                      message.parts.allSatisfy({ if case .toolResult = $0 { return true }; return false }) else { return nil }
+            }
+            for part in message.parts {
+                switch part {
+                case .toolUse(let id, let name, _, _):
+                    let key = replayKey(id)
+                    guard message.role == .assistant, !message.isInterrupted,
+                          !name.isEmpty, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          prior.insert(key).inserted,
+                          responses || chatIDs.insert(capChatId(id)).inserted else { return nil }
+                    pending[key] = (id, name)
+                case .toolResult(let id, let name, _, let failed, _, _, _, _, _):
+                    let key = replayKey(id)
+                    guard message.role == .user, !message.isInterrupted,
+                          let call = pending.removeValue(forKey: key), call.name == name,
+                          call.id.prefix(while: { $0 != "|" }) == id.prefix(while: { $0 != "|" }),
+                          responses || capChatId(call.id) == capChatId(id),
+                          !failed || message.dbMessageId != nil else { return nil }
+                default: break
+                }
+            }
+        }
+        return pending.isEmpty && !prior.isEmpty ? prior : nil
+    }
+
     // Explicit, request-local choice: NEVER toggle a shared provider's format
     // while a stream is in flight. The existing serializers/parsers own both paths.
     func streamChatAPINegotiated(messages:[AgentMessage],systemPrompt:String?,tools:[AgentToolDefinition],
@@ -531,6 +619,10 @@ final class OpenAIAgentProvider: AgentProvider {
         return AsyncThrowingStream { continuation in
             let worker=ProviderChatAPIBudget.worker(using: budget) {
                 var format=context.workingFormat ?? ProviderChatAPIHistory.shared.cached(context.scope) ?? context.initial
+                let run = ProviderTurnRun.current
+                var priorCalls: Set<String>?
+                var freshCalls = Set<String>()
+                var finishedCalls = Set<String>()
                 var corrected=false
                 var exposedEvents=false
                 func open(_ value:ProviderChatAPIFormat) async throws -> AsyncThrowingStream<AgentStreamEvent,Error> {
@@ -547,15 +639,27 @@ final class OpenAIAgentProvider: AgentProvider {
                     catch let rejection as ProviderChatEndpointRejection {
                         // streamRaw throws this ONLY for a non-2xx entry rejection,
                         // before creating/yielding any parser stream or tool event.
-                        guard let last = messages.last, last.role == .user,
-                              !last.parts.contains(where: { part in
-                                  switch part { case .toolUse, .toolResult: return true; default: return false }
-                              }) else { throw ProviderChatAPIError.unverified }
-                        guard rejection.target != format,budget.take() else {
-                            throw ProviderChatAPIError.correctionFailed
+                        guard let last = messages.last, last.role == .user, !last.isInterrupted,
+                              !last.parts.isEmpty else { throw ProviderChatAPIError.unverified }
+                        let toolTail = last.parts.contains { part in
+                            switch part { case .toolUse, .toolResult: return true; default: return false }
+                        }
+                        if toolTail {
+                            guard run != nil, let history = Self.completedToolHistory(messages, responses: rejection.target == .responses)
+                                else { throw ProviderChatAPIError.unverified }
+                            priorCalls = history
                         }
                         try Task.checkCancellation()
                         guard await context.validate() else{throw ProviderChatAPIError.requestScopeChanged}
+                        if let run {
+                            guard await run.ownsTurn(), !run.hasStreamEvents() else { throw ProviderChatAPIError.requestScopeChanged }
+                            guard await run.permitsFormatCorrection(toolTail) else { throw ProviderChatAPIError.unverified }
+                        }
+                        try Task.checkCancellation()
+                        guard rejection.target != format,budget.take(),
+                              run?.reserveFormatCorrection(context.scope, toolTail: toolTail) != false else {
+                            throw ProviderChatAPIError.correctionFailed
+                        }
                         format = rejection.target;corrected=true
                         do {upstream=try await open(format)}
                         catch is CancellationError {throw CancellationError()}
@@ -569,6 +673,21 @@ final class OpenAIAgentProvider: AgentProvider {
                     for try await event in upstream {
                         try Task.checkCancellation()
                         exposedEvents=true
+                        if let priorCalls {
+                            // Inspect the provider's original ids before the UI can
+                            // rename duplicates. A collision is terminal, not a retry.
+                            switch event {
+                            case .contentBlockStart(.toolUse(let id, _)):
+                                let key = Self.replayKey(id)
+                                guard !key.isEmpty, !priorCalls.contains(key), freshCalls.insert(key).inserted
+                                    else { throw ProviderChatAPIError.unverified }
+                            case .toolCallComplete(let id, _, _, _):
+                                let key = Self.replayKey(id)
+                                guard freshCalls.contains(key), finishedCalls.insert(key).inserted
+                                    else { throw ProviderChatAPIError.unverified }
+                            default: break
+                            }
+                        }
                         switch event {
                         case .textDelta(let text):
                             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -591,6 +710,10 @@ final class OpenAIAgentProvider: AgentProvider {
                         continuation.yield(event)
                     }
                     try Task.checkCancellation()
+                    if priorCalls != nil && sawTool {
+                        guard !freshCalls.isEmpty, freshCalls == finishedCalls,
+                              case .done(.toolUse)? = terminal else { throw ProviderChatAPIError.unverified }
+                    }
                     if completed && content {
                         // A cache invalidation must not turn a valid reply into a chat error.
                         try? await context.record(format)
@@ -1221,9 +1344,15 @@ final class OpenAIAgentProvider: AgentProvider {
         // function IS the Responses path — incl. forceResponsesAPI relays
         // like sub2api, which pass service_tier through) gated on a
         // gpt-family model id, mirroring the official fast catalog.
-        if UserDefaults.standard.bool(forKey: OpenAIProvider.fastModeDefaultsKey),
-           model.id.lowercased().contains("gpt") {
-            body["service_tier"] = "priority"
+        // [T-codex-speed-tier] Keep the official three-state behavior in the
+        // Agent Responses path as well as the offload path.
+        if let tier = SpeedTierSettings.responsesServiceTier(
+            stored: SpeedTierSettings.storedTier(), modelId: model.id) {
+            body["service_tier"] = tier
+        }
+        if let note = SpeedTierSettings.ultrafastUnsupportedNote(
+            stored: SpeedTierSettings.storedTier(), modelId: model.id) {
+            logger.info("[SpeedTier] \(note)")
         }
         // [T-xai-priority-processing] xAI Priority Processing, agent Responses
         // path. Reads the same global Fast Mode toggle as the block above; the
@@ -1257,6 +1386,7 @@ final class OpenAIAgentProvider: AgentProvider {
                 // item — deltas reference items by `item_id` on the event payload,
                 // but a defensive fallback in case the field is absent.
                 var currentReasoningItemId: String? = nil
+                var pendingEcho = ResponsesReasoningBuffer()
 
                 do {
                     for try await line in lineStream {
@@ -1315,18 +1445,8 @@ final class OpenAIAgentProvider: AgentProvider {
                             if let item = event["item"] as? [String: Any],
                                let itemType = item["type"] as? String,
                                itemType == "reasoning" {
-                                // Encrypted-only reasoning items (no streamed
-                                // summary deltas) are NOT rendered in the UI
-                                // — server emits these for short / trivial
-                                // reasoning where it skipped summary generation.
-                                // A "Reasoning (encrypted)" placeholder gave
-                                // no actionable info to the user. The
-                                // encrypted_content is still captured into
-                                // ReasoningEcho at response.completed and
-                                // round-tripped to the same model on next
-                                // turn — UI hiding is decoupled from chain-
-                                // of-thought continuity. Matches Codex CLI
-                                // behavior.
+                                // Some relays omit this item or its payload from the final snapshot.
+                                pendingEcho.record(item, index: event["output_index"] as? Int)
                                 let itemId = item["id"] as? String ?? ""
                                 if currentReasoningItemId == itemId {
                                     currentReasoningItemId = nil
@@ -1406,7 +1526,13 @@ final class OpenAIAgentProvider: AgentProvider {
 
                             // Check for reasoning items in output and log reasoning token usage
                             let outputItems = (response?["output"] as? [[String: Any]]) ?? []
-                            let reasoningItems = outputItems.filter { ($0["type"] as? String) == "reasoning" }
+                            let finalItems = outputItems.filter { ($0["type"] as? String) == "reasoning" }
+                            try Task.checkCancellation()
+                            let reasoningItems = pendingEcho.finish(response, output: outputItems)
+                            if !finalItems.isEmpty || !reasoningItems.isEmpty {
+                                let withPayload = reasoningItems.filter { !(($0["encrypted_content"] as? String) ?? "").isEmpty }.count
+                                logger.info("[ResponsesEcho] final=\(finalItems.count) merged=\(reasoningItems.count) encrypted=\(withPayload)")
+                            }
                             let usage = response?["usage"] as? [String: Any]
                             let reasoningTokens = (usage?["output_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int ?? 0
 

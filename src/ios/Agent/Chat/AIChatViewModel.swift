@@ -11,6 +11,18 @@ private let logger = AppLogger(category: "AIChatVM")
 
 // MARK: - View Model
 
+enum StopScope: String {
+    case currentTurn
+    case everything
+}
+
+struct BackgroundWorkSnapshot: Equatable {
+    var runningSubAgents = 0
+    var queuedSubAgents = 0
+    var scheduledTasks = 0
+    var isEmpty: Bool { runningSubAgents == 0 && queuedSubAgents == 0 && scheduledTasks == 0 }
+}
+
 @MainActor
 final class AIChatViewModel: ObservableObject, SpeechControlling {
 
@@ -835,6 +847,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// 「退出会话再进去加重新记录…那这记录有什么意义」. The run outlives the view,
     /// so the timestamp has to live on the model.
     @Published private(set) var processingStartedAt: Date?
+    /// [FEAT-261027-13] Stop remains temporarily disabled after a user send or enqueue.
+    var stopTapLockedUntil: Date?
 
     @Published var isProcessing = false {
         didSet {
@@ -2582,7 +2596,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             + "  /var/minis/shared/      — Cross-session shared storage for artifacts and documents. Organize by project or topic (e.g. shared/myproject/, shared/datasets/). Do NOT store temporary files here.\n"
             + "  /var/minis/memory/GLOBAL.md    — Persistent global memory (read-only, user-maintained via Settings).\n"
             + "  /var/minis/memory/YYYY-MM-DD.md — Daily memory log.\n"
-            + "  /var/minis/mounts/<name>/ — User-mounted external folders from iOS Files (e.g. an Obsidian vault, Downloads, another app's iCloud container). Presence and names vary per user. Check this directory first when the task references external/user files. Some mounts may be read-only; write tools will reject writes with a clear error.\n\n"
+            + "  /var/minis/mounts/<name>/ — User-mounted external folders from iOS Files (e.g. an Obsidian vault, Downloads, another app's iCloud container). Presence and names vary per user. Check this directory first when the task references external/user files. Some mounts may be read-only; write tools will reject writes with a clear error.\n"
+            + "Minis manual: /var/minis/docs/ (read-only). For anything about Minis itself — config, providers, models, image/voice, env vars, mounts, network, scheduled tasks, deeplinks, Minis CLI commands, or an unclear tool error — search it before guessing: rg -il '<keyword>' /var/minis/docs ; errors: rg -F '<text>' /var/minis/docs/errors\n\n"
             + "The minis:// URL scheme:\n"
             + "  minis://attachments/file.png  →  /var/minis/attachments/file.png\n"
             + "  minis://workspace/data.csv    →  /var/minis/workspace/data.csv\n"
@@ -2958,6 +2973,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// conversation", which is the whole of what the card's Stop means for the
     /// parent. Cleared whenever a new turn begins.
     var delegationResultsMuted = false
+    var stopKeepsBackgroundWork = false
     /// [T-p0-programmatic-prompt] True while the current turn was started by
     /// `submitProgrammaticPrompt(silent: true)`; suppresses the send and
     /// completion haptics for that turn only. Cleared on every
@@ -3584,6 +3600,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         prevCommittedBlockCount = 0
         userDidCancel = false
         delegationResultsMuted = false
+        stopKeepsBackgroundWork = false
 
         if usingComposer { inputText = "" }
 
@@ -3661,6 +3678,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         let pastePlanned = planPastedCards(for: text)
         let displayText = text.isEmpty && pendingAttachments.isEmpty ? "" : text
         let userMsg = ChatMessage(role: .user, content: displayText)
+        if let sid = sessionId { SessionBadgeStore.shared.recordLocalActivity(for: sid) }
         userMsg.attachments = pastePlanned.metas
         // [T-ios-user-attach-two-phase-birth] Attach the user's OWN selection before
         // the row is inserted, so the cell is born with its final height.
@@ -3977,6 +3995,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         canResume = false
         userDidCancel = false
         delegationResultsMuted = false
+        stopKeepsBackgroundWork = false
 
         // [T-ios-stale-error-banner] The tail row's error used to be cleared
         // here; `clearSupersededErrors` above now does that for every row, not
@@ -4235,6 +4254,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         canResume = false
         userDidCancel = false
         delegationResultsMuted = false
+        stopKeepsBackgroundWork = false
 
         // Safety: trim any uncommitted blocks (should be no-op with new cancel flow).
         // [T-ios-retry-wipes-prior-text] Same fix as retry(): the blind
@@ -4441,6 +4461,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         canResume = false
         userDidCancel = false
         delegationResultsMuted = false
+        stopKeepsBackgroundWork = false
         errorMessage = nil
         // Nothing partial to preserve, so the resume()/retry() block-trimming
         // has no counterpart here: the new reply starts from an empty row.
@@ -4642,6 +4663,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         canResume = false
         userDidCancel = false
         delegationResultsMuted = false
+        stopKeepsBackgroundWork = false
         guard let idx = messages.firstIndex(where: { $0.id == messageId }),
               messages[idx].role == .user else {
             isTruncatingForRetry = false
@@ -4768,6 +4790,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         canResume = false
         userDidCancel = false
         delegationResultsMuted = false
+        stopKeepsBackgroundWork = false
         guard let idx = messages.firstIndex(where: { $0.id == messageId }),
               messages[idx].role == .user else {
             isTruncatingForRetry = false
@@ -5051,6 +5074,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             canResume = false
             userDidCancel = false
             delegationResultsMuted = false
+            stopKeepsBackgroundWork = false
             messages.removeSubrange(asstMsgIdx...)
             // [T-ios-retry-ui-clear] mirror the sub-message path: force a
             // top-level publish so the UI clears immediately on this tick
@@ -5088,6 +5112,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         canResume = false
         userDidCancel = false
         delegationResultsMuted = false
+        stopKeepsBackgroundWork = false
 
         // --- Sub-message cut ---
         // 1. UI: trim this assistant message's blocks to before the target,
@@ -5401,6 +5426,16 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// its next LLM request. Same rule as Android (ef4a06e4d), which also moves
     /// the switch to the next request rather than the next turn.
     @MainActor
+    @MainActor
+    func backgroundWorkSnapshot() -> BackgroundWorkSnapshot {
+        guard let sid = sessionId, !isHelper else { return BackgroundWorkSnapshot() }
+        let registry = AgentJobRegistry.shared
+        return BackgroundWorkSnapshot(
+            runningSubAgents: registry.activeChildren(parent: sid).filter { $0.state == .running && !$0.looksStuck }.count,
+            queuedSubAgents: registry.queuedCount(parent: sid),
+            scheduledTasks: registry.liveScheduledJobs(createdBy: sid).count)
+    }
+
     func cancelWorkBoundToPreviousModel(reason: String) {
         if compactReservationToken != nil {
             compactTask?.cancel()
@@ -5475,7 +5510,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         return s
     }
 
-    func cancel() {
+    func cancel(scope: StopScope = .everything) {
         // [T-user-ask] Stop ends any pending question wait now (also via the
         // wait's task-cancellation handler; both paths are idempotent).
         cancelPendingUserAsk()
@@ -5494,41 +5529,16 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             self?.dumpQueueSnapshot("stop-AFTER+500ms")
         }
         isSuspended = false
+        delegationResultsMuted = scope == .everything && !isHelper
+        stopKeepsBackgroundWork = scope == .currentTurn
         if let sid = sessionId {
             SessionConcurrencyManager.shared.cancelWait(sessionId: sid)
-            // [T-sub-agents-busy] Stop means stop everything this conversation
-            // has in flight, including sub agents delegated in the background.
-            // The composer now shows Stop while only they are running, so it
-            // has to actually stop them; leaving them alive would tick the
-            // button back to Stop and post a result the user just cancelled.
-            // Each cancelled job still reports back through its own callback.
-            if !isHelper {
-                // [T-sub-agents-queue] Drop the backlog FIRST: cancelling a
-                // running job drains the queue, which would start the very
-                // delegations the user just stopped.
+            if scope == .everything {
                 AgentJobRegistry.shared.dropQueuedDelegations(parent: sid, reason: "user stopped the conversation")
-                // silent: a cancelled job normally reports back so a waiting
-                // model learns what happened — but here the callback IS what
-                // the user is stopping. Delivered, it wakes the parent, which
-                // reads "cancelled" as a sub-task that failed and delegates it
-                // again: three agents go grey and a fresh one starts, with
-                // nothing touched. Stop has to leave the conversation quiet.
                 AgentJobRegistry.shared.cancelAll(parent: sid, reason: "user stopped the conversation", silent: true)
+                AgentJobRegistry.shared.cancelScheduled(createdBy: sid,
+                                                        reason: "user stopped the conversation")
             }
-            // [T-scheduled-session-ownership] Also stop the TIMERS this
-            // conversation created. `cancelAll(parent:)` above only reaches
-            // `.childOfCurrent` jobs, so a `--target follow-up`/`new` loop
-            // started from here survived Stop and kept firing into the chat the
-            // user had just silenced — the one thing Stop is supposed to
-            // guarantee.
-            //
-            // NOT silent, unlike the sub agent sweep above: that one is quiet
-            // because a cancelled delegation would otherwise wake the parent
-            // and get re-delegated. A timer has no such loop — the user
-            // deliberately cancelled it, and the model should see that its
-            // schedule is gone rather than wait for a fire that never comes.
-            AgentJobRegistry.shared.cancelScheduled(createdBy: sid,
-                                                    reason: "user stopped the conversation")
         }
         stopCurrentCommand()
         // If the loop is suspended waiting for foreground, resume it so
@@ -7044,6 +7054,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             return !Task.isCancelled && !self.userDidCancel && ProviderTurnLimitPreferences().enabled && self.isProcessing &&
                 self.sessionId == learnedSession && self.learnedTurnRunToken == learnedRunToken &&
                 !self.pendingModelSwitch && ProviderConfigStore.shared.binding(for: learnedSession ?? "") == self.turnExpectedBinding
+        }, permitsFormatCorrection: { [weak self] toolTail in
+            guard let self, !Task.isCancelled, self.isProcessing, !self.userDidCancel,
+                  self.sessionId == learnedSession, self.learnedTurnRunToken == learnedRunToken,
+                  !self.pendingModelSwitch,
+                  ProviderConfigStore.shared.binding(for: learnedSession ?? "") == self.turnExpectedBinding else { return false }
+            return !toolTail || self.compactionResumeToolsArePaired()
         }, ownsTurn: { [weak self] in
             guard let self else { return false }
             return !Task.isCancelled && !self.userDidCancel && self.isProcessing &&
@@ -7184,10 +7200,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             if pendingModelSwitch {
                 pendingModelSwitch = false
                 let switchedBinding = ProviderConfigStore.shared.binding(for: learnedSession ?? "")
-                if let newEntry = resolveCurrentEntry(), newEntry.id != activeEntryId {
+                guard let newEntry = resolveCurrentEntry() else { throw CancellationError() }
+                if newEntry.id != activeEntryId {
                     let oldEntryId = activeEntryId
                     let promptModel = ProviderConfigStore.shared.entry(for: activeEntryId ?? "")?.model ?? activeModel
                     let replacement = await makeAgentProvider(for: newEntry)
+                    let switchedCredentials = await ProviderMultiKeyManager.shared.currentCredentialSnapshotAsync(for: newEntry.providerInstanceId)
                     try Task.checkCancellation()
                     guard activeTurnRecoveryRun === learnedRun, !userDidCancel,
                           sessionId == learnedSession, !pendingModelSwitch,
@@ -7195,13 +7213,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         throw CancellationError()
                     }
                     provider = replacement
+                    activeCompactionCredentialSnapshot = switchedCredentials
                     activeEntryId = newEntry.id
-                    activeGroupId = nil
-                    if let sid = sessionId,
-                       let binding = ProviderConfigStore.shared.binding(for: sid),
-                       case .group(let gid, _) = binding.primarySource {
-                        activeGroupId = gid
-                    }
                     activeModel = newEntry.model
                     // Swap only the model-specific fragments. They always sit
                     // right after the base prompt (both the setup code and the
@@ -7216,6 +7229,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     }
                     noteEffectiveEntry(activeEntryId)
                     logger.info("🔀 model switch applied at next request: \(oldEntryId ?? "nil") → \(newEntry.id) turn=\(turnCount + 1)")
+                }
+                // Changing between a group and an explicit pick can resolve to
+                // the SAME entry. The next request must still use the new policy.
+                activeGroupId = nil
+                if let binding = switchedBinding, case .group(let gid, _) = binding.primarySource {
+                    activeGroupId = gid
                 }
                 turnExpectedBinding = switchedBinding
             }
@@ -7695,9 +7714,60 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             }
             let foldRequestStartBlockIds = Set(messages[msgIdx].blocks.map(\.id))
             noteToolFoldRequestStarting(messageId: runMsgId)
+            // Retry the model step, not the user's send or any tool. The input,
+            // owner, history and committed prefix are immutable across attempts.
+            let step = ordinaryStep(group: activeGroupId, entryID: activeEntryId, message: messages[msgIdx])
+            var streamResult: StreamResult
+            var ordinaryResends = 0
+            var uncommittedDraft: [AssistantBlock] = []
+            defer {
+                // A later failed open must not make the last partial answer vanish.
+                if !uncommittedDraft.isEmpty, let step, activeTurnRecoveryRun === learnedRun,
+                   step.message.id == runMsgId, !step.message.isCompactedHistory,
+                   step.message.blocks.prefix(step.prefix.count).map(\.id) == step.prefix, step.message.error == nil,
+                   messages.last(where: { $0.role == .assistant }) === step.message,
+                   step.message.blocks.dropFirst(step.prefix.count).allSatisfy({ block in
+                       block.toolUseId == nil && block.toolStatus == nil &&
+                       (block.kind == .thinking || (block.kind == .text && block.content.isEmpty))
+                   }) {
+                    Self.clearUncommittedStreamTail(step.message, committedBlockCount: step.prefix.count)
+                    step.message.blocks.append(contentsOf: uncommittedDraft)
+                }
+            }
+            requestAttempts: while true {
+            let ordinary = step.map { _ in OrdinaryModelAttempt() }
+            // Complete the wait before removing a draft. No await between the
+            // final scope check and re-anchoring the same assistant row.
+            func recoverOrdinary(error: Error? = nil, incomplete: OrdinaryRetryCause? = nil) async throws -> Bool {
+                guard let step, let ordinary,
+                      try await waitForOrdinaryStep(step, attempt: ordinary, run: learnedRun,
+                                                    committed: committedBlockCount, error: error, incomplete: incomplete)
+                else { return false }
+                try Task.checkCancellation()
+                guard ordinaryRunIsCurrent(learnedRun),
+                      !pendingModelSwitch, sessionId == step.session, activeGroupId == nil,
+                      activeEntryId == step.entryID, step.message.id == runMsgId,
+                      let liveIndex = messages.firstIndex(where: { $0 === step.message }) else { throw CancellationError() }
+                msgIdx = liveIndex
+                flushDeferredStreamingTextUpdateIfNeeded()
+                let draft = step.message.blocks.dropFirst(committedBlockCount)
+                if draft.contains(where: { $0.kind == .text && !$0.content.isEmpty }) { uncommittedDraft = Array(draft) }
+                Self.clearUncommittedStreamTail(step.message, committedBlockCount: committedBlockCount)
+                step.message.isAwaitingModelResponse = true
+                ordinaryResends += 1
+                return true
+            }
             let stream: AsyncThrowingStream<AgentStreamEvent, Error>
             do {
-                stream = try await ProviderTurnRun.$current.withValue(learnedRun) {
+                stream = try await OrdinaryModelAttempt.open(ordinary, run: learnedRun) {
+                    if ordinaryResends > 0 {
+                        guard let step, ordinaryRunIsCurrent(learnedRun), !pendingModelSwitch,
+                              messages.indices.contains(msgIdx), messages[msgIdx] === step.message,
+                              sessionId == step.session, activeGroupId == nil, activeEntryId == step.entryID,
+                              ProviderConfigStore.shared.binding(for: step.session) == turnExpectedBinding else {
+                            throw CancellationError()
+                        }
+                    }
                     let upstream = try await streamWithGroupFallback(
                         turnRun: learnedRun,
                         provider: provider,
@@ -7749,11 +7819,22 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 try Task.checkCancellation()
                 let events = learnedRun.hasStreamEvents()
                 ProviderRequestFailure.trace(error, veto: events ? "events_exposed" : "before_first_event", events: events)
+                // A pooled provider can buffer just the announced model name.
+                // Keep the legacy event veto for every other pre-open failure.
+                let buffered = ordinary?.snapshot()
+                if events, buffered?.received == true, buffered?.unsafe == false {
+                    if try await recoverOrdinary(error: error) { continue requestAttempts }
+                    throw error
+                }
                 guard !events, !userDidCancel, activeTurnRecoveryRun === learnedRun,
                       sessionId == learnedSession, compactionResumeToolsArePaired() else { throw error }
                 // Explicit new model selection is applied at the top of this
                 // loop, never by reusing the captured old-model provider.
                 if pendingModelSwitch { turnCount -= 1; continue loopLabel }
+                if ordinary != nil {
+                    if try await recoverOrdinary(error: error) { continue requestAttempts }
+                    throw error // no second chance through the legacy task-wide pair
+                }
                 guard ProviderRequestFailure.mayRetryBeforeFirstEvent(error),
                       let attempt = taskBudget.takeTransientRetry() else { throw error }
                 try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 1_000_000_000)
@@ -7922,20 +8003,40 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             // retry the entire request via streamWithAutoRetry before giving up.
             // If auto-retry is also exhausted, re-enter streamWithGroupFallback
             // to try the next model in the group.
-            let streamResult: StreamResult
             do {
                 let result = try await processStreamEvents(
                     turnRun: learnedRun,
                     stream: stream,
                     msgIdx: msgIdx,
-                    provider: provider
+                    provider: provider,
+                    ordinaryAttempt: ordinary
                 )
+                // An EOF without a terminal event can be a dropped, partial
+                // answer. Do this *before* appending the assistant or any tools.
+                if ordinary != nil, result.stopReason == nil, result.toolEntries.isEmpty,
+                   !isEmptyResponse(result), try await recoverOrdinary(incomplete: .interrupted) {
+                    continue requestAttempts
+                }
                 // Detect empty responses — the stream completed without producing any
                 // content blocks or a stop reason.  This happens when the Anthropic API
                 // returns an SSE `event: error` (e.g. overloaded_error) inside an HTTP 200
                 // response: the SDK silently terminates the stream instead of throwing.
                 // Treat as a transient error so it enters the auto-retry path below.
-                if isEmptyResponse(result) {
+                if ordinary != nil, isEmptyResponse(result), !learnedRun.isRewritingStream() {
+                    // Keep the old one-shot nudge, but charge its request to
+                    // this same window. Never write it to the stored tool result.
+                    guard try await recoverOrdinary(incomplete: .empty) else {
+                        throw LLMError.providerError(message: AppLocalized("Model returned an empty response. Please try again or switch models."))
+                    }
+                    if !didInjectEmptyToolReminderThisRun {
+                        let afterTool = lastEffectiveMessageIsToolResult()
+                        if afterTool || lastEffectiveMessageIsBareAgentCallback() {
+                            didInjectEmptyToolReminderThisRun = true
+                            contextHistory = applyRequestImageBudget(afterTool ? historyWithEmptyToolResultReminder() : historyWithEmptyCallbackReminder())
+                        }
+                    }
+                    continue requestAttempts
+                } else if isEmptyResponse(result) {
                     // An empty UI is not evidence that no provider events were received.
                     try Task.checkCancellation()
                     guard !learnedRun.hasStreamEvents(), compactionResumeToolsArePaired() else {
@@ -8039,6 +8140,20 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 }
                 turnCount -= 1
                 continue loopLabel
+            } catch let failure where ordinary != nil && !learnedRun.isRewritingStream() && !learnedRun.hasSpentRecovery() {
+                // Keep protocol/key/capacity retries closed. Only this exact
+                // consumer can prove the failed step has no irreversible effect.
+                try Task.checkCancellation()
+                if try await recoverOrdinary(error: failure) { continue requestAttempts }
+                if let llm = failure as? LLMError, llm.isRetryable || llm.isFallbackable {
+                    if !learnedRun.hasStreamEvents() {
+                        Self.noteImageLimitError(llm, entryId: activeEntryId)
+                        throw llm
+                    }
+                    ProviderRequestFailure.trace(llm, veto: "ordinary_receipt_or_limit", events: true)
+                    throw ProviderChatAPINoReplayFailure(underlying: llm, exposedOutput: true)
+                }
+                throw failure
             } catch let streamError as LLMError where streamError.isRetryable || streamError.isFallbackable {
                 try Task.checkCancellation()
                 guard !learnedRun.hasStreamEvents(), compactionResumeToolsArePaired() else {
@@ -8223,10 +8338,21 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 }
             }
 
+            break requestAttempts
+            }
+            uncommittedDraft.removeAll()
             let streamEnd = Date()
             let assistantText = streamResult.assistantText
             let toolEntries = streamResult.toolEntries
-            if learnedRun.isRewritingStream(), !toolEntries.isEmpty {
+            if ordinaryResends > 0 {
+                try Task.checkCancellation()
+                guard ordinaryRunIsCurrent(learnedRun), messages.indices.contains(msgIdx),
+                      messages[msgIdx].id == runMsgId else { throw CancellationError() }
+                if !toolEntries.isEmpty, streamResult.stopReason != .toolUse {
+                    throw ProviderTurnLimitRejection(limit: nil, confirmedServerRejection: false).stopped(.brokenTools)
+                }
+            }
+            if (learnedRun.isRewritingStream() || learnedRun.hasCorrectedToolTail() || ordinaryResends > 0), !toolEntries.isEmpty {
                 try Task.checkCancellation()
                 guard learnedRun.ownsTurn() else { throw CancellationError() }
                 // The request may have used limited history. Check the local
@@ -8521,6 +8647,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     remainingSpeak = ""
                 }
                 if !remainingSpeak.isEmpty { speakQueued(remainingSpeak) }
+                if stopReason == .endTurn, !assistantText.isEmpty, messages[msgIdx].error == nil {
+                    messages[msgIdx].streamInterruptCount += ordinaryResends
+                }
                 let interruptCount = await MainActor.run { messages[msgIdx].streamInterruptCount }
                 let uiBlockCount = await MainActor.run { msgIdx < messages.count ? messages[msgIdx].blocks.count : -1 }
                 logger.info("[BlocksLost] PERSIST final (no-tool) sid=\(sessionId?.prefix(8) ?? "nil") agentParts=\(assistantMessage.parts.count) uiBlocks=\(uiBlockCount)")
@@ -8537,6 +8666,13 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 if let persistedId = await persistAgentMessage(assistantMessage, tokenUsage: turnUsage, thoughtSignatures: sigMap, streamInterruptCount: interruptCount, modelEntryId: activeEntryId),
                    assistantAgentIdx < agentHistory.count {
                     agentHistory[assistantAgentIdx].dbMessageId = persistedId
+                    if let step, taskBudget.hasOrdinaryRetries, stopReason == .endTurn,
+                       !assistantText.isEmpty, step.message.error == nil, ordinaryRunIsCurrent(learnedRun),
+                       await ChatStore.shared.messageSessionId(id: persistedId) == step.session,
+                       ordinaryRunIsCurrent(learnedRun), agentHistory.indices.contains(assistantAgentIdx),
+                       agentHistory[assistantAgentIdx].dbMessageId == persistedId {
+                        taskBudget.ordinaryStepCommitted()
+                    }
                     // [T-error-persist-ios] Persist this turn's error state AFTER the
                     // row exists + dbMessageId is assigned, keyed by that id, so the
                     // indicator survives reload. Write UNCONDITIONALLY (incl. nil) so a
@@ -8820,6 +8956,28 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 messages[msgIdx].completedAt = Date()
                 hitTurnLimit = false
                 break
+            }
+
+            // A completed model/tool exchange is real progress, unlike a fresh
+            // connection. Keep the window spent on an all-failed batch. Never
+            // re-dispatch a command here: its actual result is already in history.
+            if let step, taskBudget.hasOrdinaryRetries, ordinaryRunIsCurrent(learnedRun),
+               messages[msgIdx] === step.message, let requestId = deferredAssistantRaw?.id,
+               agentHistory.indices.contains(toolResultAgentIdx),
+               let resultId = agentHistory[toolResultAgentIdx].dbMessageId,
+               toolEntries.contains(where: { toolStatusStrings[$0.id] == "success" }),
+               toolEntries.allSatisfy({ toolStatusStrings[$0.id] == "success" || toolStatusStrings[$0.id] == "failed" }) {
+                let requestSession = await ChatStore.shared.messageSessionId(id: requestId)
+                let resultSession = await ChatStore.shared.messageSessionId(id: resultId)
+                guard ordinaryRunIsCurrent(learnedRun), messages.indices.contains(msgIdx),
+                      messages[msgIdx] === step.message, agentHistory.indices.contains(assistantAgentIdx),
+                      agentHistory.indices.contains(toolResultAgentIdx),
+                      agentHistory[assistantAgentIdx].dbMessageId == requestId,
+                      agentHistory[toolResultAgentIdx].dbMessageId == resultId else { throw CancellationError() }
+                if requestSession == step.session, resultSession == step.session, compactionResumeToolsArePaired() {
+                    taskBudget.ordinaryStepCommitted()
+                    if ordinaryResends > 0 { step.message.streamInterruptCount += ordinaryResends }
+                }
             }
 
             // [T-ios-queued-message-interrupt-on-toolclose] If the user queued a

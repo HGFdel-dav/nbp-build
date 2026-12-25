@@ -109,6 +109,17 @@ final class OpenAIAgentProvider: @unchecked Sendable {
     }
     static func main() async {
         let body = #"{"error":{"code":"session_turn_limit_exceeded","type":"invalid_request_error","message":"当前会话模型已回复 100 轮，达到上限。This conversation has reached 100 model turns."}}"#
+        let relay = #"{"error":{"code":"invalid_request_error","type":"invalid_request_error","message":"当前会话已达 100 轮上限，请新开会话继续（前面已完成对话不受影响）"}}"#
+        check(ProviderTurnLimitRejection.parse(status: 400, body: relay)?.limit == 100, "explicit generic relay turn refusal")
+        check(ProviderTurnLimitRejection.parse(status: 422, body: relay.replacingOccurrences(of: "100", with: "73"))?.limit == 73, "not hard-coded to 100")
+        for invalid in ["当前会话将达到 100 轮上限", "账户今日已达 100 轮上限", "当前会话已达 1 轮上限", "当前会话已达 100 token 上限", "当前会话已达 100 轮上限，但也可能余额不足", "当前会话已达 100 轮上限；请登录", "This conversation has reached 100 turns."] {
+            let sample = #"{"error":{"type":"invalid_request_error","message":""# + invalid + #""}}"#
+            check(ProviderTurnLimitRejection.parse(status: 400, body: sample) == nil, "ambiguous generic refusal")
+        }
+        for reason in ["insufficient_quota", "client_not_allowed", "rate_limit_exceeded", "context_length_exceeded"] {
+            let other = relay.replacingOccurrences(of: "\"code\":\"invalid_request_error\"", with: "\"code\":\"\(reason)\"")
+            check(ProviderTurnLimitRejection.parse(status: 400, body: other) == nil, "specific error takes priority")
+        }
         check(ProviderTurnLimitRejection.parse(status: 400, body: body)?.limit == 100, "exact actual bilingual error")
         for status in [200,401,403,429,500] { check(ProviderTurnLimitRejection.parse(status: status, body: body) == nil, "status rejected") }
         for text in ["bad json", #"{"error":{"code":"invalid_request","message":"session_turn_limit_exceeded 100"}}"#, #"{"code":"session_turn_limit_exceeded","limit":100}"#] {
@@ -158,10 +169,17 @@ final class OpenAIAgentProvider: @unchecked Sendable {
         }
         do {
             let agent = OpenAIAgentProvider([.reject(100,true), .normal])
-            agent.provider.turnCompactionContext = ProviderTurnContext(seed: base + "responses", entryId: nil, validate: { true })
-            let run = ProviderTurnRun(enabled: { true }, compact: { _ in messages(2) })
+            var recovered: [Bool] = []
+            agent.provider.turnCompactionContext = ProviderTurnContext(seed: base + "responses", entryId: "entry",
+                summaryRoute: { ProviderTurnRun.SummaryRoute(entryId:"entry", scope:"s", credentialFingerprint:"f", responses:$0) },
+                recoveredFormat: { route, full in recovered.append(route && full) }, validate: { true })
+            let run = ProviderTurnRun(enabled: { true }, compact: { _ in
+                check(ProviderTurnRun.summaryRoute?.responses == true && ProviderTurnRun.summaryRoute?.scope == "s", "summary follows actual endpoint")
+                return messages(2)
+            })
             let error = await drain(agent, count: 100, run: run)
             check(error == nil && agent.endpoints == ["ordinary", "responses"], "actual rejecting responses endpoint")
+            check(recovered == [true] && ProviderTurnRun.summaryRoute == nil, "successful recovery learned once, summary route released")
         }
         do {
             let agent = OpenAIAgentProvider([.preludeReject, .normal])

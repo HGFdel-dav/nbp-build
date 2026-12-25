@@ -202,6 +202,29 @@ extension AIChatViewModel {
         guard let instance = store.instance(for: entry.providerInstanceId) else {
             throw LLMProviderError.noCredentials
         }
+        // The turn-limit summary uses a fresh, non-agent provider. An automatic
+        // correction may not yet have a verified answer to persist. Use the
+        // exact route of the rejected conversation only in this scoped summary.
+        if ProviderTurnRun.isRecoverySummary, let route = ProviderTurnRun.summaryRoute,
+           route.entryId == entry.id {
+            guard instance.chatAPIFormatMode == .automatic, instance.credentialType == .apiKey,
+                  instance.providerType == .openAI || instance.providerType == .openAIResponses,
+                  let live = await ProviderMultiKeyManager.shared.currentCredentialSnapshotAsync(for: instance.id),
+                  let key = live.keys.first(where: { ProviderChatAPI.fingerprint($0) == route.credentialFingerprint }),
+                  ProviderMultiKeyManager.shared.isCurrentCredentialSnapshot(live, for: instance.id) else {
+                throw ProviderChatAPIError.requestScopeChanged
+            }
+            let sameEntry = instance.providerType == .openAIResponses
+                ? LLMProviderFactory.makeOpenAIResponsesProvider(instance: instance, model: entry.model, apiKeyOverride: key)
+                : LLMProviderFactory.makeOpenAIProvider(instance: instance, model: entry.model, apiKeyOverride: key)
+            LLMProviderFactory.applyModelOverrides(sameEntry, entry: entry)
+            ProviderChatAPI.configure(sameEntry, instance: instance, entry: entry)
+            guard let context = sameEntry.chatAPIContext, context.scope == route.scope,
+                  await context.validate() else { throw ProviderChatAPIError.requestScopeChanged }
+            try Task.checkCancellation()
+            sameEntry.forceResponsesAPI = route.responses
+            return sameEntry
+        }
         let customBase = instance.effectiveCustomBaseURL
         let appendV1 = instance.appendV1Suffix
         // Custom UA only for custom-base OpenAI/Anthropic-compat (proxy/relay) instances;

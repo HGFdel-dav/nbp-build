@@ -39,7 +39,9 @@ def build():
     decls='\n'.join(declaration(api,s) for s in ['enum ProviderChatAPIFormat:','enum ProviderChatAPIError:','struct ProviderChatEndpointRejection:','struct ProviderClientAdmissionRejection:','struct ProviderChatAPINoReplayFailure:','final class ProviderChatAPIBudget:'])
     context=declaration(api,'final class ProviderChatAPIContext:')
     budget=declaration(engine,'final class ProviderTurnTaskBudget:')
-    run_state='\n'.join(extract.function(engine,s) for s in ['    func workingChatFormat(', '    func acceptWorkingChatFormat('])
+    run_state='\n'.join(extract.function(engine,s) for s in ['    func workingChatFormat(', '    func acceptWorkingChatFormat(', '    func reserveFormatCorrection(', '    func hasCorrectedToolTail(', '    func hasStreamEvents('])
+    pair_helpers='\n'.join(extract.function(agent,s) for s in ['    private static func replayKey(', '    private static func capChatId(', '    private static func completedToolHistory('])
+    pair_helpers=next(x for x in agent.splitlines() if x.startswith('    private static let maxChatCompletionsIdLength = '))+'\n'+pair_helpers
     checks['key_rebuild_shares_provisional_only']=all(t in context for t in ['ProviderTurnRun.current?.workingChatFormat(scope)','ProviderTurnRun.current?.acceptWorkingChatFormat(format.rawValue, scope: scope)'])
     checks['key_capacity_never_parked']= 'if var capacity = error as? ProviderContextCapacityRejection' in events
     ticket_bridge=extract.function(vm,'    func armContextCapacityResume(')
@@ -61,6 +63,10 @@ def build():
     checks['no_replay_after_exposure_or_correction']=(
         'else if exposedEvents || corrected {continuation.finish(throwing:ProviderChatAPINoReplayFailure(underlying: error))}' in negotiated
         and 'error is ProviderChatAPINoReplayFailure' in events and fallback.count('error is ProviderChatAPINoReplayFailure')==2)
+    checks['owner_pairing_prior_output_and_full_id']=all(s in negotiated+pair_helpers for s in (
+        'await run.permitsFormatCorrection(toolTail)', 'await run.ownsTurn()', '!run.hasStreamEvents()',
+        'run?.reserveFormatCorrection(context.scope', 'Self.completedToolHistory(messages',
+        'pending.isEmpty && !prior.isEmpty', '!priorCalls.contains(key)', 'finishedCalls.insert(key).inserted'))
     checks['one_pre_event_user_correction']=all(s in negotiated for s in (
         'last.role == .user', 'case .toolUse, .toolResult: return true', 'rejection.target != format,budget.take()',
         'throw ProviderChatAPIError.requestScopeChanged'))
@@ -75,7 +81,7 @@ def build():
     sources={}
     for name,values in {
        'api_capacity_20261213.swift':{'CAPACITY_TYPE':shared,'TASK_BUDGET':budget,'CAPACITY_TARGET':'\n'.join([outcome,pairing,target,extract.function(comp,'    func withinTurnCompactionTarget(')]),'CAPACITY_TICKET_BRIDGE':ticket_bridge,'CAPACITY_PAIRING':extract.function(vm,'    func compactionResumeToolsArePaired('),'RECOVER_HELPER':helper},
-       'api_format_task_20261213.swift':{'API_DECLARATIONS':shared+'\n'+decls,'API_CONTEXT':context,'API_RUN_STATE':run_state,'API_STREAM_EVENTS':stream_events,'NEGOTIATED_METHOD':negotiated},
+       'api_format_task_20261213.swift':{'API_DECLARATIONS':shared+'\n'+decls,'API_CONTEXT':context,'API_RUN_STATE':run_state,'API_STREAM_EVENTS':stream_events,'FORMAT_PAIR_HELPERS':pair_helpers,'NEGOTIATED_METHOD':negotiated},
     }.items():
         text=(ROOT/'scripts/fixtures'/name).read_text()
         for label,actual in values.items():
@@ -85,7 +91,8 @@ def build():
         sources[name]=text
     checks['strict_native_fixtures']=(
         'precondition(labels.count==28 && assertions==63)' in sources['api_capacity_20261213.swift'] and
-        'precondition(labels.count==28 && assertions==49)' in sources['api_format_task_20261213.swift'])
+        'precondition(labels.count==28 && assertions==49)' in sources['api_format_task_20261213.swift'] and
+        'precondition(labels.count==37 && assertions==58)' in sources['api_format_task_20261213.swift'])
     assert all(checks.values()), checks
     return checks,sources,helper,negotiated
 
@@ -127,6 +134,8 @@ def main():
                             if stage=='run':
                                 marker='CAPACITY_HELPER_NATIVE_PASS cases=28 assertions=63' if 'capacity' in name else 'FORMAT_TASK_NATIVE_PASS cases=28 assertions=49'
                                 assert r.stdout.splitlines().count(marker)==1
+                                if name.startswith('api_format_task_'):
+                                    assert r.stdout.splitlines().count('FORMAT_TOOL_TAIL_PASS cases=9 assertions=9') == 1
                                 if 'capacity' in name:
                                     assert r.stdout.splitlines().count('CAPACITY_SINGLE_TURN_PASS cases=3') == 1
                 result['native']='PASS_SWIFT5_SWIFT6';rc=0

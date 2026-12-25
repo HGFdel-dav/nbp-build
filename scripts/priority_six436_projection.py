@@ -226,3 +226,35 @@ def reviewed435_workflow(raw):
     if hashlib.sha256(raw).hexdigest() != PRIOR_SHA:
         raise ValueError('workflow inverse differs from reviewed 435 workflow')
     return raw
+
+# Exact build438-only inverse for the TrollStore/iSH runtime-JIT addition.
+_reviewed435_workflow_437 = reviewed435_workflow
+JIT_CACHE_438 = '''          key: native-v64r-ios15.5-runtimejit-aojit-${{ runner.arch }}-${{ hashFiles('deps/build_*.sh', 'deps/rclone-mobile/**', 'deps/prepare_alpine_rootfs.sh', '.gitmodules', 'scripts/patch_ish_uname.py', 'scripts/patch_ish_runtime_jit.py') }}
+'''
+JIT_STEP_438 = '''      - name: Apply pinned iSH compatibility and runtime JIT patches
+        if: env.APP_MODE == 'build'
+        run: |
+          python3 scripts/patch_ish_uname.py --apply deps/ish
+          python3 scripts/patch_ish_runtime_jit.py --apply deps/ish
+          python3 scripts/patch_ish_uname.py --verify deps/ish
+          python3 scripts/test_ish_uname_patch_20261223.py
+          python3 scripts/test_ish_runtime_jit_patch.py
+          python3 -B scripts/test_aojit_workload_patches.py
+'''
+def reviewed435_workflow(raw):
+    # Only undo this exact build438 JIT delta, then pass the original strict
+    # 437 workflow inverse; every unreviewed change is still rejected by hash.
+    if hashlib.sha256(raw).hexdigest() in (PRIOR_SHA, CURRENT_SHA):
+        return _reviewed435_workflow_437(raw)
+    source_gate_chunk = b'''          # Runtime JIT must be rooted in the exact TrollStore-gated source patch;\n          # verify the patch recipe before the native iSH build applies it.\n          python3 scripts/test_runtime_jit_integration.py\n          python3 scripts/test_ish_runtime_jit_patch.py --source-only\n'''
+    if raw.count(source_gate_chunk) != 1:
+        raise ValueError('build438 source JIT gate missing/duplicate')
+    raw = raw.replace(source_gate_chunk, b'', 1)
+    if raw.count(JIT_CACHE_438.encode()) != 1 or raw.count(JIT_STEP_438.encode()) != 1:
+        raise ValueError('build438 JIT workflow delta missing/duplicate')
+    raw = raw.replace(JIT_CACHE_438.encode(), CURRENT_UNAME_CACHE.encode(), 1)
+    raw = raw.replace(JIT_STEP_438.encode(), UNAME_STEP.encode(), 1)
+    if raw.count(b'CURRENT_PROJECT_VERSION=160653') != 1:
+        raise ValueError('build438 package version missing/duplicate')
+    raw = raw.replace(b'CURRENT_PROJECT_VERSION=160653', b'CURRENT_PROJECT_VERSION=160652', 1)
+    return _reviewed435_workflow_437(raw)

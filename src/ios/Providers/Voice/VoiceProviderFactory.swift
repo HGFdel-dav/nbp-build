@@ -144,6 +144,20 @@ enum VoiceProviderFactory {
                                              baseURL: custom ?? "https://api.deepgram.com",
                                              apiKey: apiKey)
             }
+            // Fish Audio's documented OpenAI-compatible layer.
+            if normalizedBase.contains("fish.audio") {
+                return FishAudioVoiceProvider(providerId: instance.id,
+                                              baseURL: custom ?? "https://api.fish.audio/compat/v1",
+                                              apiKey: apiKey)
+            }
+            // Zhipu GLM-TTS is its own speech-output endpoint; ASR stays on
+            // the generic OpenAI-compatible implementation.
+            if normalizedBase.contains("open.bigmodel.cn") || normalizedBase.contains("api.z.ai")
+                || normalizedBase.contains("zhipu") {
+                return ZhipuVoiceProvider(providerId: instance.id,
+                                          baseURL: custom ?? "https://open.bigmodel.cn",
+                                          apiKey: apiKey)
+            }
             return VoiceProvider(providerId: instance.id,
                                  baseURL: custom ?? "https://api.openai.com",
                                  apiKey: apiKey)

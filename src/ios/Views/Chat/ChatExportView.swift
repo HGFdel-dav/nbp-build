@@ -31,7 +31,7 @@ enum ChatExportKind: Identifiable {
 
 // MARK: - Renderer
 
-enum ChatExportRenderer {
+enum ChatWholeConversationRenderer {
 
     enum RowKind {
         case user      // right-aligned bubble
@@ -416,11 +416,11 @@ struct ChatExportSheet: View {
     private func generate() {
         guard generating else { return }
         generating = false
-        let rows = ChatExportRenderer.buildRows(from: messages)
+        let rows = ChatWholeConversationRenderer.buildRows(from: messages)
         Task.detached(priority: .userInitiated) {
             switch kind {
             case .longImage:
-                let rendered = ChatExportRenderer.renderLongImages(
+                let rendered = ChatWholeConversationRenderer.renderLongImages(
                     rows: rows, modelName: modelName, dateText: dateText)
                 await MainActor.run {
                     self.images = rendered
@@ -428,7 +428,7 @@ struct ChatExportSheet: View {
                     if rendered.isEmpty { self.errorText = AppLocalized("生成失败") }
                 }
             case .pdf:
-                let data = ChatExportRenderer.renderPDF(
+                let data = ChatWholeConversationRenderer.renderPDF(
                     rows: rows, modelName: modelName, dateText: dateText)
                 await MainActor.run {
                     if let data {

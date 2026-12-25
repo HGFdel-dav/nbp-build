@@ -2,9 +2,290 @@ import Foundation
 
 private let logger = AppLogger(category: "AIChatVM")
 
+// MARK: - Ordinary chat: one attempt spanning open, prime and consumption
+
+/// A consumer receipt, not permission to retry inside a provider. In particular,
+/// leave ProviderTurnRun.hasStreamEvents() strict for negotiation, keys, summaries
+/// and groups. We can retry a *failed model step* only before tool execution.
+struct OrdinaryStreamReceipt: Sendable {
+    var received = false
+    var unsafe = false
+    var ended = false
+    mutating func observe(_ event: AgentStreamEvent) {
+        received = true
+        switch event {
+        case .responseModel, .contentBlockStart(.text), .thinkingDelta, .textDelta:
+            break // metadata or replaceable, uncommitted UI only
+        case .usage(let usage):
+            if usage.inputTokens > 0 || usage.outputTokens > 0 ||
+                (usage.cacheReadInputTokens ?? 0) > 0 || (usage.cacheCreationInputTokens ?? 0) > 0 {
+                unsafe = true // do not silently discard reported billing
+            }
+        case .done(.endTurn): ended = true
+        case .done, .contentBlockStart(.toolUse), .toolCallComplete, .toolInputDelta,
+             .reasoningEcho, .reasoningContent:
+            unsafe = true
+        }
+    }
+}
+
+/// Scoped to one opening, never to a model or shared session cache. The SSE
+/// worker publishes its final receipt just once, including on thrown exits.
+final class OrdinaryModelAttempt: @unchecked Sendable {
+    @TaskLocal static var current: OrdinaryModelAttempt?
+    let hints = OrdinaryRetryHints()
+    let endpoint = ProviderChatAPIBudget()
+    private let lock = NSLock()
+    private var receipt = OrdinaryStreamReceipt()
+    private var prelude = OrdinaryStreamReceipt()
+    private var released = false
+
+    /// Preserve normal per-provider budgets on all non-ordinary routes. Only the
+    /// children of this one opening inherit these receipts, never the next step.
+    @MainActor static func open(_ attempt: OrdinaryModelAttempt?, run: ProviderTurnRun,
+                                _ body: @MainActor () async throws -> AsyncThrowingStream<AgentStreamEvent, Error>)
+        async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        guard let attempt else { return try await ProviderTurnRun.$current.withValue(run) { try await body() } }
+        return try await $current.withValue(attempt) {
+            try await OrdinaryRetryHints.$current.withValue(attempt.hints) {
+                try await ProviderChatAPIBudget.$current.withValue(attempt.endpoint) {
+                    try await ProviderTurnRun.$current.withValue(run) { try await body() }
+                }
+            }
+        }
+    }
+
+    // MultiKey can withhold an entire prelude until real content arrives.
+    // Observe its shape, not its data; no key rotation or redelivery here.
+    func buffer(_ event: AgentStreamEvent) {
+        lock.lock(); defer { lock.unlock() }; prelude.observe(event)
+    }
+    func releasePrelude() {
+        lock.lock(); defer { lock.unlock() }; released = true
+    }
+    func finish(_ value: OrdinaryStreamReceipt) {
+        lock.lock(); defer { lock.unlock() }; receipt = value
+    }
+    func snapshot() -> OrdinaryStreamReceipt {
+        lock.lock(); defer { lock.unlock() }
+        var value = receipt
+        if !released && prelude.received { value.received = true }
+        if prelude.unsafe || (released && !receipt.received) { value.unsafe = true }
+        return value
+    }
+}
+
+enum OrdinaryRetryCause: String {
+    case network, service, throttled, interrupted, empty
+
+    static func failure(_ error: Error, observed: Bool) -> Self? {
+        var cause = error
+        if let protected = error as? ProviderChatAPINoReplayFailure {
+            // Only the assistant consumer can attest to a safe draft. A failed
+            // correction or a rejected/rewritten request is never an empty draft.
+            guard observed, protected.recoveryContext == nil else { return nil }
+            cause = protected.underlying
+        }
+        if let llm = cause as? LLMError {
+            switch llm {
+            case .rateLimited: return .throttled
+            case .transientError(let message, let status):
+                // Reject explicit account, configuration and policy failures even
+                // inside a temporary service envelope. Never match UI copy.
+                // The normal classifier gives 5xx priority over the body. Check
+                // the detail separately so e.g. HTTP 503: insufficient_quota stops.
+                let prefix = status.map { "HTTP \($0):" } ?? ""
+                let detail = message.hasPrefix(prefix) ? String(message.dropFirst(prefix.count)) : message
+                let kind = MultiKeyFailureKind.classify(LLMError.providerError(message: detail))
+                switch kind {
+                case .quota, .credential, .forbidden, .identityRejected, .clientAdmissionDenied, .requestTooLarge: return nil
+                default: break
+                }
+                if let status, ![408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529].contains(status) { return nil }
+                if kind == .rateLimit { return .throttled }
+                if status == 408 { return .network }
+                return observed && status == nil ? .interrupted : .service
+            case .networkError:
+                guard MultiKeyFailureKind.classify(llm) == .network else { return nil }
+            default: return nil
+            }
+        }
+        // Reuse the transport allowlist. No trust, permission, cancellation,
+        // capacity, decode or arbitrary provider failure becomes retryable.
+        return ProviderRequestFailure.mayRetryBeforeFirstEvent(cause) && !(cause is ProviderTurnLimitRejection) ? .network : nil
+    }
+
+    func delay(at attempt: Int, ladder: [Int], serverWait: Int?) -> Int? {
+        guard attempt > 0, attempt <= ladder.count, attempt <= 5 else { return nil }
+        let delay = ladder[attempt - 1]
+        guard self == .throttled else { return delay }
+        // Official 116: use Retry-After; fall back to 5s and do not send
+        // early if the service requires a wait outside its 30-second window.
+        let floor = serverWait ?? 5
+        guard floor > 0, floor <= 30 else { return nil }
+        return max(floor, delay)
+    }
+
+    func notice(status: Int?) -> String {
+        switch self {
+        case .network: return AppLocalized("Network line failed")
+        case .service:
+            let code = status.map { "HTTP \($0)" } ?? AppLocalized("Interrupted")
+            return AppLocalizedFormat("Service temporarily unavailable: %@", code)
+        case .throttled: return AppLocalized("Rate limited")
+        case .empty: return AppLocalized("Empty response")
+        case .interrupted: return AppLocalized("Interrupted")
+        }
+    }
+}
+
 // MARK: - Auto-Retry + Group-Level Fallback
 
 extension AIChatViewModel {
+
+    // MARK: - Boundaries for one ordinary model step
+
+    struct OrdinaryStep {
+        let session: String
+        let entryID: String
+        let authRevision: UInt
+        let epoch: UUID
+        let marker: String?
+        let scope: String?
+        let message: ChatMessage
+        let prefix: [UUID]
+        let history: [AgentMessage] // copy-on-write; hash only on a failure
+    }
+
+    func ordinaryStep(group: String?, entryID: String?, message: ChatMessage) -> OrdinaryStep? {
+        guard group == nil, helperConfig == nil, remoteDeviceId == nil,
+              let sid = sessionId, let entryID else { return nil }
+        return OrdinaryStep(session: sid, entryID: entryID,
+                            authRevision: ProviderConfigStore.shared.authRevision,
+                            epoch: compactionContinuationEpoch, marker: cachedLatestMarker?.id,
+                            scope: compactionExecutionScope(), message: message,
+                            prefix: message.blocks.map(\.id), history: agentHistory)
+    }
+
+    /// Shared by the pre-dispatch path and the two commit points. A healthy
+    /// response still belongs to this task if the user queued a model change.
+    func ordinaryRunIsCurrent(_ run: ProviderTurnRun) -> Bool {
+        activeTurnRecoveryRun === run && activeCompactionTaskToken == learnedTurnRunToken &&
+        activeCompactionTaskBudget === run.taskBudget && run.ownsTurn()
+    }
+
+    private func ordinaryOwner(_ step: OrdinaryStep, run: ProviderTurnRun) -> Bool {
+        !Task.isCancelled && !userDidCancel && !pendingModelSwitch && !delegationResultsMuted &&
+        ordinaryRunIsCurrent(run) && isProcessing &&
+        !isCompacting && !isQueueBlockedByCompaction && !isSuspended && !backgroundSuspended &&
+        helperConfig == nil && remoteDeviceId == nil && sessionId == step.session &&
+        compactionContinuationEpoch == step.epoch && cachedLatestMarker?.id == step.marker &&
+        !promptQueue.contains(where: { !$0.deferUntilIdle }) &&
+        messages.last(where: { $0.role == .assistant }) === step.message &&
+        !step.message.isCompactedHistory &&
+        ProviderConfigStore.shared.authRevision == step.authRevision &&
+        ProviderConfigStore.shared.binding(for: step.session) == turnExpectedBinding
+    }
+
+    /// The app's own reminder is appended synchronously, but receives its row ID
+    /// on a later MainActor turn. Accept only that nil -> saved transition in a
+    /// copy of the pre-open history; tool IDs and the live transcript stay exact.
+    private func ordinaryFingerprint(_ step: OrdinaryStep, start: Int) -> String? {
+        guard agentHistory.count == step.history.count, agentHistory.indices.contains(start) else { return nil }
+        var saved = step.history[start...]
+        let last = saved.endIndex - 1
+        if saved[last].dbMessageId == nil, saved[last].role == .user,
+           saved[last].parts.count == 1, case .text(let reminder) = saved[last].parts[0],
+           reminder.hasPrefix("<system-reminder>" + Self.kPersonaReminderMarker),
+           let row = agentHistory[last].dbMessageId {
+            saved[last].dbMessageId = row
+        }
+        return ProviderTaskHistoryFingerprint.make(saved)
+    }
+
+    private func ordinaryBoundary(_ step: OrdinaryStep, run: ProviderTurnRun,
+                                  committed: Int, start: Int, fingerprint: String) -> Bool {
+        guard ordinaryOwner(step, run: run), !run.isRewritingStream(), !run.hasSpentRecovery(),
+              let scope = step.scope, compactionExecutionScope() == scope,
+              let entry = resolveCurrentEntry(), entry.id == step.entryID, !entry.isHidden,
+              ProviderConfigStore.shared.instance(for: entry.providerInstanceId)?.isEnabled == true,
+              let membership = activeCompactionCredentialSnapshot,
+              ProviderMultiKeyManager.shared.isCurrentCredentialSnapshot(membership, for: entry.providerInstanceId),
+              agentHistory.count == step.history.count, start < agentHistory.count,
+              ProviderTaskHistoryFingerprint.make(agentHistory[start...]) == fingerprint,
+              compactionResumeToolsArePaired(), committed == step.prefix.count,
+              step.message.blocks.prefix(committed).map(\.id) == step.prefix else { return false }
+        // Do not turn an interrupted or still-running tool into an unobserved retry.
+        return step.message.blocks.dropFirst(committed).allSatisfy { block in
+            block.toolUseId == nil && block.toolStatus == nil && (block.kind == .text || block.kind == .thinking)
+        }
+    }
+
+    /// The previous worker has already unwound. Only an uncommitted, reversible
+    /// draft can be replaced. No synthetic button press or new agent task.
+    func waitForOrdinaryStep(_ step: OrdinaryStep, attempt: OrdinaryModelAttempt,
+                             run: ProviderTurnRun, committed: Int,
+                             error: Error? = nil, incomplete: OrdinaryRetryCause? = nil) async throws -> Bool {
+        try checkTurnOwner(run)
+        let receipt = attempt.snapshot()
+        guard !receipt.unsafe, !receipt.ended || incomplete == .empty,
+              !run.hasStreamEvents() || receipt.received,
+              !attempt.endpoint.didCorrectEndpoint, !run.isRewritingStream(), !run.hasSpentRecovery(),
+              ordinaryOwner(step, run: run), step.message.error == nil,
+              let cause = incomplete ?? error.flatMap({ OrdinaryRetryCause.failure($0, observed: receipt.received) }),
+              let start = step.history.lastIndex(where: { Self.isUserBubbleEntry($0) }),
+              let fingerprint = ordinaryFingerprint(step, start: start),
+              ordinaryBoundary(step, run: run, committed: committed, start: start, fingerprint: fingerprint)
+        else { return false }
+        let serverWait = attempt.hints.waitSeconds
+        if cause == .throttled, let serverWait, serverWait > 30 { return false }
+        guard let number = run.taskBudget.takeOrdinaryRetry(limit: Self.retryDelays.count),
+              let seconds = cause.delay(at: number, ladder: Self.retryDelays, serverWait: serverWait) else {
+            logger.info("[OrdinaryRetry] exhausted sid=\(step.session.prefix(8)) kind=\(cause.rawValue)")
+            return false
+        }
+        let message = step.message
+        let source = (error as? ProviderChatAPINoReplayFailure)?.underlying ?? error
+        let notice = cause.notice(status: (source as? LLMError)?.httpStatusCode)
+        let originalPath = NetworkMonitor.shared.pathSnapshot()
+        // These are the same fields both error renderers already observe. A Stop
+        // or picker change also cancels the task that owns the countdown.
+        autoRetryNetworkHint = ""
+        autoRetryIsNetwork = cause == .network
+        autoRetryCountdown = seconds
+        autoRetryAttempt = number
+        message.error = notice
+        logger.info("[OrdinaryRetry] wait sid=\(step.session.prefix(8)) attempt=\(number)/\(Self.retryDelays.count) seconds=\(seconds) kind=\(cause.rawValue)")
+        defer {
+            if activeTurnRecoveryRun === run {
+                if message.error == notice { message.error = nil }
+                autoRetryCountdown = 0
+                autoRetryAttempt = 0
+                autoRetryIsNetwork = false
+                autoRetryNetworkHint = ""
+            }
+        }
+        for remaining in stride(from: seconds, through: 1, by: -1) {
+            autoRetryCountdown = remaining
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            try checkTurnRetry(run)
+            guard ordinaryOwner(step, run: run), message.error == notice else { throw CancellationError() }
+            // As in 437, a real network handover can skip a network backoff.
+            // A provider's Retry-After cannot be short-circuited by a handover.
+            if cause == .network {
+                let path = NetworkMonitor.shared.pathSnapshot()
+                if path.satisfied && path.generation != originalPath.generation { break }
+            }
+        }
+        try checkTurnRetry(run)
+        let finalReceipt = attempt.snapshot()
+        guard !finalReceipt.unsafe, finalReceipt.received == receipt.received,
+              finalReceipt.ended == receipt.ended, (!run.hasStreamEvents() || finalReceipt.received),
+              !attempt.endpoint.didCorrectEndpoint,
+              ordinaryBoundary(step, run: run, committed: committed, start: start, fingerprint: fingerprint) else { return false }
+        logger.info("[OrdinaryRetry] ready sid=\(step.session.prefix(8)) attempt=\(number) kind=\(cause.rawValue)")
+        return true
+    }
 
     // MARK: - Auto-Retry on Network Errors
 
@@ -386,6 +667,9 @@ extension AIChatViewModel {
                 if error is ProviderTurnLimitRejection { throw error }
                 if error is ProviderContextCapacityRejection { throw error }
                 if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                // Direct chats have one owner for opening AND reading the response.
+                // Don't run the older eager resend/ladder inside its five retries.
+                if activeGroupId == nil, OrdinaryRetryHints.current != nil { throw error }
                 // Check if group uses "always" fallback strategy — if so, treat all
                 // errors as immediately fallbackable (skip auto-retry on current model).
                 let groupFallbackStrategy = activeGroupId

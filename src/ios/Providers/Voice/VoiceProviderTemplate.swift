@@ -284,5 +284,37 @@ struct VoiceProviderTemplate: Identifiable {
             tint: .orange,
             note: nil
         ),
+        VoiceProviderTemplate(
+            id: "fishaudio",
+            name: "Fish Audio",
+            providerType: .openAI,
+            baseURL: "https://api.fish.audio/compat/v1",
+            appendV1: false,
+            capability: AppLocalized("Recognition + synthesis", comment: "Voice provider capability"),
+            baseURLMarkers: ["fish.audio"],
+            mockModels: [
+                LLMModel(id: "fish-audio/s2.1-pro-free", displayName: "Fish S2.1 Pro (Free)", provider: "fishaudio", modalityOverride: .audioOutput),
+                LLMModel(id: "fish-audio/s2.1-pro", displayName: "Fish S2.1 Pro", provider: "fishaudio", modalityOverride: .audioOutput),
+                LLMModel(id: "fish-audio/transcribe-1", displayName: "Fish Transcribe-1 (ASR)", provider: "fishaudio", modalityOverride: .audioInput),
+            ],
+            symbol: "fish",
+            tint: .teal,
+            note: AppLocalized("Copy a Fish Audio voice ID from the voice library or a cloned voice under Add Custom Model. Use fish-audio/s2.1-pro-free for free development.", comment: "Fish Audio voice note")
+        ),
+        VoiceProviderTemplate(
+            id: "zhipu-tts",
+            name: "Zhipu GLM-TTS",
+            providerType: .openAI,
+            baseURL: "https://open.bigmodel.cn/api/paas/v4",
+            appendV1: false,
+            capability: AppLocalized("Speech synthesis (TTS)", comment: "Voice provider capability"),
+            baseURLMarkers: ["open.bigmodel.cn", "api.z.ai", "zhipu"],
+            mockModels: [
+                LLMModel(id: "glm-tts", displayName: "GLM-TTS", provider: "zhipu", modalityOverride: .audioOutput),
+            ],
+            symbol: "waveform",
+            tint: .blue,
+            note: AppLocalized("Zhipu GLM-TTS uses the GLM-TTS speech endpoint; custom voice IDs can be entered as a custom model.", comment: "Zhipu voice note")
+        ),
     ]
 }

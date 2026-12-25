@@ -11,6 +11,7 @@ kernel_h = (IOS / "iSH/ISHKernel.h").read_text()
 kernel_m = (IOS / "iSH/ISHKernel.m").read_text()
 rootfs_view = (IOS / "Views/Rootfs/RootfsManagementView.swift").read_text()
 settings = (IOS / "Views/Rootfs/AOJITSettingsView.swift").read_text()
+runtime_view = (IOS / "Views/Rootfs/RuntimeJITSettingsView.swift").read_text()
 pbx = (IOS / "Minis.xcodeproj/project.pbxproj").read_text()
 builder = (ROOT / "deps/build_ish.sh").read_text()
 builder_aot = (ROOT / "deps/build_aot.sh").read_text()
@@ -42,12 +43,24 @@ checks = {
     "settings switch uses persisted kernel API and status report": all(x in settings for x in (
         "ISHKernel.setAOJITEnabled(value)", "ISHKernel.aojitStatusReport()",
         "刷新 AOJIT 运行状态", "本会话已用到的模块", "AOT 命中", "没有命中对应的预编译加速代码")),
+    "runtime JIT status is truthful and TrollStore-triggered": (
+        all(x in kernel_h for x in (
+            "+ (BOOL)isRuntimeJITBuildEnabled;", "+ (BOOL)isRuntimeJITActive;", "+ (BOOL)isRuntimeJITProcessDebugged;"))
+        and all(x in kernel_m for x in (
+            'MINIS_CS_DEBUGGED', 'csops(getpid(), 0', 'MINIS_RUNTIME_JIT_COMPILED',
+            'ish_runtime_jit_active()','jit_control(command, strlen(command))'))
+        and all(x in runtime_view for x in (
+            "RuntimeJITSettingsSection", "apple-magnifier://enable-jit", "已连接调试器",
+            "没有调试状态时继续使用 AOJIT"))),
+    "Rootfs separates runtime JIT from AOJIT": (
+        "RuntimeJITSettingsSection()" in rootfs_view
+        and rootfs_view.index("RuntimeJITSettingsSection()") < rootfs_view.index("AOJITSettingsSection()")),
     "Xcode registers view file, build phase and source group": all(x in pbx for x in (
         "AOJITSettingsView.swift in Sources", "path = AOJITSettingsView.swift;",
         "A0A017500000000000000001", "A0A017500000000000000002")),
-    "native static library uses AOT-only JIT configuration": (
-        "-Djit=true" in builder and "-Djit_emit=false" in builder
-        and "-Djit_emit=true" not in builder),
+    "native static library includes runtime JIT emission while retaining AOJIT": (
+        "-Djit=true" in builder and "-Djit_emit=true" in builder
+        and "-Djit_emit=false" not in builder),
     "build_ish invokes AOT archive assembly": (
         'bash "$SCRIPT_DIR/build_aot.sh"' in builder
         and "libish_aot.a" in builder_aot
@@ -130,10 +143,11 @@ checks = {
         and "current != want" in uname_patch
         and 'strcpy(uts->hostname, hostname);' in uname_patch
     ),
-    "app and recorder share exact uname patch, with old native cache excluded": (
-        "Apply bounded iSH hostname copy fix" in app_wf
+    "app and recorder share exact uname patch, with runtime JIT cache separated": (
+        "Apply bounded iSH hostname copy fix and runtime JIT gate" in app_wf
         and "patch_ish_uname.py --apply deps/ish" in app_wf
-        and "native-v64r-ios15.5-compat429-e6521d9-uname-bounded-" in app_wf
+        and "native-v64r-ios15.5-runtimejit-aojit-" in app_wf
+        and "patch_ish_runtime_jit.py --apply deps/ish" in app_wf
         and 'patch_ish_uname.py" --apply "$ISH"' in recorder
         and 'patch_ish_uname.py" --verify "$ISH"' in recorder
         and '" M kernel/uname.c"' in recorder

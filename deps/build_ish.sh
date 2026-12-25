@@ -121,6 +121,11 @@ init_submodules() {
         log_info "Submodules already initialized"
     fi
 
+    # Apply the exact runtime-JIT safety patch only to the pinned iSH checkout.
+    # The patcher verifies the submodule HEAD and is idempotent across clean,
+    # debug and release builds; the built-in AOT archive remains untouched.
+    python3 "$SCRIPT_DIR/../scripts/patch_ish_runtime_jit.py" --apply "$ISH_DIR"
+
     cd "$SCRIPT_DIR"
 }
 
@@ -219,7 +224,7 @@ build_ish() {
             -Dengine=asbestos \
             -Dguest_arch=arm64 \
             -Djit=true \
-            -Djit_emit=false
+            -Djit_emit=true
     else
         # Reconfigure both options: an existing build-ios/ from before
         # b_ndebug was introduced would otherwise keep asserts enabled.
@@ -228,7 +233,7 @@ build_ish() {
             --buildtype="$MESON_BUILDTYPE" \
             -Db_ndebug="$MESON_NDEBUG" \
             -Djit=true \
-            -Djit_emit=false
+            -Djit_emit=true
     fi
 
     # Build libraries

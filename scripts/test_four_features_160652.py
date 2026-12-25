@@ -37,7 +37,7 @@ checks += [
     check('Responses identity is optional and resource-scoped', 'resourceIdentity: String?' in agent and 'credentialResourceIdentity: String?' in openai),
     check('Responses replay requires same resource', 'sameResource' in oai and 'echo.resourceIdentity != nil' in oai),
     check('synthetic function ids preserve call pairing', 'fc_syn_' in oai and 'safeCallId' in oai),
-    check('CFBundleVersion stays 160652; updater build is separate', 'CURRENT_PROJECT_VERSION=160652' in workflow and 'Set :MinisBuildNumber ${APP_BUILD}' in workflow),
+    check('CFBundleVersion stays 160653; updater build is separate', 'CURRENT_PROJECT_VERSION=160653' in workflow and 'Set :MinisBuildNumber ${APP_BUILD}' in workflow),
 ]
 
 # The user explicitly excluded #185 body-size budgeting and automatic 413 shrinking.

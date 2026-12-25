@@ -1,0 +1,562 @@
+{
+  "schema": 1,
+  "layer": "resume",
+  "files": {
+    "src/ios/Agent/Chat/AIChatViewModel.swift": {
+      "from_sha256": "07a5792621af25e1faeaadfde5776948f8c3ba072fceab69c9a5d5323e41ad38",
+      "to_sha256": "e6f11e97560c37aae30f4cb71f44cd726e42e5e051cb1ab664a7ba282914b00c",
+      "edits": [
+        {
+          "start": 12,
+          "end": 24,
+          "expected": [
+            "\n",
+            "enum StopScope: String {\n",
+            "    case currentTurn\n",
+            "    case everything\n",
+            "}\n",
+            "\n",
+            "struct BackgroundWorkSnapshot: Equatable {\n",
+            "    var runningSubAgents = 0\n",
+            "    var queuedSubAgents = 0\n",
+            "    var scheduledTasks = 0\n",
+            "    var isEmpty: Bool { runningSubAgents == 0 && queuedSubAgents == 0 && scheduledTasks == 0 }\n",
+            "}\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 849,
+          "end": 851,
+          "expected": [
+            "    /// [FEAT-261027-13] Stop remains temporarily disabled after a user send or enqueue.\n",
+            "    var stopTapLockedUntil: Date?\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 2598,
+          "end": 2600,
+          "expected": [
+            "            + \"  /var/minis/mounts/<name>/ — User-mounted external folders from iOS Files (e.g. an Obsidian vault, Downloads, another app's iCloud container). Presence and names vary per user. Check this directory first when the task references external/user files. Some mounts may be read-only; write tools will reject writes with a clear error.\\n\"\n",
+            "            + \"Minis manual: /var/minis/docs/ (read-only). For anything about Minis itself — config, providers, models, image/voice, env vars, mounts, network, scheduled tasks, deeplinks, Minis CLI commands, or an unclear tool error — search it before guessing: rg -il '<keyword>' /var/minis/docs ; errors: rg -F '<text>' /var/minis/docs/errors\\n\\n\"\n"
+          ],
+          "replacement": [
+            "            + \"  /var/minis/mounts/<name>/ — User-mounted external folders from iOS Files (e.g. an Obsidian vault, Downloads, another app's iCloud container). Presence and names vary per user. Check this directory first when the task references external/user files. Some mounts may be read-only; write tools will reject writes with a clear error.\\n\\n\"\n"
+          ]
+        },
+        {
+          "start": 2975,
+          "end": 2976,
+          "expected": [
+            "    var stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 3602,
+          "end": 3603,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 3680,
+          "end": 3681,
+          "expected": [
+            "        if let sid = sessionId { SessionBadgeStore.shared.recordLocalActivity(for: sid) }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 3997,
+          "end": 3998,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 4256,
+          "end": 4257,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 4463,
+          "end": 4464,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 4665,
+          "end": 4666,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 4792,
+          "end": 4793,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 5076,
+          "end": 5077,
+          "expected": [
+            "            stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 5114,
+          "end": 5115,
+          "expected": [
+            "        stopKeepsBackgroundWork = false\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 5428,
+          "end": 5438,
+          "expected": [
+            "    @MainActor\n",
+            "    func backgroundWorkSnapshot() -> BackgroundWorkSnapshot {\n",
+            "        guard let sid = sessionId, !isHelper else { return BackgroundWorkSnapshot() }\n",
+            "        let registry = AgentJobRegistry.shared\n",
+            "        return BackgroundWorkSnapshot(\n",
+            "            runningSubAgents: registry.activeChildren(parent: sid).filter { $0.state == .running && !$0.looksStuck }.count,\n",
+            "            queuedSubAgents: registry.queuedCount(parent: sid),\n",
+            "            scheduledTasks: registry.liveScheduledJobs(createdBy: sid).count)\n",
+            "    }\n",
+            "\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 5512,
+          "end": 5513,
+          "expected": [
+            "    func cancel(scope: StopScope = .everything) {\n"
+          ],
+          "replacement": [
+            "    func cancel() {\n"
+          ]
+        },
+        {
+          "start": 5531,
+          "end": 5533,
+          "expected": [
+            "        delegationResultsMuted = scope == .everything && !isHelper\n",
+            "        stopKeepsBackgroundWork = scope == .currentTurn\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 5535,
+          "end": 5536,
+          "expected": [
+            "            if scope == .everything {\n"
+          ],
+          "replacement": [
+            "            // [T-sub-agents-busy] Stop means stop everything this conversation\n",
+            "            // has in flight, including sub agents delegated in the background.\n",
+            "            // The composer now shows Stop while only they are running, so it\n",
+            "            // has to actually stop them; leaving them alive would tick the\n",
+            "            // button back to Stop and post a result the user just cancelled.\n",
+            "            // Each cancelled job still reports back through its own callback.\n",
+            "            if !isHelper {\n",
+            "                // [T-sub-agents-queue] Drop the backlog FIRST: cancelling a\n",
+            "                // running job drains the queue, which would start the very\n",
+            "                // delegations the user just stopped.\n"
+          ]
+        },
+        {
+          "start": 5537,
+          "end": 5537,
+          "expected": [],
+          "replacement": [
+            "                // silent: a cancelled job normally reports back so a waiting\n",
+            "                // model learns what happened — but here the callback IS what\n",
+            "                // the user is stopping. Delivered, it wakes the parent, which\n",
+            "                // reads \"cancelled\" as a sub-task that failed and delegates it\n",
+            "                // again: three agents go grey and a fresh one starts, with\n",
+            "                // nothing touched. Stop has to leave the conversation quiet.\n"
+          ]
+        },
+        {
+          "start": 5538,
+          "end": 5541,
+          "expected": [
+            "                AgentJobRegistry.shared.cancelScheduled(createdBy: sid,\n",
+            "                                                        reason: \"user stopped the conversation\")\n",
+            "            }\n"
+          ],
+          "replacement": [
+            "            }\n",
+            "            // [T-scheduled-session-ownership] Also stop the TIMERS this\n",
+            "            // conversation created. `cancelAll(parent:)` above only reaches\n",
+            "            // `.childOfCurrent` jobs, so a `--target follow-up`/`new` loop\n",
+            "            // started from here survived Stop and kept firing into the chat the\n",
+            "            // user had just silenced — the one thing Stop is supposed to\n",
+            "            // guarantee.\n",
+            "            //\n",
+            "            // NOT silent, unlike the sub agent sweep above: that one is quiet\n",
+            "            // because a cancelled delegation would otherwise wake the parent\n",
+            "            // and get re-delegated. A timer has no such loop — the user\n",
+            "            // deliberately cancelled it, and the model should see that its\n",
+            "            // schedule is gone rather than wait for a fire that never comes.\n",
+            "            AgentJobRegistry.shared.cancelScheduled(createdBy: sid,\n",
+            "                                                    reason: \"user stopped the conversation\")\n"
+          ]
+        },
+        {
+          "start": 7056,
+          "end": 7062,
+          "expected": [
+            "        }, permitsFormatCorrection: { [weak self] toolTail in\n",
+            "            guard let self, !Task.isCancelled, self.isProcessing, !self.userDidCancel,\n",
+            "                  self.sessionId == learnedSession, self.learnedTurnRunToken == learnedRunToken,\n",
+            "                  !self.pendingModelSwitch,\n",
+            "                  ProviderConfigStore.shared.binding(for: learnedSession ?? \"\") == self.turnExpectedBinding else { return false }\n",
+            "            return !toolTail || self.compactionResumeToolsArePaired()\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 8354,
+          "end": 8355,
+          "expected": [
+            "            if (learnedRun.isRewritingStream() || learnedRun.hasCorrectedToolTail() || ordinaryResends > 0), !toolEntries.isEmpty {\n"
+          ],
+          "replacement": [
+            "            if learnedRun.isRewritingStream() || ordinaryResends > 0, !toolEntries.isEmpty {\n"
+          ]
+        }
+      ]
+    },
+    "src/ios/Providers/ProviderChatAPI.swift": {
+      "from_sha256": "787d027494c97c3749b9613a5808bf1260fcf92b9943b8fa53d0eef14e8993cb",
+      "to_sha256": "057e020f5734634f817a4bebe1065ce8c8a92f8cde4b0dfdaf97ef73ca8a4513",
+      "edits": [
+        {
+          "start": 125,
+          "end": 150,
+          "expected": [
+            "    // A relay can name just its only usable endpoint, without spelling out\n",
+            "    // the rejected one. Match an entire short instruction, not an echoed URL,\n",
+            "    // a model name or a passing reference in a parameter/billing error.\n",
+            "    private static func requiresOtherEndpoint(_ text: String, fromChat: Bool) -> Bool {\n",
+            "        guard !text.isEmpty, text.utf8.count <= 1024 else { return false }\n",
+            "        let line = text.precomposedStringWithCompatibilityMapping\n",
+            "        let responses = #\"(?:/?(?:v1/)?responses|responses api)\"#\n",
+            "        let chat = #\"(?:/?(?:v1/)?chat/completions|chat[ _-]?completions(?: api)?)\"#\n",
+            "        let target = fromChat ? responses : chat\n",
+            "        let source = fromChat ? chat : responses\n",
+            "        let endpoint = #\"(?:openai )?\"# + target + #\"(?: *(?:api|接口|协议|模式|端点|endpoint)){0,2}\"#\n",
+            "            + #\"(?: *\\( *\"# + target + #\" *\\))?\"#\n",
+            "        let site = #\"(?:本站|该站点|本平台|该渠道|当前渠道|此模型|该模型|本模型|当前模型|当前站点|此服务|该服务|此接口|该接口)?(?:当前|目前|暂时)? *\"#\n",
+            "        let change = #\"请(?:在客户端)?(?:切换(?:至|到)|改用|使用) *\"# + endpoint\n",
+            "        let zh = site + #\"(?:仅开放|只开放|仅支持|只支持|仅允许|只允许|仅接受|只接受|必须使用) *\"# + endpoint\n",
+            "            + #\"(?: *[,;。.]? *\"# + change + #\"(?: *\\(如 [a-z0-9 /._+-]{1,80}\\))?)?\"#\n",
+            "        let zhPair = site + #\"(?:不支持|未开放) *\"# + source + #\"(?:接口|协议)? *[,;。.] *\"# + change\n",
+            "        let en = #\"(?:(?:this |the )?(?:site|server|service|model|endpoint|provider|gateway) )?(?:(?:currently )?only supports?|supports? only|requires?|only accepts?) (?:the )?\"# + endpoint\n",
+            "        let enOnly = #\"(?:only (?:the )?\"# + endpoint + #\" (?:is supported|is available|is enabled)|(?:this |the )?model is only supported (?:on|in|via) (?:the )?\"# + endpoint + #\")\"#\n",
+            "        let directive = #\"(?:please (?:switch to|use) (?:the )?\"# + endpoint + #\"(?: instead)?|\"# + change + #\")\"#\n",
+            "        return [zh, zhPair, en, enOnly, directive].contains { pattern in\n",
+            "            line.range(of: \"^\" + pattern + #\"[.!。]?\\z\"#, options: .regularExpression) != nil\n",
+            "        }\n",
+            "    }\n",
+            "\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 202,
+          "end": 214,
+          "expected": [
+            "        // Do not broaden 403 or override a specific non-format error, an\n",
+            "        // explicitly different supported endpoint, or a parameter error.\n",
+            "        let plainEnvelope = [error[\"code\"], error[\"type\"]].allSatisfy { value in\n",
+            "            guard let value, !(value is NSNull) else { return true }\n",
+            "            guard let code = value as? String else { return false }\n",
+            "            return [\"invalid_request_error\", \"invalid_request\", \"bad_request\", \"unsupported_endpoint\",\n",
+            "                    \"endpoint_not_supported\", \"endpoint_disabled\", \"unsupported_api\"].contains(code.lowercased())\n",
+            "        }\n",
+            "        let directed = status != 403 && plainEnvelope && (error[\"param\"] == nil || error[\"param\"] is NSNull)\n",
+            "            && supported.allSatisfy { otherPaths.contains($0) || $0 == (fromChat ? \"responses\" : \"chat_completions\") }\n",
+            "            && requiresOtherEndpoint(text, fromChat: fromChat)\n",
+            "        guard explicitPair || structuredChoice || directed || (status != 403 && currentDisabled && directsOther) else { return nil }\n"
+          ],
+          "replacement": [
+            "        guard explicitPair || structuredChoice || (status != 403 && ((currentDisabled && (onlyOther || directsOther))\n",
+            "            || (onlyOther && (text.contains(current) || text.contains(currentName))))) else { return nil }\n"
+          ]
+        }
+      ]
+    },
+    "src/ios/Providers/ProviderTurnCompaction.swift": {
+      "from_sha256": "2b63589cefea981b9816d5f654ef173eb9a5c28633708d976bb5b279a28938f6",
+      "to_sha256": "d79a7d4ab3445bcf10b23171babf1f605b8a7051f8cd9e13d2538c3966a50197",
+      "edits": [
+        {
+          "start": 119,
+          "end": 122,
+          "expected": [
+            "              let error = root[\"error\"] as? [String:Any] else { return nil }\n",
+            "        let code = error[\"code\"] as? String\n",
+            "        let type = error[\"type\"] as? String\n"
+          ],
+          "replacement": [
+            "              let error = root[\"error\"] as? [String:Any],\n",
+            "              [error[\"code\"], error[\"type\"]].contains(where: { ($0 as? String) == \"session_turn_limit_exceeded\" }) else { return nil }\n"
+          ]
+        },
+        {
+          "start": 123,
+          "end": 133,
+          "expected": [
+            "        let symbolic = [code, type].contains(\"session_turn_limit_exceeded\")\n",
+            "        // Some compatible gateways preserve the turn-limit meaning but\n",
+            "        // downgrade both fields to invalid_request_error. Accept that only\n",
+            "        // with a strict message shape; never widen this to generic 400s.\n",
+            "        let compatibleInvalidRequest = [code, type].contains(\"invalid_request_error\")\n",
+            "            && Self.hasExplicitTurnLimitMessage(message)\n",
+            "        guard symbolic || compatibleInvalidRequest else { return nil }\n",
+            "        // The symbolic code permits recovery; the compatibility path also\n",
+            "        // stores a numeric limit when the message exposes one, but never\n",
+            "        // invents a universal default such as 100 when the server omitted it.        var limit: Int?\n"
+          ],
+          "replacement": [
+            "        // The symbolic code permits recovery; only explicit count phrases or\n",
+            "        // a structured limit permit storing a numeric limit. No universal 100.\n",
+            "        var limit: Int?\n"
+          ]
+        },
+        {
+          "start": 136,
+          "end": 140,
+          "expected": [
+            "                            #\"(?i)(?:limit|maximum|max|cap)\\s*(?:of|is|:)?\\s*(\\d{1,6})\\s*turns\"#,\n",
+            "                            #\"(?:已回复|已响应|上限为|最多)\\s*(\\d{1,6})\\s*轮\"#,\n",
+            "            #\"(?i)(?:reached|hit|exceeded)\\s+(?:the\\s+)?(\\d{1,6})\\s*-\\s*turns?\\s+(?:limit|maximum|cap)\"#,\n",
+            "            #\"(?:会话|对话|线程)\\s*(?:已达|已达到|超过)\\s*(\\d{1,6})\\s*(?:轮|回合|次)\"#]\n"
+          ],
+          "replacement": [
+            "                            #\"(?i)(?:limit|maximum|max)\\s*(?:of|is|:)?\\s*(\\d{1,6})\\s*turns\"#,\n",
+            "                            #\"(?:已回复|已响应|上限为|最多)\\s*(\\d{1,6})\\s*轮\"#]\n"
+          ]
+        },
+        {
+          "start": 149,
+          "end": 171,
+          "expected": [
+            "    }\n",
+            "\n",
+            "    /// Exact compatibility-gateway wording accepted when code/type is only\n",
+            "    /// invalid_request_error. This is deliberately narrower than the numeric\n",
+            "    /// extraction patterns above: a bare \"100 turns\" or arbitrary 400 text is\n",
+            "    /// not enough to authorize compaction and replay.\n",
+            "    private static func hasExplicitTurnLimitMessage(_ message: String) -> Bool {\n",
+            "        let normalized = message\n",
+            "            .replacingOccurrences(of: \"\\u{00A0}\", with: \" \")\n",
+            "            .replacingOccurrences(of: \"\\u{3000}\", with: \" \")\n",
+            "            .split(whereSeparator: { $0.isWhitespace })\n",
+            "            .joined(separator: \" \")\n",
+            "        let patterns = [\n",
+            "            #\"(?i)^(?:当前\\s*)?(?:会话|对话|线程)\\s*(?:已达|已达到|超过)\\s*\\d{1,6}\\s*(?:轮|回合|次)\\s*(?:上限|限制)(?:[，。.!！].*)?$\"#,\n",
+            "            #\"(?i)^(?:(?:the\\s+)?current\\s+|this\\s+|the\\s+)?(?:session|conversation|thread)\\s+(?:has\\s+)?(?:reached|hit|exceeded)\\s+(?:(?:the|its)\\s+)?(?:maximum|limit|cap)\\s*(?:of|is|:)?\\s*\\d{1,6}\\s*-?\\s*(?:turns?|rounds?)(?:[.!].*)?$\"#,\n",
+            "            #\"(?i)^(?:(?:the\\s+)?current\\s+|this\\s+|the\\s+)?(?:session|conversation|thread)\\s+(?:has\\s+)?(?:reached|hit|exceeded)\\s+(?:(?:the|its)\\s+)?\\d{1,6}\\s*-?\\s*(?:turns?|rounds?)\\s*(?:limit|maximum|cap)(?:[.!].*)?$\"#\n",
+            "        ]\n",
+            "        return patterns.contains { pattern in\n",
+            "            guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }\n",
+            "            let range = NSRange(normalized.startIndex..., in: normalized)\n",
+            "            return regex.firstMatch(in: normalized, range: range) != nil\n",
+            "        }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 606,
+          "end": 628,
+          "expected": [
+            "    // A summary may run with current=nil. Carry only the route required by\n",
+            "    // this one entry/credential scope, never a key or a global preference.\n",
+            "    struct SummaryRoute: Sendable {\n",
+            "        let entryId: String?\n",
+            "        let scope: String\n",
+            "        let credentialFingerprint: String\n",
+            "        let responses: Bool\n",
+            "    }\n",
+            "    @TaskLocal static var summaryRoute: SummaryRoute?\n",
+            "    let permitsFormatCorrection: @MainActor (Bool) -> Bool\n",
+            "    private var correctedScopes = Set<String>()\n",
+            "    private var toolCorrection = false\n",
+            "    func reserveFormatCorrection(_ scope: String, toolTail: Bool) -> Bool {\n",
+            "        lock.lock(); defer { lock.unlock() }\n",
+            "        guard !streamEvents, !scope.isEmpty, correctedScopes.count < 64,\n",
+            "              correctedScopes.insert(scope).inserted else { return false }\n",
+            "        toolCorrection = toolCorrection || toolTail\n",
+            "        return true\n",
+            "    }\n",
+            "    func hasCorrectedToolTail() -> Bool {\n",
+            "        lock.lock(); defer { lock.unlock() }; return toolCorrection\n",
+            "    }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 747,
+          "end": 748,
+          "expected": [
+            "    func performCompaction(_ entryId: String?, route: SummaryRoute? = nil) async -> [AgentMessage]? {\n"
+          ],
+          "replacement": [
+            "    func performCompaction(_ entryId: String?) async -> [AgentMessage]? {\n"
+          ]
+        },
+        {
+          "start": 750,
+          "end": 751,
+          "expected": [
+            "        let reduced = await ProviderTurnRun.$summaryRoute.withValue(route) { await compact(entryId) }\n"
+          ],
+          "replacement": [
+            "        let reduced = await compact(entryId)\n"
+          ]
+        },
+        {
+          "start": 760,
+          "end": 761,
+          "expected": [
+            "         permitsFormatCorrection: @escaping @MainActor (Bool) -> Bool = { !$0 },\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 763,
+          "end": 764,
+          "expected": [
+            "        self.permitsFormatCorrection = permitsFormatCorrection\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 792,
+          "end": 794,
+          "expected": [
+            "    let summaryRoute: @Sendable (Bool) -> ProviderTurnRun.SummaryRoute?\n",
+            "    let recoveredFormat: @MainActor (Bool, Bool) async -> Void\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 795,
+          "end": 797,
+          "expected": [
+            "         summaryRoute: @escaping @Sendable (Bool) -> ProviderTurnRun.SummaryRoute? = { _ in nil },\n",
+            "         recoveredFormat: @escaping @MainActor (Bool, Bool) async -> Void = { _, _ in },\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 798,
+          "end": 799,
+          "expected": [
+            "        self.summaryRoute = summaryRoute; self.recoveredFormat = recoveredFormat\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 843,
+          "end": 856,
+          "expected": [
+            "        let automatic = provider.chatAPIContext\n",
+            "        let entryID = entry?.id\n",
+            "        provider.turnCompactionContext = ProviderTurnContext(seed: scopedSeed, entryId: entryID, confirm: matches,\n",
+            "            summaryRoute: { responses in\n",
+            "                guard let automatic else { return nil }\n",
+            "                return ProviderTurnRun.SummaryRoute(entryId: entryID, scope: automatic.scope,\n",
+            "                    credentialFingerprint: automatic.credentialFingerprint, responses: responses)\n",
+            "            }, recoveredFormat: { responses, completeText in\n",
+            "                guard let automatic, !Task.isCancelled, matches(), await automatic.validate() else { return }\n",
+            "                let format: ProviderChatAPIFormat = responses ? .responses : .chatCompletions\n",
+            "                automatic.acceptWorkingFormat(format)\n",
+            "                if completeText { try? await automatic.record(format) }\n",
+            "            }) {\n"
+          ],
+          "replacement": [
+            "        provider.turnCompactionContext = ProviderTurnContext(seed: scopedSeed, entryId: entry?.id, confirm: matches) {\n"
+          ]
+        }
+      ]
+    },
+    "src/ios/Providers/OpenAI/OpenAIProvider.swift": {
+      "from_sha256": "56802d595c1252b6370b442dc84288c60e51d9adcab2cd64aebe0fcc6f821d4c",
+      "to_sha256": "a0eba7b668edba4255b9bcf86ff7648b567639733d1d0b3ac78f0b4deb2054a0",
+      "edits": [
+        {
+          "start": 1254,
+          "end": 1255,
+          "expected": [
+            "                if let rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) { throw rejection }\n"
+          ],
+          "replacement": [
+            "                if ProviderTurnRun.isRecoverySummary,\n",
+            "                   let rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) { throw rejection }\n"
+          ]
+        },
+        {
+          "start": 1702,
+          "end": 1705,
+          "expected": [
+            "        // [T-codex-speed-tier] Build the routing hint from the final agent\n",
+            "        // request body, after any Responses continuation rewrite.\n",
+            "        if isCodexOAuth { Self.applyCodexRoutingHint(to: &request, body: body) }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 2124,
+          "end": 2134,
+          "expected": [
+            "        // [T-codex-speed-tier] Standard omits service_tier; Fast uses\n",
+            "        // priority; Ultrafast falls back to Fast unless the model catalogue\n",
+            "        // or official whitelist supports it.\n",
+            "        if let tier = SpeedTierSettings.responsesServiceTier(\n",
+            "            stored: SpeedTierSettings.storedTier(), modelId: model.id) {\n",
+            "            body[\"service_tier\"] = tier\n",
+            "        }\n",
+            "        if let note = SpeedTierSettings.ultrafastUnsupportedNote(\n",
+            "            stored: SpeedTierSettings.storedTier(), modelId: model.id) {\n",
+            "            logger.info(\"[SpeedTier] \\(note)\")\n"
+          ],
+          "replacement": [
+            "        if UserDefaults.standard.bool(forKey: Self.fastModeDefaultsKey),\n",
+            "           model.id.lowercased().contains(\"gpt\") {\n",
+            "            body[\"service_tier\"] = \"priority\"\n"
+          ]
+        },
+        {
+          "start": 2177,
+          "end": 2180,
+          "expected": [
+            "        if isCodexOAuth {\n",
+            "            applyCodexRoutingHint(to: &request, body: body)\n",
+            "        }\n"
+          ],
+          "replacement": []
+        }
+      ]
+    }
+  }
+}

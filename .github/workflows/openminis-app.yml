@@ -213,6 +213,15 @@ jobs:
           mkdir -p ci-evidence/batch433
           python3 scripts/test_userask433.py
           python3 scripts/test_tool_details433.py --require-native
+          # Runtime JIT must be rooted in the exact TrollStore-gated source patch;
+          # verify the patch recipe before the native iSH build applies it.
+          python3 scripts/test_runtime_jit_integration.py
+          python3 scripts/test_ish_runtime_jit_patch.py --source-only
+          python3 scripts/test_build438_integrated_contract_20261225.py
+          python3 scripts/test_turn_limit_error_classification_20261225.py
+          python3 scripts/test_ordinary_retry_hints_20261225.py
+          python3 scripts/test_ordinary_resume_20261225.py
+          python3 scripts/test_error_preservation432_ordinary_projection_20261225.py
           if [ "$source_mode" != "full" ]; then
             python3 scripts/ci_select_tests.py --mode "$CI_TEST_MODE" --base "$CI_DIFF_BASE" --run
           else
@@ -389,7 +398,7 @@ jobs:
             deps/include
             deps/alpine-rootfs.tar.gz
             deps/resources
-          key: native-v64r-ios15.5-compat429-e6521d9-uname-bounded-${{ runner.arch }}-${{ hashFiles('deps/build_*.sh', 'deps/rclone-mobile/**', 'deps/prepare_alpine_rootfs.sh', '.gitmodules', 'scripts/patch_ish_uname.py') }}
+          key: native-v64r-ios15.5-runtimejit-aojit-${{ runner.arch }}-${{ hashFiles('deps/build_*.sh', 'deps/rclone-mobile/**', 'deps/prepare_alpine_rootfs.sh', '.gitmodules', 'scripts/patch_ish_uname.py', 'scripts/patch_ish_runtime_jit.py') }}
       - name: Cache Swift packages (SPMCache)
         if: env.APP_MODE == 'build'
         uses: actions/cache@v4
@@ -424,11 +433,14 @@ jobs:
           command -v ninja
           command -v pkg-config
           command -v nasm
-      - name: Apply bounded iSH hostname copy fix
+      - name: Apply bounded iSH hostname copy fix and runtime JIT gate
         if: env.APP_MODE == 'build'
         run: |
           python3 scripts/patch_ish_uname.py --apply deps/ish
+          python3 scripts/patch_ish_runtime_jit.py --apply deps/ish
+          python3 scripts/patch_ish_uname.py --verify deps/ish
           python3 scripts/test_ish_uname_patch_20261223.py
+          python3 scripts/test_ish_runtime_jit_patch.py
           python3 -B scripts/test_aojit_workload_patches.py
       - name: Build native libraries
         if: env.APP_MODE == 'build'
@@ -500,7 +512,7 @@ jobs:
             -derivedDataPath DerivedData -clonedSourcePackagesDirPath SPMCache
             -parallelizeTargets -jobs 4 CODE_SIGNING_ALLOWED=NO
             CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=''
-            CURRENT_PROJECT_VERSION=160652 MINISIGHT_RHYTHM_PAIR=1
+            CURRENT_PROJECT_VERSION=160653 MINISIGHT_RHYTHM_PAIR=1
             SWIFT_OPTIMIZATION_LEVEL=-Osize
           )
           /usr/bin/xcodebuild "${APP_ARGS[@]}" SDKROOT="$APP_IOS_SDK" -showBuildSettings -json > app-build-settings.json

@@ -95,6 +95,7 @@ def task_format_boundary():
             '    @TaskLocal static var current: ProviderTurnRun?\n'
             '    private let lock = NSLock()\n'
             '    private var workingChatFormats: [String: String] = [:]\n'
+            + declaration(TURN, 'struct SummaryRoute: Sendable {') + '\n'
             + declaration(TURN, 'func workingChatFormat(') + '\n'
             + declaration(TURN, 'func acceptWorkingChatFormat(') + '\n}\n')
 

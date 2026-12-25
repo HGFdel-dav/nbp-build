@@ -1967,12 +1967,8 @@ final class ForegroundScreenKeepAlive {
 
     private func reconcile() {
         let keepAwake = isEnabled && isForeground && processingCount > 0
-        // Only touch the global when it actually changes — UIKit KVO-style
-        // writes on every task edge are cheap, but no-op writes are free too.
-        if UIApplication.shared.isIdleTimerDisabled != keepAwake {
-            UIApplication.shared.isIdleTimerDisabled = keepAwake
-            AppLogger(category: "KeepAwake").info(
-                "idleTimerDisabled=\(keepAwake) enabled=\(isEnabled) fg=\(isForeground) cnt=\(processingCount)")
-        }
+        IdleTimerLease.set(.keepScreenAwake, held: keepAwake, reason: "background")
+        AppLogger(category: "KeepAwake").info(
+            "idleTimerDisabled=\(keepAwake) enabled=\(isEnabled) fg=\(isForeground) cnt=\(processingCount)")
     }
 }

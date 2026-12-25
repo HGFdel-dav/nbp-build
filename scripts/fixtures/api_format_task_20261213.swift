@@ -18,6 +18,15 @@ final class ProviderTurnRun: @unchecked Sendable {
     @TaskLocal static var current: ProviderTurnRun?
     private let lock = NSLock()
     private var workingChatFormats: [String:String] = [:]
+    private var correctedScopes = Set<String>()
+    private var toolCorrection = false
+    let permitsFormatCorrection: @MainActor (Bool) -> Bool
+    let ownsTurn: @MainActor () -> Bool
+    private let streamEvents: Bool
+    init(canContinue: Bool = false, owns: Bool = true, priorOutput: Bool = false) {
+        permitsFormatCorrection = { !($0) || canContinue }
+        ownsTurn = { owns }; streamEvents = priorOutput
+    }
 /* API_RUN_STATE */
 }
 struct AgentToolDefinition: Sendable {}
@@ -90,6 +99,10 @@ final class FormatEngine: @unchecked Sendable {
     }
     private func streamResponsesAPI(messages:[AgentMessage],systemPrompt:String?,tools:[AgentToolDefinition],maxTokens:Int,thinkingLevel:ThinkingLevel = .off) async throws -> AsyncThrowingStream<AgentStreamEvent,Error> { try raw(.responses,messages) }
     private func streamChatCompletions(messages:[AgentMessage],systemPrompt:String?,tools:[AgentToolDefinition],maxTokens:Int,thinkingLevel:ThinkingLevel = .off) async throws -> AsyncThrowingStream<AgentStreamEvent,Error> { try raw(.chatCompletions,messages) }
+/* FORMAT_PAIR_HELPERS */
+    static func completedForTest(_ messages: [AgentMessage], responses: Bool = true) -> Set<String>? {
+        completedToolHistory(messages, responses: responses)
+    }
 /* NEGOTIATED_METHOD */
 }
 @MainActor final class ScopeGate {
@@ -180,7 +193,53 @@ final class FormatEngine: @unchecked Sendable {
         check(ProviderChatEndpointRejection.target(status:400,body:"{\"error\":{\"message\":\"context_length_exceeded 270k tokens per conversation /compact\"}}",fromChat:true)==nil,"capacity words cannot switch");labels.insert("shape")
         await exerciseBoundaries()
         precondition(labels.count==28 && assertions==49)
+        // Keep the old 28/49 gate intact, then open the new, explicitly
+        // authorised UI ownership window. Every engine uses real negotiation.
         print("FORMAT_TASK_NATIVE_PASS cases=28 assertions="+String(assertions))
+        await toolTailCases()
+        precondition(labels.count==37 && assertions==58)
+        print("FORMAT_TOOL_TAIL_PASS cases=9 assertions=9")
+    }
+    static func toolTailCases() async {
+        let ids = [String(repeating:"a",count:40)+"1", String(repeating:"a",count:40)+"2"]
+        let parallel = [AgentMessage(role:.assistant,parts:ids.map { .toolUse(id:$0,name:"echo",input:[:]) }),
+                        AgentMessage(role:.user,parts:ids.map { .toolResult(id:$0,name:"echo",content:"ok",isError:false) })]
+        precondition(FormatEngine.completedForTest(parallel,responses:false) == nil)
+        precondition(FormatEngine.completedForTest(parallel,responses:true)?.count == 2)
+        for label in ["paired-chat", "paired-responses", "stopped", "sent", "old-id", "orphan", "placeholder", "loop", "aborted"] {
+            let runOwner = ProviderTurnRun(canContinue:true, owns:label != "stopped", priorOutput:label == "sent")
+            await ProviderTurnRun.$current.withValue(runOwner) {
+                let initial: ProviderChatAPIFormat = label == "paired-responses" ? .responses : .chatCompletions
+                let next: ProviderChatAPIFormat = initial == .responses ? .chatCompletions : .responses
+                let c = context(label,initial)
+                let plan: Plan = label == "old-id" ? .tools : (label == "aborted" ? .cancelled : .text)
+                let engine = FormatEngine(c,[.reject,plan])
+                let invalid = label == "orphan" || label == "placeholder"
+                let part = AgentContentPart.toolResult(id:"tool-1",name:"echo",content:"not complete",isError:true)
+                let tail = AgentMessage(role:.user,parts:[part])
+                let error: Error?
+                if label == "placeholder" {
+                    let call = AgentMessage(role:.assistant,parts:[.toolUse(id:"tool-1",name:"echo",input:[:])])
+                    let pairs = FormatEngine.completedForTest([call,tail])
+                    check(pairs == nil && engine.sent.isEmpty, label)
+                } else {
+                    error = await run(engine,!invalid,last:tail)
+                    switch label {
+                    case "paired-chat", "paired-responses":
+                        check(error == nil && engine.sent == [initial,next] && ProviderChatAPIHistory.shared.cached(label) == next && runOwner.hasCorrectedToolTail(), label)
+                    case "loop":
+                        let repeatRequest = FormatEngine(context(label,initial),[.reject,.text])
+                        let second = await run(repeatRequest,true)
+                        check(error == nil && second != nil && repeatRequest.sent == [next], label)
+                    case "old-id", "aborted":
+                        check(error != nil && observed.isEmpty && engine.sent == [initial,next] && ProviderChatAPIHistory.shared.cached(label) == nil, label)
+                    default:
+                        check(error != nil && engine.sent == [initial] && observed.isEmpty && !runOwner.hasCorrectedToolTail(), label)
+                    }
+                }
+                labels.insert(label)
+            }
+        }
     }
     static func exerciseBoundaries() async {
         let store=ProviderChatAPIHistory.shared

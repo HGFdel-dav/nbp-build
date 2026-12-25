@@ -79,6 +79,13 @@ NSNotificationName const ISHTerminalOutputNotification = @"ISHTerminalOutput";
 // images without mapping executable memory at runtime.
 int jit_control(const char *cmd, size_t len);
 size_t jit_describe(char *buf, size_t size);
+
+// TrollStore's JIT helper sets CS_DEBUGGED by attaching and detaching from
+// the target process. This is deliberately status-only: Minis does not add
+// dynamic-codesigning or other iOS 15 banned entitlements.
+#define MINIS_CS_DEBUGGED 0x10000000u
+extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+extern int ish_runtime_jit_active(void);
 static NSString *const AOJITEnabledDefaultsKey = @"aojitEnabled";
 
 // Global reference to shared instance for C callbacks
@@ -697,6 +704,32 @@ static void handle_process_exit(struct task *task, int code) {
     return _isBooted;
 }
 
++ (BOOL)isRuntimeJITBuildEnabled {
+#if defined(MINIS_RUNTIME_JIT_COMPILED) && MINIS_RUNTIME_JIT_COMPILED
+    return YES;
+#else
+    return NO;
+#endif
+}
+
++ (BOOL)isRuntimeJITActive {
+    return ish_runtime_jit_active() != 0;
+}
+
++ (BOOL)isRuntimeJITProcessDebugged {
+    uint32_t flags = 0;
+    if (csops(getpid(), 0, &flags, sizeof(flags)) != 0) return NO;
+    return (flags & MINIS_CS_DEBUGGED) != 0;
+}
+
++ (BOOL)refreshRuntimeJIT {
+    if (!ISHKernel.shared.isBooted || ![self isRuntimeJITBuildEnabled] || ![self isRuntimeJITProcessDebugged]) return NO;
+    const char *command = "runtime-on";
+    int rc = jit_control(command, strlen(command));
+    NSLog(@"ISHKernel: [RuntimeJIT] enable request rc=%d", rc);
+    return rc == 0;
+}
+
 + (BOOL)isAOJITEnabled {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     // Preserve a deliberate stored OFF value; only a never-configured install
@@ -870,9 +903,11 @@ static void handle_process_exit(struct task *task, int code) {
     do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);
     NSLog(@"ISHKernel: /proc and /dev/pts mounted");
 
-    // Apply the persisted AOT-only preference before the first guest process
-    // can be started. The pinned engine is built with jit_emit=false, so this
-    // only enables/disables already linked images; it never maps JIT memory.
+    // Apply the persisted AOT preference before the first guest process.
+    // Runtime JIT is compiled in separately; TrollStore's CS_DEBUGGED state
+    // is checked by the status UI and the engine falls back to AOJIT/gadgets
+    // if executable memory cannot be established.
+    if ([self isRuntimeJITProcessDebugged]) (void)[ISHKernel refreshRuntimeJIT];
     [ISHKernel applyAOJIT];
 
     // 5. Bind-mount and configure DNS

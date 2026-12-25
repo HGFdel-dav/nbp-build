@@ -648,14 +648,18 @@ actor ISHExecutionCoordinator {
         // routed dynamically by MinisFsRouter's path-translate hook based on
         // the calling task's fs_context, so they don't need a static mount and
         // don't need to be swapped on session change.
-        let subdirs: [(persistDir: URL, linuxDir: String)] = [
-            (AIChatViewModel.minisMemoryPersistentDir, AIChatViewModel.minisMemoryLinuxDir),
-            (AIChatViewModel.minisSkillsPersistentDir, AIChatViewModel.minisSkillsLinuxDir),
-            (AIChatViewModel.minisSharedPersistentDir, AIChatViewModel.minisSharedLinuxDir),
-            (AIChatViewModel.minisMcpServersPersistentDir, AIChatViewModel.minisMcpServersLinuxDir),
+        // [DOC-261103-01] The manual is refreshed from the official payload and
+        // mounted read-only, so shell writes fail with EROFS.
+        MinisManual.syncIfNeeded()
+        let subdirs: [(persistDir: URL, linuxDir: String, readOnly: Bool)] = [
+            (AIChatViewModel.minisMemoryPersistentDir, AIChatViewModel.minisMemoryLinuxDir, false),
+            (AIChatViewModel.minisSkillsPersistentDir, AIChatViewModel.minisSkillsLinuxDir, false),
+            (AIChatViewModel.minisSharedPersistentDir, AIChatViewModel.minisSharedLinuxDir, false),
+            (AIChatViewModel.minisMcpServersPersistentDir, AIChatViewModel.minisMcpServersLinuxDir, false),
+            (MinisManual.hostDir, MinisManual.linuxDir, true),
         ]
 
-        for (idx, (persistDir, linuxDir)) in subdirs.enumerated() {
+        for (idx, (persistDir, linuxDir, readOnly)) in subdirs.enumerated() {
             logger.info("MOUNT [\(idx)] === Mounting subdir ===")
             logger.info("MOUNT [\(idx)] linuxDir        = \"\(linuxDir)\"")
             logger.info("MOUNT [\(idx)] linuxDir.count  = \(linuxDir.count)")
@@ -689,9 +693,7 @@ actor ISHExecutionCoordinator {
                         logger.info("MOUNT [\(idx)] symlink already correct, skipping removal")
                     }
                 } else if lstatOk {
-                    // Real file or directory — migrate contents to persistent storage, then remove
-                    let isDir = (lstatBuf.st_mode & S_IFMT) == S_IFDIR
-                    if isDir {
+                    if isDir && !readOnly {
                         logger.info("MOUNT [\(idx)] migrating real dir to persistDir")
                         if let enumerator = fm.enumerator(at: hostDir, includingPropertiesForKeys: nil, options: []) {
                             while let srcURL = enumerator.nextObject() as? URL {
@@ -704,7 +706,9 @@ actor ISHExecutionCoordinator {
                             }
                         }
                     }
-                    // Force-remove whatever is at hostDir (file, dir, or non-empty dir)
+                    // Force-remove whatever is at hostDir. The manual mount is
+                    // read-only and its contents come from the app payload, so
+                    // stale fakefs files are not migrated into it.
                     // Safety: only remove paths under data/var/minis/ to avoid accidentally
                     // deleting other fakefs directories (e.g. data/dev/) due to path bugs.
                     let dataVarMinis = RootfsManager.shared.dataPath.appendingPathComponent("var/minis").path
@@ -727,8 +731,10 @@ actor ISHExecutionCoordinator {
             let persistContents = (try? fm.contentsOfDirectory(atPath: persistDir.path)) ?? []
             logger.info("MOUNT [\(idx)] persistDir has \(persistContents.count) items: \(persistContents.joined(separator: ", "))")
 
-            logger.info("MOUNT [\(idx)] calling bindMountPath(\"\(linuxDir)\", toHostPath: \"\(persistDir.path)\")")
-            let err = ISHKernel.shared.bindMountPath(linuxDir, toHostPath: persistDir.path)
+            logger.info("MOUNT [\(idx)] calling bindMountPath(\"\(linuxDir)\", toHostPath: \"\(persistDir.path)\", readOnly: \(readOnly))")
+            let err = readOnly
+                ? ISHKernel.shared.bindMountPath(linuxDir, toHostPath: persistDir.path, readOnly: true)
+                : ISHKernel.shared.bindMountPath(linuxDir, toHostPath: persistDir.path)
             if err < 0 {
                 logger.error("MOUNT [\(idx)] bind mount FAILED: \(linuxDir) -> \(persistDir.path) err=\(err)")
             } else {

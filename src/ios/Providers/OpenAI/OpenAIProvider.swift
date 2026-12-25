@@ -1252,8 +1252,7 @@ final class OpenAIProvider: LLMProvider {
                     }
                     throw ProviderClientAdmissionRejection(message: mapHTTPError(statusCode: statusCode, body: body).errorDescription ?? "[403] client_not_allowed")
                 }
-                if ProviderTurnRun.isRecoverySummary,
-                   let rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) { throw rejection }
+                if let rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) { throw rejection }
                 throw mapHTTPError(statusCode: statusCode, body: body)
             } catch {
                 network?.end(error: error, cancelled: Task.isCancelled)
@@ -1701,6 +1700,9 @@ final class OpenAIProvider: LLMProvider {
 
         // END TURN CONTINUATION WIRE
 
+        // [T-codex-speed-tier] Build the routing hint from the final agent
+        // request body, after any Responses continuation rewrite.
+        if isCodexOAuth { Self.applyCodexRoutingHint(to: &request, body: body) }
         // Use .sortedKeys so every request with the same body produces byte-identical
         // JSON, letting DeepSeek's prefix-based disk cache match from the 0th token.
         // Without this, Swift's dictionary iteration order randomizes top-level /
@@ -1858,7 +1860,11 @@ final class OpenAIProvider: LLMProvider {
                                            isResponsesAPI: isResponsesAPI,
                                            identityRetry: identityRetry + 1)
             }
-            throw mapHTTPError(statusCode: statusCode, body: body)
+            let error = mapHTTPError(statusCode: statusCode, body: body)
+            if statusCode == 429, case .rateLimited = error {
+                OrdinaryRetryHints.current?.record(retryAfter: (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After"))
+            }
+            throw error
         }
 
         let lineStream = AsyncThrowingStream<String, Error> { continuation in
@@ -2116,9 +2122,16 @@ final class OpenAIProvider: LLMProvider {
         // Broadened to every Responses-API flavor (this builder is the
         // Responses path) gated on a gpt-family model id. ~1.5x faster,
         // 2x credit burn on the subscription.
-        if UserDefaults.standard.bool(forKey: Self.fastModeDefaultsKey),
-           model.id.lowercased().contains("gpt") {
-            body["service_tier"] = "priority"
+        // [T-codex-speed-tier] Standard omits service_tier; Fast uses
+        // priority; Ultrafast falls back to Fast unless the model catalogue
+        // or official whitelist supports it.
+        if let tier = SpeedTierSettings.responsesServiceTier(
+            stored: SpeedTierSettings.storedTier(), modelId: model.id) {
+            body["service_tier"] = tier
+        }
+        if let note = SpeedTierSettings.ultrafastUnsupportedNote(
+            stored: SpeedTierSettings.storedTier(), modelId: model.id) {
+            logger.info("[SpeedTier] \(note)")
         }
         if let sys = systemPrompt, !sys.isEmpty {
             body["instructions"] = sys
@@ -2162,6 +2175,9 @@ final class OpenAIProvider: LLMProvider {
         try guardRequestBodySize(body, context: "responsesAPI")
 
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        if isCodexOAuth {
+            applyCodexRoutingHint(to: &request, body: body)
+        }
 
         #if DEBUG
         logOutgoingRequest(url: url, headers: request.allHTTPHeaderFields, body: body)

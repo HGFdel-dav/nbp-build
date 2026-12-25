@@ -69,6 +69,7 @@ struct RootfsManagementView: View {
                 }
 
                 MirrorsSectionView()
+                RuntimeJITSettingsSection()
                 AOJITSettingsSection()
             }
 

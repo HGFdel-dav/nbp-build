@@ -1220,7 +1220,15 @@ extension ConfigRegistry {
             userDefaultsKey: "chat.autoFocusAfterReply",
             defaultValue: true
         ))
-        // Chat font sizes — both axes route through FontSettings.shared
+        // Official stop-confirm policy; the same UserDefaults key is consumed
+        // by the composer Stop button and this Appearance toggle.
+        r.register(AppStorageBoolField(
+            path: "chat.confirmBeforeStopping",
+            displayName: "Confirm before stopping",
+            description: "When enabled, ask before stopping the current reply if no background agents or schedules are running. The Stop button's long-press menu can also change this setting. Background-work Stop always offers a scope choice.",
+            userDefaultsKey: StopConfirmPolicy.settingsKey,
+            defaultValue: StopConfirmPolicy.defaultValue
+        ))
         // so the @Published setter fires (writes UserDefaults, posts
         // .fontSettingsMessageBaseChanged for cache invalidation, and
         // updates SwiftUI subscribers immediately).
@@ -1237,6 +1245,21 @@ extension ConfigRegistry {
             description: "Base font size for assistant / user message bodies (markdown). Setting this invalidates rendered markdown caches.",
             keyPath: \.messageBaseScale,
             risk: .normal
+        ))
+        r.register(ClosureField(
+            path: "chat.speedTier",
+            displayName: "Speed",
+            description: "Standard, Fast, or Ultrafast for models that support it; unsupported Ultrafast falls back to Fast.",
+            valueSchema: .stringEnum(SpeedTier.allCases.map(\.rawValue)),
+            risk: .normal, revertable: true,
+            readable: ConfigReadable(.enumLabels(["standard": "Standard", "fast": "Fast", "ultrafast": "Ultrafast"])),
+            reader: { .string(SpeedTierSettings.storedTier().rawValue) },
+            writer: { value in
+                guard case .string(let s) = value, let tier = SpeedTier(rawValue: s) else {
+                    throw ConfigError.typeMismatch(expected: "one of: standard, fast, ultrafast")
+                }
+                SpeedTierSettings.setTier(tier)
+            }
         ))
     }
 

@@ -199,7 +199,11 @@ struct MinisApp: App {
         AgentLiveActivityManager.shared.cleanupStaleActivities(source: "MinisApp.init")
         // Start screen-awake controller — it will observe running tasks
         // + the user's opt-in flag and toggle the idle timer accordingly.
-        Task { @MainActor in KeepScreenAwakeController.shared.start() }
+        Task { @MainActor in
+            KeepScreenAwakeController.shared.start()
+            AlwaysOnController.shared.start()
+            AlwaysOnWindowPresenter.shared.start()
+        }
         Task { @MainActor in ScheduledJobStore.shared.restoreAtLaunch() }
         // [T-zombie-child-sweep] Retire sub agent sessions whose parent
         // conversation was truncated away — see sweepZombieChildSessions for
@@ -602,6 +606,13 @@ struct MinisApp: App {
             // runs on a later tick, outside the fragile window.
             Task { @MainActor in
                 await Task.yield()
+
+                // TrollStore enables the process debug flag after opening the
+                // app. Re-check on resume and let iSH establish its dual-map
+                // runtime region only when CS_DEBUGGED is actually present.
+                Task.detached(priority: .utility) {
+                    _ = ISHKernel.refreshRuntimeJIT()
+                }
 
                 ViewModelCache.shared.resumeAllStreamingUI()
 

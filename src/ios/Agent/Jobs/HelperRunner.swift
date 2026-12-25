@@ -527,7 +527,17 @@ extension AIChatViewModel {
         var wrapUpAskedAt: Date? = nil
         var wrapUpToolStopped = false
         while child.isProcessing {
-            if Task.isCancelled { break }                       // parent Stop → cascade below
+            if Task.isCancelled {
+                if stopKeepsBackgroundWork {
+                    job.then = .followUpParent(template: nil)
+                    return startBackgroundHelper(job: job, child: child, childId: childId,
+                                                 toolUseId: toolUseId, resolution: resolution,
+                                                 modelOrigin: resolution.origin, minutes: minutes,
+                                                 title: displayTitle, startedAt: startedAt,
+                                                 msgIdx: msgIdx, blockIdx: blockIdx, converted: true)
+                }
+                break
+            }
             if Date().timeIntervalSince(startedAt) >= TimeInterval(minutes * 60) {
                 // [T-agent-wrapup-turn] Budget over: first ask for the
                 // deliverable (one tool-less turn), cancel only if that does
@@ -1104,8 +1114,9 @@ extension AIChatViewModel {
     /// itself; `delegationResultsMuted` covers stopping an agent from its card,
     /// which must not put the parent through a full cancel (see its comment).
     var delegationResultsAreMuted: Bool {
-        !Self.delegationResultMayDriveParent(parentCancelled: userDidCancel,
-                                             delegationsMuted: delegationResultsMuted)
+        !Self.delegationResultMayDriveParent(
+            parentCancelled: userDidCancel && !stopKeepsBackgroundWork,
+            delegationsMuted: delegationResultsMuted)
     }
 
     /// [T-stop-sibling-subagent] Whether a sub agent result that has just

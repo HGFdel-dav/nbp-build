@@ -280,7 +280,7 @@ final class KeepScreenAwakeController {
 
     /// Evaluate the desired idle-timer state and apply it when it differs
     /// from the current held state. Safe to call from any observer.
-    private func refresh(reason: String) {
+    func refresh(reason: String) {
         let enabled = UserDefaults.standard.bool(forKey: Self.userDefaultsKey)
         let sessionCount = SessionActivityTracker.shared.activeSessions.count
         let hasRunningTask = sessionCount > 0
@@ -295,7 +295,7 @@ final class KeepScreenAwakeController {
             logger.debug("[KeepScreen] noop reason=\(reason) sessions=\(sessionCount) enabled=\(enabled) bg=\(self.appInBackground) held=\(self.lockHeld)")
             return
         }
-        UIApplication.shared.isIdleTimerDisabled = shouldHoldLock
+        IdleTimerLease.set(.keepScreenAwake, held: shouldHoldLock, reason: reason)
         lockHeld = shouldHoldLock
         logger.info("[KeepScreen] isIdleTimerDisabled=\(shouldHoldLock) reason=\(reason) sessions=\(sessionCount) enabled=\(enabled) bg=\(self.appInBackground)")
     }

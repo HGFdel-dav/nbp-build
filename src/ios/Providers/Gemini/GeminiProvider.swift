@@ -676,7 +676,11 @@ final class GeminiProvider: LLMProvider {
         logger.error("Gemini streaming API error \(http.statusCode)")
         #endif
 
-        throw ProviderServiceError.httpError(statusCode: http.statusCode, body: body)
+        let error = ProviderServiceError.httpError(statusCode: http.statusCode, body: body)
+        if http.statusCode == 429, case .rateLimited = error {
+            OrdinaryRetryHints.current?.record(retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
+        }
+        throw error
     }
 
     private func checkHTTPResponse(_ response: URLResponse, data: Data?) throws {

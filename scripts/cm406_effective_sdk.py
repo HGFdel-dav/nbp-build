@@ -44,7 +44,7 @@ APP_ARGS=(
 -derivedDataPath DerivedData -clonedSourcePackagesDirPath SPMCache
 -parallelizeTargets -jobs 4 CODE_SIGNING_ALLOWED=NO
 CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=''
-CURRENT_PROJECT_VERSION=160652 MINISIGHT_RHYTHM_PAIR=1
+CURRENT_PROJECT_VERSION=160653 MINISIGHT_RHYTHM_PAIR=1
 SWIFT_OPTIMIZATION_LEVEL=-Osize
 )
 '''
@@ -60,7 +60,7 @@ xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis \
 -derivedDataPath DerivedData -clonedSourcePackagesDirPath SPMCache \
 -parallelizeTargets -jobs 4 CODE_SIGNING_ALLOWED=NO \
 CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
-CURRENT_PROJECT_VERSION=160652 \
+CURRENT_PROJECT_VERSION=160653 \
 MINISIGHT_RHYTHM_PAIR=1 \
 SWIFT_OPTIMIZATION_LEVEL=-Osize build 2>&1 | tee build-v64r.log'''
 

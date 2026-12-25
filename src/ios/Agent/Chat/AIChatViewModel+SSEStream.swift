@@ -362,9 +362,17 @@ extension AIChatViewModel {
         turnRun: ProviderTurnRun,
         stream: AsyncThrowingStream<AgentStreamEvent, Error>,
         msgIdx: Int,
-        provider: any AgentProvider
+        provider: any AgentProvider,
+        ordinaryAttempt: OrdinaryModelAttempt? = nil
     ) async throws -> StreamResult {
         var result = StreamResult()
+        var receipt = OrdinaryStreamReceipt()
+        defer {
+            // No per-token locking. A text round which may already have been
+            // spoken must not be played a second time by automatic recovery.
+            if result.hasStoppedPreviousTTS { receipt.unsafe = true }
+            ordinaryAttempt?.finish(receipt)
+        }
         var currentTextBlockIdx: Int? = nil
         var currentThinkingBlockIdx: Int? = nil
         let speakEnabled = await MainActor.run { self.speakEnabled }
@@ -503,6 +511,7 @@ extension AIChatViewModel {
             guard let event = maybeEvent else { break }
             try Task.checkCancellation()
             turnRun.noteStreamEvent() // ANY real event closes the automatic replay window.
+            if ordinaryAttempt != nil { receipt.observe(event) }
             // [StreamDiag] Per-event timeline. Throttled: the first 5 events of
             // a stream (covers "did the first byte ever arrive"), then only when
             // a gap exceeds 5s — enough to reconstruct the arrival timeline
@@ -1141,7 +1150,12 @@ extension AIChatViewModel {
         if !result.pendingSpeakBuffer.isEmpty {
             let buf = result.pendingSpeakBuffer
             result.pendingSpeakBuffer = ""
-            _ = await MainActor.run { self.feedDynamicTTS(buf, force: true) }
+            let tailCouldSpeak = await MainActor.run {
+                let enabled = self.speakEnabled
+                _ = self.feedDynamicTTS(buf, force: true)
+                return enabled
+            }
+            if tailCouldSpeak { receipt.unsafe = true }
         }
         // REPAIR-160649: clean end — stop the tail worker and commit the
         // complete final text immediately instead of waiting for a next

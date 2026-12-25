@@ -131,10 +131,10 @@ enum BackupScreenAwake {
 
     /// Reflects the live idle-timer state rather than a stored flag, so it
     /// cannot drift from what the system is actually doing.
-    static var isEnabled: Bool { UIApplication.shared.isIdleTimerDisabled }
+    static var isEnabled: Bool { IdleTimerLease.isHeld(.backup) }
 
     static func set(_ on: Bool) {
-        UIApplication.shared.isIdleTimerDisabled = on
+        IdleTimerLease.set(.backup, held: on, reason: "backup")
         logger.info("[Backup] screen-awake \(on ? "ENABLED" : "disabled")")
     }
 }

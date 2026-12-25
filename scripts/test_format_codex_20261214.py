@@ -191,7 +191,27 @@ def emit_native(run_native=False):
             'enum ProviderResponsesCompatibility:', 'struct ProviderClientAdmissionRejection:', 'final class ProviderChatAPIBudget:']
     excerpts='import Foundation\nimport CryptoKit\n\n'+'\n\n'.join(declaration(API,s) for s in starts)+'\n'
     harness=[]
-    for status, chat, error, expected in CASES:
+    # Additional inputs run against Swift itself, not a hand-written Python translation.
+    directive = '本站当前仅开放 OpenAI Responses 协议（/v1/responses），请在客户端切换到 Responses 接口模式（如 Codex CLI / OpenCode）'
+    generic = {'type':'invalid_request_error','code':'invalid_request_error'}
+    relay_cases = [
+        (400,True,dict(generic,message=directive),'responses'),
+        (400,False,dict(generic,message=directive),None),
+        (400,False,dict(generic,message='该渠道仅支持 Chat Completions 接口（/v1/chat/completions）'),'chatCompletions'),
+        (404,True,{'message':'Only supports /v1/responses.'},'responses'),
+        (422,False,{'message':'Please switch to /v1/chat/completions'},'chatCompletions'),
+        (400,True,dict(generic,message='当前会话已达 100 轮上限，请新开会话继续（前面已完成对话不受影响）'),None),
+        (400,True,dict(generic,message='本站只收文本，请去掉图片、音频、文件等非文本内容'),None),
+        (400,True,dict(generic,message='Only supports /v1/responses and /v1/chat/completions'),None),
+        (400,True,dict(generic,message='不支持v1'),None),
+        (400,True,dict(generic,message=directive,param='tools'),None),
+        (400,True,dict(generic,message=directive,supported_api='chat_completions'),None),
+        (400,True,dict(generic,message='log: Only supports /v1/responses'),None),
+        (400,True,dict(generic,message='仅支持 /v1/responses/batch'),None),
+        (400,True,{'code':'unsupported_parameter','message':directive},None),
+        (400,True,{'type':'permission_error','message':directive},None),
+    ] + [(s,True,dict(generic,message=directive),None) for s in [200,401,403,408,409,429,503]]
+    for status, chat, error, expected in CASES + relay_cases:
         body=json.dumps(json.dumps({'error':error}))
         want='nil' if expected is None else json.dumps(expected)
         harness.append(f'precondition(ProviderChatEndpointRejection.target(status: {status}, body: {body}, fromChat: {str(chat).lower()})?.rawValue == {want})')

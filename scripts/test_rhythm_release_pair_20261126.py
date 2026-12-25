@@ -18,7 +18,7 @@ assert args_block,'App xcodebuild argument array missing'
 args=shlex.split(args_block.group(1))
 assert '-project' in args and 'src/ios/Minis.xcodeproj' in args
 assert '-sdk' in args and '$APP_IOS_SDK' in args
-assert 'MINISIGHT_RHYTHM_PAIR=1' in args and 'CURRENT_PROJECT_VERSION=160652' in args
+assert 'MINISIGHT_RHYTHM_PAIR=1' in args and 'CURRENT_PROJECT_VERSION=160653' in args
 assert 'CODE_SIGNING_ALLOWED=NO' in args and 'SWIFT_OPTIMIZATION_LEVEL=-Osize' in args
 assert 'SDKROOT="$APP_IOS_SDK"' in w and 'scripts/cm406_effective_sdk.py' in w
 assert re.search(r'(?m)^\s*/usr/bin/xcodebuild "\$\{APP_ARGS\[@\]\}" SDKROOT="\$APP_IOS_SDK" build',w), 'actual App build invocation missing'

@@ -27,7 +27,7 @@ xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis \
   -derivedDataPath DerivedData -clonedSourcePackagesDirPath SPMCache \
   -parallelizeTargets -jobs 4 CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
-  CURRENT_PROJECT_VERSION=160652 \
+  CURRENT_PROJECT_VERSION=160653 \
   MINISIGHT_RHYTHM_PAIR=1 \
   SWIFT_OPTIMIZATION_LEVEL=-Osize build 2>&1 | tee build-v64r.log
 '''
@@ -86,7 +86,7 @@ class RecipeContracts(unittest.TestCase):
             ('MINIS_IOS_SDK="$APP_IOS_SDK" python3', 'python3'),
             ('-configuration Release', '-configuration Debug'),
             ("'generic/platform=iOS'", "'generic/platform=iOS Simulator'"),
-            ('CURRENT_PROJECT_VERSION=160652', 'CURRENT_PROJECT_VERSION=999999'),
+            ('CURRENT_PROJECT_VERSION=160653', 'CURRENT_PROJECT_VERSION=999999'),
             ('SWIFT_OPTIMIZATION_LEVEL=-Osize', 'SWIFT_OPTIMIZATION_LEVEL=-Osize IPHONEOS_DEPLOYMENT_TARGET=16.0'),
             ('"${APP_ARGS[@]}"', '${APP_ARGS[*]}'),
             ('-showBuildSettings -json', '-showBuildSettings'),

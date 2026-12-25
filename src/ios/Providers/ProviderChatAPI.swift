@@ -123,6 +123,31 @@ struct ProviderChatAPINoReplayFailure: LocalizedError, CustomStringConvertible, 
 
 struct ProviderChatEndpointRejection: Error, Sendable {
     let target: ProviderChatAPIFormat
+    // A relay can name just its only usable endpoint, without spelling out
+    // the rejected one. Match an entire short instruction, not an echoed URL,
+    // a model name or a passing reference in a parameter/billing error.
+    private static func requiresOtherEndpoint(_ text: String, fromChat: Bool) -> Bool {
+        guard !text.isEmpty, text.utf8.count <= 1024 else { return false }
+        let line = text.precomposedStringWithCompatibilityMapping
+        let responses = #"(?:/?(?:v1/)?responses|responses api)"#
+        let chat = #"(?:/?(?:v1/)?chat/completions|chat[ _-]?completions(?: api)?)"#
+        let target = fromChat ? responses : chat
+        let source = fromChat ? chat : responses
+        let endpoint = #"(?:openai )?"# + target + #"(?: *(?:api|接口|协议|模式|端点|endpoint)){0,2}"#
+            + #"(?: *\( *"# + target + #" *\))?"#
+        let site = #"(?:本站|该站点|本平台|该渠道|当前渠道|此模型|该模型|本模型|当前模型|当前站点|此服务|该服务|此接口|该接口)?(?:当前|目前|暂时)? *"#
+        let change = #"请(?:在客户端)?(?:切换(?:至|到)|改用|使用) *"# + endpoint
+        let zh = site + #"(?:仅开放|只开放|仅支持|只支持|仅允许|只允许|仅接受|只接受|必须使用) *"# + endpoint
+            + #"(?: *[,;。.]? *"# + change + #"(?: *\(如 [a-z0-9 /._+-]{1,80}\))?)?"#
+        let zhPair = site + #"(?:不支持|未开放) *"# + source + #"(?:接口|协议)? *[,;。.] *"# + change
+        let en = #"(?:(?:this |the )?(?:site|server|service|model|endpoint|provider|gateway) )?(?:(?:currently )?only supports?|supports? only|requires?|only accepts?) (?:the )?"# + endpoint
+        let enOnly = #"(?:only (?:the )?"# + endpoint + #" (?:is supported|is available|is enabled)|(?:this |the )?model is only supported (?:on|in|via) (?:the )?"# + endpoint + #")"#
+        let directive = #"(?:please (?:switch to|use) (?:the )?"# + endpoint + #"(?: instead)?|"# + change + #")"#
+        return [zh, zhPair, en, enOnly, directive].contains { pattern in
+            line.range(of: "^" + pattern + #"[.!。]?\z"#, options: .regularExpression) != nil
+        }
+    }
+
     // Only explicit interface evidence permits one pre-event correction.
     // Authentication, admission, billing, capacity and transport are NOT evidence.
     static func target(status: Int, body: String, fromChat: Bool) -> ProviderChatAPIFormat? {
@@ -175,8 +200,18 @@ struct ProviderChatEndpointRejection: Error, Sendable {
         let legacyPair = text.contains("only supports " + other) && text.contains(current + " is disabled")
         let explicitPair = legacyPair || (onlyOther && currentDisabled)
         let structuredChoice = codes.contains(where: { specificCodes.contains($0) }) || (genericCode && structuredOther)
-        guard explicitPair || structuredChoice || (status != 403 && ((currentDisabled && (onlyOther || directsOther))
-            || (onlyOther && (text.contains(current) || text.contains(currentName))))) else { return nil }
+        // Do not broaden 403 or override a specific non-format error, an
+        // explicitly different supported endpoint, or a parameter error.
+        let plainEnvelope = [error["code"], error["type"]].allSatisfy { value in
+            guard let value, !(value is NSNull) else { return true }
+            guard let code = value as? String else { return false }
+            return ["invalid_request_error", "invalid_request", "bad_request", "unsupported_endpoint",
+                    "endpoint_not_supported", "endpoint_disabled", "unsupported_api"].contains(code.lowercased())
+        }
+        let directed = status != 403 && plainEnvelope && (error["param"] == nil || error["param"] is NSNull)
+            && supported.allSatisfy { otherPaths.contains($0) || $0 == (fromChat ? "responses" : "chat_completions") }
+            && requiresOtherEndpoint(text, fromChat: fromChat)
+        guard explicitPair || structuredChoice || directed || (status != 403 && currentDisabled && directsOther) else { return nil }
         return fromChat ? .responses : .chatCompletions
     }
 }
@@ -187,6 +222,11 @@ final class ProviderChatAPIBudget: @unchecked Sendable {
     @TaskLocal static var current: ProviderChatAPIBudget?
     private let lock=NSLock()
     private var spent=false
+    // Read-only fence: a failed one-shot endpoint correction must never
+    // turn into five new negotiations at the ordinary chat layer.
+    var didCorrectEndpoint: Bool {
+        lock.lock(); defer { lock.unlock() }; return spent
+    }
     private var working: [String: ProviderChatAPIFormat] = [:]
     func workingFormat(_ scope: String) -> ProviderChatAPIFormat? {
         lock.lock(); defer { lock.unlock() }; return working[scope]

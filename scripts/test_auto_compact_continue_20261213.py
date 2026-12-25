@@ -28,7 +28,7 @@ def vm_fragments(vm, compact, persist, sse):
         'LOOP_BUDGET': between(vm, '        var turnCount = taskBudget.turns', '        // [T-chat-auto-compact-inloop]'),
         'LOOP_HEADER': between(vm, '        let turnCap = helperConfig?.maxTurns ?? Self.maxAgentTurns', '            // [T-ios-switch-model-next-request]'),
         'INLINE': between(vm, '            let safetyVerdict = checkContextBeforeSend(site: "in-loop")', '            CrashReporter.shared.setLastAPI'),
-        'LEDGER': resume.function(vm, '            if learnedRun.isRewritingStream(), !toolEntries.isEmpty {'),
+        'LEDGER': resume.function(vm, '            if (learnedRun.isRewritingStream() || learnedRun.hasCorrectedToolTail()), !toolEntries.isEmpty {'),
         'NO_TOOLS': resume.function(vm, '            guard !toolEntries.isEmpty else {'),
         'TOOLS': between(vm, '            let deferredAssistantRaw = await buildRawMessage(assistantMessage, thoughtSignatures: sigMap)', '\n        // hitTurnLimit stays true only when the while-condition itself failed'),
         'TURN_LIMIT': resume.function(vm, '        if hitTurnLimit, msgIdx >= 0, msgIdx < messages.count {'),
