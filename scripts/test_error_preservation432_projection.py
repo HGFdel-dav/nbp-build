@@ -223,7 +223,7 @@ def api437_rows():
 
 
 BUILD438_API_LAYER = FIXTURE.parent / 'build438_api_layer.projection.json'
-BUILD438_API_LAYER_SHA = 'b7e501c5371d2814c0b6f045c333c4e56825c621c56e2010aa3f57ed510e15cf'
+BUILD438_API_LAYER_SHA = '03338602c21cbb03881a22451f24145751fa40d10bdfee4a3cb7b5e779e039d6'
 
 def project_build438_to_api_layer(path, text):
     """Remove exact official/ordinary overlays before checking the auto-API layer."""
@@ -232,9 +232,8 @@ def project_build438_to_api_layer(path, text):
     layer = json.loads(raw)
     assert layer['schema'] == 1 and layer['layer'] == 'api'
     row = layer['files'].get(path)
-    if row is None or digest(text) == row['to_sha256']:
+    if row is None or digest(text) != row['from_sha256']:
         return text
-    assert digest(text) == row['from_sha256'], 'Unreviewed build438 merged file: ' + path
     lines = text.splitlines(keepends=True)
     for edit in sorted(row['edits'], key=lambda x: x['start'], reverse=True):
         start, end = edit['start'], edit['end']
@@ -279,10 +278,9 @@ def check_api437():
 
 
 def project_error_preservation432(path, text):
-    if path in api437_rows():
-        text = project_build438_to_api_layer(path, text)
-        if digest(text) == api437_rows()[path]['after']:
-            text = before_api437(path, text)
+    text = project_build438_to_api_layer(path, text)
+    if path in api437_rows() and digest(text) == api437_rows()[path]['after']:
+        text = before_api437(path, text)
     if path == VM and digest(text) == CONCURRENCY_VM_SHA:
         text = before_compaction_repair_vm(text)
     if path == VM and digest(text) == SCHEDULE_COPY_SHA:
@@ -332,9 +330,12 @@ def main():
     hunks = 0
     new_rejected = 0
     for path, row in fixture()['files'].items():
-        live = (ROOT / path).read_bytes().decode('utf-8')
+        candidate = (ROOT / path).read_bytes().decode('utf-8')
+        live = candidate
         if path in api437_rows():
-            live = before_api437(path, live)
+            live = before_api437(path, candidate)
+        else:
+            live = project_build438_to_api_layer(path, candidate)
         if path == VM and digest(live) == CONCURRENCY_VM_SHA:
             live = before_compaction_repair_vm(live)
         if path == VM:

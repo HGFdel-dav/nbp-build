@@ -30,7 +30,19 @@ _BROWSER_MENU_ONLY = (
     (b'        .sheet(isPresented: $showBrowserSheet, onDismiss: {\n            // Closing after a takeover must resume any paused agent-loop or\n            // mid-action continuation, not merely clear the presentation flag.\n            guard menuOwnsTakeover else { return }\n            menuOwnsTakeover = false\n            if vm.browserTakeoverActive { vm.resumeFromBrowserTakeover() }\n        }) {\n            BrowserSheetView(pool: vm.browserTabPool, isAgentBusy: true,\n                             takeoverActive: menuOwnsTakeover && vm.browserTakeoverActive, onTakeover: {\n                guard !vm.browserTakeoverActive else { return }\n                menuOwnsTakeover = true\n                vm.browserTakeoverActive = true\n            })\n        }\n', b'        .sheet(isPresented: $showBrowserSheet) {\n            BrowserSheetView(pool: vm.browserTabPool, isAgentBusy: vm.browserTabPool.isAgentBrowsing, onTakeover: {\n                vm.browserTakeoverActive = true\n            })\n        }\n'),
 )
 
+def before_build438_chat_features(data):
+    """Project only this exact 438 view back to its immutable 437 input."""
+    if hashlib.sha256(data).hexdigest() != "6b8887cc5e35b50d6e3aead1157c46d70a17b83476dfaa5fd75c48b9358d482a":
+        return data
+    baseline = subprocess.check_output(
+        ['git', 'show', '5acdcf801bcd2485042601dd50242898aa864f9a:src/ios/Views/Chat/AIChatView.swift'],
+        cwd=ROOT)
+    if hashlib.sha256(baseline).hexdigest() != "c10ba08bcd9063d1aaf9173909b1f7c9f1528d628eef9c5f7119b371eb9e18f1":
+        raise AssertionError('pinned 437 AIChatView differs from historical search fixture')
+    return baseline
+
 def before_browser_menu(data):
+    data = before_build438_chat_features(data)
     if hashlib.sha256(data).hexdigest() != "c10ba08bcd9063d1aaf9173909b1f7c9f1528d628eef9c5f7119b371eb9e18f1":
         raise AssertionError('unreviewed AIChatView bytes')
     for after, before in _BROWSER_MENU_ONLY:

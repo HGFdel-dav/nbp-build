@@ -173,7 +173,7 @@ class SingleReleaseTests(unittest.TestCase):
                            parser_sha256=tx.digest(PARSER))
         self.ipa = self.root / p.ipa_name(self.cfg)
         self.info = dict(CFBundleIdentifier='com.openminis.app', CFBundleExecutable='Minis',
-                         CFBundleShortVersionString='1.16', CFBundleVersion='160652', MinisBuildNumber=435,
+                         CFBundleShortVersionString='1.16', CFBundleVersion='160653', MinisBuildNumber=435,
                          MinimumOSVersion='15.5')
         self.executable = image(self.ent)
         with zipfile.ZipFile(self.ipa, 'w') as z:

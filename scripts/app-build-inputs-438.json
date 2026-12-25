@@ -9948,12 +9948,12 @@
       "mode": "100644"
     },
     "scripts/fixtures/build438_api_layer.projection.json": {
-      "git_blob": "c3a057b15f1bdda14034a1ad8a3f695fe9c9b802",
+      "git_blob": "f33b8f0100ee7621567b71fb19d075d935230864",
       "kind": "blob",
       "mode": "100644"
     },
     "scripts/fixtures/build438_resume_layer.projection.json": {
-      "git_blob": "34a49e9b887a43be6df1bdeee7f6e7e3d90c5df6",
+      "git_blob": "ac6617ba2c27fb98ccf56f6814dcc363916e89c9",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11578,7 +11578,7 @@
       "mode": "100755"
     },
     "scripts/priority_six436_projection.py": {
-      "git_blob": "0c79ad300d9d30b98d7c1e867b9eefb117022af3",
+      "git_blob": "696cdb9a8269931afc1f0123aa4324128e4677e7",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11783,7 +11783,7 @@
       "mode": "100644"
     },
     "scripts/test_batch427_required_gates.py": {
-      "git_blob": "21d2d52290b606a0bacd589900e92025f7b178d3",
+      "git_blob": "250aeb40805b9db16b6683107b953cd42987a74b",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12013,7 +12013,7 @@
       "mode": "100644"
     },
     "scripts/test_completion_projection_20261215.py": {
-      "git_blob": "65b0e46caa8fa05c535eccac9461d4d5405582fa",
+      "git_blob": "b78da3c1340b75a397bf033df1e4e64d7a7962c2",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12083,12 +12083,12 @@
       "mode": "100644"
     },
     "scripts/test_error_preservation432_ordinary_projection_20261225.py": {
-      "git_blob": "d41a4fe2f56ca8218edb27a307e7cac960de5f8c",
+      "git_blob": "ba7b4147e26d6f966de0decc9841712660a60b5d",
       "kind": "blob",
       "mode": "100644"
     },
     "scripts/test_error_preservation432_projection.py": {
-      "git_blob": "c7d7fc6345d5ffd27711f261c8a002568531f8c3",
+      "git_blob": "87c21c345e610c7aa2533912754ed1fd354a5fae",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12718,7 +12718,7 @@
       "mode": "100644"
     },
     "scripts/test_official_chat_search_port_20261213.py": {
-      "git_blob": "d9aed06b299154d7525776ab9bfe58f9b4807a07",
+      "git_blob": "23e26e6819b7061efe1cd4c05bb66b97b6bf61f2",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12873,7 +12873,7 @@
       "mode": "100644"
     },
     "scripts/test_publish_verified_app427.py": {
-      "git_blob": "108707f9021b68f2727fb631dc7ad7fbff1916e3",
+      "git_blob": "9c24ebd96275408f86696ba7c2565ab0c5808fef",
       "kind": "blob",
       "mode": "100644"
     },
@@ -13033,7 +13033,7 @@
       "mode": "100644"
     },
     "scripts/test_single_repo_release.py": {
-      "git_blob": "903b5f411ce61e55856a6ffb52ee505e7b5a49f9",
+      "git_blob": "a26712ea25ee75f06bfff1c3a097f95fae99f42c",
       "kind": "blob",
       "mode": "100644"
     },
@@ -23173,6 +23173,6 @@
       "mode": "100644"
     }
   },
-  "parent": "5acdcf801bcd2485042601dd50242898aa864f9a",
+  "parent": "8c5352a41e560c51dc4dc3ecfa8d7ec7a7de4260",
   "schema": 1
 }

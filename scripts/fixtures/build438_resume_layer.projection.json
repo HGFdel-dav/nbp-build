@@ -244,6 +244,290 @@
         }
       ]
     },
+    "src/ios/Providers/OpenAI/OpenAIAgentProvider.swift": {
+      "from_sha256": "cb27576a3256097a159df32229310b3a8a464e7d0e71e87ffca091ed2b8a12cd",
+      "to_sha256": "72b5455b90251640535be7d105bfb7650f8f7eebc47ed9c7b1b6789605344ba5",
+      "edits": [
+        {
+          "start": 3,
+          "end": 44,
+          "expected": [
+            "\n",
+            "// BEGIN ResponsesReasoningBuffer\n",
+            "// A single SSE stream owns this buffer. Never share it with retries or persist it.\n",
+            "private struct ResponsesReasoningBuffer {\n",
+            "    private var items: [String: [String: Any]] = [:]\n",
+            "    private var order: [String] = []\n",
+            "    private var positions: [String: Int] = [:]\n",
+            "    private var closed = false\n",
+            "\n",
+            "    mutating func record(_ item: [String: Any], index: Int?) {\n",
+            "        guard !closed, item[\"type\"] as? String == \"reasoning\",\n",
+            "              let id = item[\"id\"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,\n",
+            "              item[\"status\"] == nil || item[\"status\"] as? String == \"completed\" else { return }\n",
+            "        if items[id] == nil { order.append(id) }\n",
+            "        if let index, index >= 0, positions[id] == nil { positions[id] = index }\n",
+            "        var value = items[id] ?? [\"id\": id, \"type\": \"reasoning\"]\n",
+            "        if let encrypted = item[\"encrypted_content\"] as? String, !encrypted.isEmpty {\n",
+            "            value[\"encrypted_content\"] = encrypted\n",
+            "        }\n",
+            "        if let summary = item[\"summary\"] as? [[String: Any]], !summary.isEmpty {\n",
+            "            value[\"summary\"] = summary\n",
+            "        }\n",
+            "        items[id] = value\n",
+            "    }\n",
+            "\n",
+            "    mutating func finish(_ response: [String: Any]?, output: [[String: Any]]) -> [[String: Any]] {\n",
+            "        defer { self = Self(); closed = true }\n",
+            "        guard !closed, let response,\n",
+            "              response[\"status\"] == nil || response[\"status\"] as? String == \"completed\",\n",
+            "              response[\"error\"] == nil || response[\"error\"] is NSNull,\n",
+            "              response[\"incomplete_details\"] == nil || response[\"incomplete_details\"] is NSNull else { return [] }\n",
+            "        for (index, item) in output.enumerated() { record(item, index: index) }\n",
+            "        let sorted = order.enumerated().sorted { a, b in\n",
+            "            let left = positions[a.element] ?? a.offset\n",
+            "            let right = positions[b.element] ?? b.offset\n",
+            "            return left == right ? a.offset < b.offset : left < right\n",
+            "        }\n",
+            "        return sorted.compactMap { items[$0.element] }\n",
+            "    }\n",
+            "}\n",
+            "// END ResponsesReasoningBuffer\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 156,
+          "end": 157,
+          "expected": [
+            "                        let reduced = await run.performCompaction(context.entryId, route: context.summaryRoute(initialResponses))\n"
+          ],
+          "replacement": [
+            "                        let reduced = await run.performCompaction(context.entryId)\n"
+          ]
+        },
+        {
+          "start": 226,
+          "end": 234,
+          "expected": [
+            "                            // The direct retry uses the endpoint on the refusal, bypassing\n",
+            "                            // negotiation. Carry proven tool calls into this task; only\n",
+            "                            // a clean, non-empty text finish can update durable history.\n",
+            "                            if let failure, run.hasSummaryRecovery(), await run.enabled(),\n",
+            "                               await run.ownsTurn(), await context.validate() {\n",
+            "                                try Task.checkCancellation()\n",
+            "                                await context.recoveredFormat(failure.responses, content && completed && !sawTool)\n",
+            "                            }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 271,
+          "end": 272,
+          "expected": [
+            "                            guard let reduced = await run.performCompaction(context.entryId, route: context.summaryRoute(rejection.responses)) else { throw run.compactionFailure(rejection) }\n"
+          ],
+          "replacement": [
+            "                            guard let reduced = await run.performCompaction(context.entryId) else { throw run.compactionFailure(rejection) }\n"
+          ]
+        },
+        {
+          "start": 573,
+          "end": 612,
+          "expected": [
+            "    // Validate only on an explicit pre-stream rejection. Tool results carry\n",
+            "    // the user role but are NOT new prompts. Require actual completed pairs\n",
+            "    // in both the outbound slice and the owning UI; never run a tool here.\n",
+            "    private static func completedToolHistory(_ messages: [AgentMessage], responses: Bool) -> Set<String>? {\n",
+            "        guard let last = messages.last, !last.parts.isEmpty,\n",
+            "              last.parts.allSatisfy({ if case .toolResult = $0 { return true }; return false }) else { return nil }\n",
+            "        var prior = Set<String>()\n",
+            "        var chatIDs = Set<String>()\n",
+            "        var pending = [String: (id: String, name: String)]()\n",
+            "        for message in messages {\n",
+            "            // A wire-level id collision is ambiguous even if the full ids\n",
+            "            // differ (Chat caps them earlier than Responses).\n",
+            "            if !pending.isEmpty {\n",
+            "                guard message.role == .user, !message.parts.isEmpty,\n",
+            "                      message.parts.allSatisfy({ if case .toolResult = $0 { return true }; return false }) else { return nil }\n",
+            "            }\n",
+            "            for part in message.parts {\n",
+            "                switch part {\n",
+            "                case .toolUse(let id, let name, _, _):\n",
+            "                    let key = replayKey(id)\n",
+            "                    guard message.role == .assistant, !message.isInterrupted,\n",
+            "                          !name.isEmpty, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,\n",
+            "                          prior.insert(key).inserted,\n",
+            "                          responses || chatIDs.insert(capChatId(id)).inserted else { return nil }\n",
+            "                    pending[key] = (id, name)\n",
+            "                case .toolResult(let id, let name, _, let failed, _, _, _, _, _):\n",
+            "                    let key = replayKey(id)\n",
+            "                    guard message.role == .user, !message.isInterrupted,\n",
+            "                          let call = pending.removeValue(forKey: key), call.name == name,\n",
+            "                          call.id.prefix(while: { $0 != \"|\" }) == id.prefix(while: { $0 != \"|\" }),\n",
+            "                          responses || capChatId(call.id) == capChatId(id),\n",
+            "                          !failed || message.dbMessageId != nil else { return nil }\n",
+            "                default: break\n",
+            "                }\n",
+            "            }\n",
+            "        }\n",
+            "        return pending.isEmpty && !prior.isEmpty ? prior : nil\n",
+            "    }\n",
+            "\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 621,
+          "end": 625,
+          "expected": [
+            "                let run = ProviderTurnRun.current\n",
+            "                var priorCalls: Set<String>?\n",
+            "                var freshCalls = Set<String>()\n",
+            "                var finishedCalls = Set<String>()\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 641,
+          "end": 650,
+          "expected": [
+            "                        guard let last = messages.last, last.role == .user, !last.isInterrupted,\n",
+            "                              !last.parts.isEmpty else { throw ProviderChatAPIError.unverified }\n",
+            "                        let toolTail = last.parts.contains { part in\n",
+            "                            switch part { case .toolUse, .toolResult: return true; default: return false }\n",
+            "                        }\n",
+            "                        if toolTail {\n",
+            "                            guard run != nil, let history = Self.completedToolHistory(messages, responses: rejection.target == .responses)\n",
+            "                                else { throw ProviderChatAPIError.unverified }\n",
+            "                            priorCalls = history\n"
+          ],
+          "replacement": [
+            "                        guard let last = messages.last, last.role == .user,\n",
+            "                              !last.parts.contains(where: { part in\n",
+            "                                  switch part { case .toolUse, .toolResult: return true; default: return false }\n",
+            "                              }) else { throw ProviderChatAPIError.unverified }\n",
+            "                        guard rejection.target != format,budget.take() else {\n",
+            "                            throw ProviderChatAPIError.correctionFailed\n"
+          ]
+        },
+        {
+          "start": 653,
+          "end": 662,
+          "expected": [
+            "                        if let run {\n",
+            "                            guard await run.ownsTurn(), !run.hasStreamEvents() else { throw ProviderChatAPIError.requestScopeChanged }\n",
+            "                            guard await run.permitsFormatCorrection(toolTail) else { throw ProviderChatAPIError.unverified }\n",
+            "                        }\n",
+            "                        try Task.checkCancellation()\n",
+            "                        guard rejection.target != format,budget.take(),\n",
+            "                              run?.reserveFormatCorrection(context.scope, toolTail: toolTail) != false else {\n",
+            "                            throw ProviderChatAPIError.correctionFailed\n",
+            "                        }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 675,
+          "end": 690,
+          "expected": [
+            "                        if let priorCalls {\n",
+            "                            // Inspect the provider's original ids before the UI can\n",
+            "                            // rename duplicates. A collision is terminal, not a retry.\n",
+            "                            switch event {\n",
+            "                            case .contentBlockStart(.toolUse(let id, _)):\n",
+            "                                let key = Self.replayKey(id)\n",
+            "                                guard !key.isEmpty, !priorCalls.contains(key), freshCalls.insert(key).inserted\n",
+            "                                    else { throw ProviderChatAPIError.unverified }\n",
+            "                            case .toolCallComplete(let id, _, _, _):\n",
+            "                                let key = Self.replayKey(id)\n",
+            "                                guard freshCalls.contains(key), finishedCalls.insert(key).inserted\n",
+            "                                    else { throw ProviderChatAPIError.unverified }\n",
+            "                            default: break\n",
+            "                            }\n",
+            "                        }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 712,
+          "end": 716,
+          "expected": [
+            "                    if priorCalls != nil && sawTool {\n",
+            "                        guard !freshCalls.isEmpty, freshCalls == finishedCalls,\n",
+            "                              case .done(.toolUse)? = terminal else { throw ProviderChatAPIError.unverified }\n",
+            "                    }\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 1346,
+          "end": 1355,
+          "expected": [
+            "        // [T-codex-speed-tier] Keep the official three-state behavior in the\n",
+            "        // Agent Responses path as well as the offload path.\n",
+            "        if let tier = SpeedTierSettings.responsesServiceTier(\n",
+            "            stored: SpeedTierSettings.storedTier(), modelId: model.id) {\n",
+            "            body[\"service_tier\"] = tier\n",
+            "        }\n",
+            "        if let note = SpeedTierSettings.ultrafastUnsupportedNote(\n",
+            "            stored: SpeedTierSettings.storedTier(), modelId: model.id) {\n",
+            "            logger.info(\"[SpeedTier] \\(note)\")\n"
+          ],
+          "replacement": [
+            "        if UserDefaults.standard.bool(forKey: OpenAIProvider.fastModeDefaultsKey),\n",
+            "           model.id.lowercased().contains(\"gpt\") {\n",
+            "            body[\"service_tier\"] = \"priority\"\n"
+          ]
+        },
+        {
+          "start": 1388,
+          "end": 1389,
+          "expected": [
+            "                var pendingEcho = ResponsesReasoningBuffer()\n"
+          ],
+          "replacement": []
+        },
+        {
+          "start": 1447,
+          "end": 1449,
+          "expected": [
+            "                                // Some relays omit this item or its payload from the final snapshot.\n",
+            "                                pendingEcho.record(item, index: event[\"output_index\"] as? Int)\n"
+          ],
+          "replacement": [
+            "                                // Encrypted-only reasoning items (no streamed\n",
+            "                                // summary deltas) are NOT rendered in the UI\n",
+            "                                // — server emits these for short / trivial\n",
+            "                                // reasoning where it skipped summary generation.\n",
+            "                                // A \"Reasoning (encrypted)\" placeholder gave\n",
+            "                                // no actionable info to the user. The\n",
+            "                                // encrypted_content is still captured into\n",
+            "                                // ReasoningEcho at response.completed and\n",
+            "                                // round-tripped to the same model on next\n",
+            "                                // turn — UI hiding is decoupled from chain-\n",
+            "                                // of-thought continuity. Matches Codex CLI\n",
+            "                                // behavior.\n"
+          ]
+        },
+        {
+          "start": 1528,
+          "end": 1535,
+          "expected": [
+            "                            let finalItems = outputItems.filter { ($0[\"type\"] as? String) == \"reasoning\" }\n",
+            "                            try Task.checkCancellation()\n",
+            "                            let reasoningItems = pendingEcho.finish(response, output: outputItems)\n",
+            "                            if !finalItems.isEmpty || !reasoningItems.isEmpty {\n",
+            "                                let withPayload = reasoningItems.filter { !(($0[\"encrypted_content\"] as? String) ?? \"\").isEmpty }.count\n",
+            "                                logger.info(\"[ResponsesEcho] final=\\(finalItems.count) merged=\\(reasoningItems.count) encrypted=\\(withPayload)\")\n",
+            "                            }\n"
+          ],
+          "replacement": [
+            "                            let reasoningItems = outputItems.filter { ($0[\"type\"] as? String) == \"reasoning\" }\n"
+          ]
+        }
+      ]
+    },
     "src/ios/Providers/ProviderChatAPI.swift": {
       "from_sha256": "787d027494c97c3749b9613a5808bf1260fcf92b9943b8fa53d0eef14e8993cb",
       "to_sha256": "057e020f5734634f817a4bebe1065ce8c8a92f8cde4b0dfdaf97ef73ca8a4513",

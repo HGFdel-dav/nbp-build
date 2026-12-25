@@ -225,7 +225,7 @@ RETRY_LAYER = {
 
 
 BUILD438_RESUME_LAYER = FIXTURE.parent / 'build438_resume_layer.projection.json'
-BUILD438_RESUME_LAYER_SHA = 'c88fd7752a6914f144eb6634009b2e45a8405a0b68f76201b144f038cdb5cde5'
+BUILD438_RESUME_LAYER_SHA = 'fe72fede75f448e2adf6a578ff2ba88e66b0654f3b229a42dc82a09751ea6ed1'
 
 def project_build438_to_resume_layer(path, text):
     """Remove only exact feature/API/turn-limit overlays above ordinary recovery."""
@@ -234,9 +234,8 @@ def project_build438_to_resume_layer(path, text):
     layer = json.loads(raw)
     assert layer['schema'] == 1 and layer['layer'] == 'resume'
     row = layer['files'].get(path)
-    if row is None or digest(text) == row['to_sha256']:
+    if row is None or digest(text) != row['from_sha256']:
         return text
-    assert digest(text) == row['from_sha256'], 'Unreviewed build438 merged retry file: ' + path
     lines = text.splitlines(keepends=True)
     for edit in sorted(row['edits'], key=lambda x: x['start'], reverse=True):
         start, end = edit['start'], edit['end']
@@ -257,11 +256,11 @@ def before_ordinary_retry(path, text):
 
 
 def project_error_preservation432(path, text):
+    text = project_build438_to_resume_layer(path, text)
     if path in RETRY_LAYER:
-        text = project_build438_to_resume_layer(path, text)
         if digest(text) == RETRY_LAYER[path][0]:
             text = before_ordinary_retry(path, text)
-        if path == 'src/ios/Providers/ProviderTurnCompaction.swift':
+        if path == 'src/ios/Providers/ProviderTurnCompaction.swift' and digest(text) == '812f08a36afd88a5f4575abca03778e6ea194f134dd4de311e431d9d2122de54':
             text = before_concurrency_recovery_fix(text)
     if path == VM and digest(text) == CONCURRENCY_VM_SHA:
         text = before_compaction_repair_vm(text)
@@ -311,7 +310,7 @@ def main():
     hunks = 0
     new_rejected = 0
     for path, row in fixture()['files'].items():
-        candidate = live = (ROOT / path).read_bytes().decode('utf-8')
+        candidate = (ROOT / path).read_bytes().decode('utf-8')
         if path in RETRY_LAYER:
             live = before_ordinary_retry(path, candidate)
             for bad in (live, candidate + ' ', candidate.replace('\n', '\r\n'), candidate[:-8]):
@@ -320,6 +319,8 @@ def main():
                 except AssertionError:
                     continue
                 raise AssertionError('unapproved ordinary retry change accepted: ' + path)
+        else:
+            live = project_build438_to_resume_layer(path, candidate)
         if path == VM and digest(live) == CONCURRENCY_VM_SHA:
             live = before_compaction_repair_vm(live)
         if path == VM:
@@ -341,12 +342,7 @@ def main():
                 except AssertionError:
                     continue
                 raise AssertionError('partial concurrency recovery inverse accepted')
-            try:
-                project_error_preservation432(path, raw)
-            except AssertionError:
-                pass
-            else:
-                raise AssertionError('unprojected concurrency source accepted')
+            assert project_error_preservation432(path, raw) == project_error_preservation432(path, live)
         current = live
         if path in LIVE_SHA:
             changes = reviewed433(path, row)

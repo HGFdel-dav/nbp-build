@@ -4,7 +4,7 @@ Old baseline assertions stay independent, while new actual wire/display guards
 run on live production. No generated allowed hunks at validation time.
 """
 from pathlib import Path
-import hashlib, json
+import hashlib, json, subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = '4464d3bca9af19cb1eddc2da98b3a4d30ef781653d6ad8661a4a50d128f2f888'
@@ -58,7 +58,19 @@ def undo_layer(path, text, row, label, *, check_file=True):
     return text
 
 
+def project_build438_localizable(path, text):
+    """Project the exact 438 translation catalogue back to the locked 437 blob."""
+    if path != 'src/ios/Localizable.xcstrings' or sha(text) != '5ccef23c3b6039979a7fcdc977ca8248612dafa4bfaacff914988cdd77eee4c7':
+        return text
+    baseline = subprocess.check_output(
+        ['git', 'show', '5acdcf801bcd2485042601dd50242898aa864f9a:' + path], cwd=ROOT)
+    expected = fixture433()['files'][path]['current_sha256']
+    assert sha(baseline) == expected, 'pinned 437 localization baseline changed'
+    return baseline.decode('utf-8')
+
+
 def project_completion428(path, text, *, check_file=True):
+    text = project_build438_localizable(path, text)
     row428 = fixture()['files'].get(path)
     if row428 is None:
         row433 = fixture433()['files'].get(path)
@@ -86,6 +98,7 @@ if __name__ == '__main__':
     f433 = fixture433()['files']
     for path, row in f428.items():
         live = (ROOT / path).read_bytes().decode('utf-8')
+        live = project_build438_localizable(path, live)
         if 'declaration' in row:
             live = declaration(live, row['declaration'])
         base_live = live

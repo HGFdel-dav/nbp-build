@@ -231,7 +231,7 @@ def reviewed435_workflow(raw):
 _reviewed435_workflow_437 = reviewed435_workflow
 JIT_CACHE_438 = '''          key: native-v64r-ios15.5-runtimejit-aojit-${{ runner.arch }}-${{ hashFiles('deps/build_*.sh', 'deps/rclone-mobile/**', 'deps/prepare_alpine_rootfs.sh', '.gitmodules', 'scripts/patch_ish_uname.py', 'scripts/patch_ish_runtime_jit.py') }}
 '''
-JIT_STEP_438 = '''      - name: Apply pinned iSH compatibility and runtime JIT patches
+JIT_STEP_438 = '''      - name: Apply bounded iSH hostname copy fix and runtime JIT gate
         if: env.APP_MODE == 'build'
         run: |
           python3 scripts/patch_ish_uname.py --apply deps/ish
@@ -250,6 +250,15 @@ def reviewed435_workflow(raw):
     if raw.count(source_gate_chunk) != 1:
         raise ValueError('build438 source JIT gate missing/duplicate')
     raw = raw.replace(source_gate_chunk, b'', 1)
+    integrated_gate = b'''          python3 scripts/test_build438_integrated_contract_20261225.py
+          python3 scripts/test_turn_limit_error_classification_20261225.py
+          python3 scripts/test_ordinary_retry_hints_20261225.py
+          python3 scripts/test_ordinary_resume_20261225.py
+          python3 scripts/test_error_preservation432_ordinary_projection_20261225.py
+'''
+    if raw.count(integrated_gate) != 1:
+        raise ValueError('build438 integrated source gate missing/duplicate')
+    raw = raw.replace(integrated_gate, b'', 1)
     if raw.count(JIT_CACHE_438.encode()) != 1 or raw.count(JIT_STEP_438.encode()) != 1:
         raise ValueError('build438 JIT workflow delta missing/duplicate')
     raw = raw.replace(JIT_CACHE_438.encode(), CURRENT_UNAME_CACHE.encode(), 1)

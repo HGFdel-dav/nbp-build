@@ -86,7 +86,7 @@ class Tests(unittest.TestCase):
                   'config_sha256': hashlib.sha256(b'fixture config').hexdigest(),
                   'parser_sha256': p.sha(e.ROOT / e.PARSER), 'authorization': ''}
         self.info = {'CFBundleIdentifier': 'com.openminis.app', 'CFBundleExecutable': 'Minis',
-                     'CFBundleShortVersionString': '1.16', 'CFBundleVersion': '160652',
+                     'CFBundleShortVersionString': '1.16', 'CFBundleVersion': '160653',
                      'MinisBuildNumber': 427, 'MinimumOSVersion': '15.5'}
         self.ipa = self.root / p.ipa_name(self.c)
         with zipfile.ZipFile(self.ipa, 'w') as z:

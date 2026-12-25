@@ -19,6 +19,13 @@ COMMANDS=[
  'python3 scripts/test_auto_compact_continue_20261213.py --require-native --result ci-evidence/batch427/continuation-native.json',
  'python3 scripts/test_continuation_receipt_tail_20261213.py --require-native --result ci-evidence/batch427/receipt-tail-native.json',
  'python3 scripts/test_api_capacity_20261213.py --require-native --result ci-evidence/batch427/two-issues-native.json',
+ 'python3 scripts/test_runtime_jit_integration.py',
+ 'python3 scripts/test_ish_runtime_jit_patch.py --source-only',
+ 'python3 scripts/test_build438_integrated_contract_20261225.py',
+ 'python3 scripts/test_turn_limit_error_classification_20261225.py',
+ 'python3 scripts/test_ordinary_retry_hints_20261225.py',
+ 'python3 scripts/test_ordinary_resume_20261225.py',
+ 'python3 scripts/test_error_preservation432_ordinary_projection_20261225.py',
 ]
 def gate(text):
  w=yaml.load(text,Loader=yaml.BaseLoader)
