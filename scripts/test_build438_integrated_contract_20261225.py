@@ -31,7 +31,7 @@ APP_FEATURE_SWIFT = [
 ]
 manifest = json.loads((R / 'scripts/app-build-inputs-438.json').read_text())
 checks = {
-    'build438 is a fresh build above pinned 437': manifest['build'] == 438 and manifest['parent'] == '5acdcf801bcd2485042601dd50242898aa864f9a' and len(manifest['files']) == 4634,
+    'build438 repair commit is a fresh overlay above the published candidate': manifest['build'] == 438 and manifest['parent'] == 'ed079f32af1dd6552a053ddd5c09cfa49898535e' and len(manifest['files']) == 4634,
     'official added Swift files are in the app target': all((R / p).is_file() and Path(p).name in pbx and f'{Path(p).name} in Sources' in pbx for p in APP_FEATURE_SWIFT),
     'SpeedTier has UI controls and both Responses request paths': has('src/ios/Views/Chat/AIChatView.swift','SpeedTier.allCases','setSpeedTier: { tier in SpeedTierSettings.setTier(tier) }') and has('src/ios/Providers/OpenAI/OpenAIProvider.swift','SpeedTierSettings.responsesServiceTier') and has('src/ios/Providers/OpenAI/OpenAIAgentProvider.swift','SpeedTierSettings.responsesServiceTier'),
     'Fish and Zhipu have factory routes and protocol implementations': has('src/ios/Providers/Voice/VoiceProviderFactory.swift','FishAudioVoiceProvider','ZhipuVoiceProvider','normalizedBase.contains("fish.audio")') and has('src/ios/Providers/Voice/VoiceProvider+FishZhipu.swift','final class FishAudioVoiceProvider','final class ZhipuVoiceProvider','override func synthesize'),
