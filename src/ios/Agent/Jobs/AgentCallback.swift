@@ -240,6 +240,7 @@ struct AgentCallback: Equatable {
         // both renderers name this outcome the same way.
         case "no_deliverable": return AppLocalized("No result")
         case "cancelled": return AppLocalized("Cancelled")
+        case "interrupted": return AppLocalized("Interrupted")
         case "timeout": return AppLocalized("Timed out")
         case "failed": return AppLocalized("Failed")
         case "rejected": return AppLocalized("Rejected")

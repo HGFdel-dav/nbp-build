@@ -216,6 +216,44 @@ enum ConfigAccess { case hidden, readonly, readwrite }
 ///                   custom model entry that's a member of a group).
 enum ConfigRisk { case normal, sensitive, destructive }
 
+/// Optional human-readable summary for selected config fields. This candidate
+/// currently opts in only the speed-tier enum; all other fields retain their
+/// existing raw before/after display until their formatter/privacy semantics
+/// are individually reviewed.
+struct ConfigReadable {
+    enum Formatter {
+        case enumLabels([String: String])
+    }
+
+    let formatter: Formatter
+
+    // A single reviewed vocabulary for confirmation and historical records.
+    static let speedTier = ConfigReadable(.enumLabels([
+        "standard": "Standard", "fast": "Fast", "ultrafast": "Ultrafast"
+    ]))
+
+    /// Do not resolve, read or write a live setting to describe a historical row.
+    static func auditSummary(path: String, oldJSON: String, newJSON: String) -> String? {
+        guard path == "chat.speedTier",
+              let old = ConfigValue.decode(json: oldJSON),
+              let new = ConfigValue.decode(json: newJSON) else { return nil }
+        return speedTier.summary(fieldLabel: "Speed", old: old, new: new)
+    }
+
+    init(_ formatter: Formatter) {
+        self.formatter = formatter
+    }
+
+    func summary(fieldLabel: String, old: ConfigValue, new: ConfigValue) -> String? {
+        guard case .enumLabels(let labels) = formatter,
+              case .string(let oldRaw) = old,
+              case .string(let newRaw) = new,
+              let oldText = labels[oldRaw], let newText = labels[newRaw] else { return nil }
+        if oldRaw == newRaw { return "\(fieldLabel): \(newText) (unchanged)" }
+        return "\(fieldLabel): \(oldText) → \(newText)"
+    }
+}
+
 /// One configurable field. Concrete types either subclass via a struct
 /// (AppStorageBoolField, AppStorageEnumField, …) or compose a closure-
 /// backed `ClosureField` for hand-rolled storage (singletons, files,
@@ -236,6 +274,9 @@ protocol ConfigField {
     var valueSchema: ConfigValueSchema { get }
     var access: ConfigAccess { get }
     var risk: ConfigRisk { get }
+    /// Optional field-specific human-readable confirmation. Nil keeps the
+    /// existing raw value UI; values are rendered only after bridge redaction.
+    var readable: ConfigReadable? { get }
 
     /// Whether `audit revert <id>` may roll a write back. Add/remove
     /// operations on collections always set this false on the synthetic
@@ -255,6 +296,9 @@ protocol ConfigField {
 }
 
 extension ConfigField {
+    /// Until a field has a reviewed formatter, preserve its existing raw-value UI.
+    var readable: ConfigReadable? { nil }
+
     /// Default: available everywhere. Only `UnavailableField` stubs override.
     var unavailableReason: String? { nil }
 

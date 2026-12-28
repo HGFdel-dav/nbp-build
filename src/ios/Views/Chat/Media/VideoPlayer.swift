@@ -192,7 +192,11 @@ struct MinisVideoFullscreenPlayer: View {
     @State private var showShareSheet = false
     @State private var saveStatus: SaveStatus = .idle
 
-    init(fileURL: URL, externalPlayer: AVPlayer? = nil) {
+    private let floatSession: String?
+    private let floatID: UUID?
+    init(fileURL: URL, externalPlayer: AVPlayer? = nil, floatSession: String? = nil, floatID: UUID? = nil) {
+        self.floatID = floatID
+        self.floatSession = floatSession
         self.fileURL = fileURL
         self.externalPlayer = externalPlayer
     }
@@ -276,6 +280,10 @@ struct MinisVideoFullscreenPlayer: View {
 
                         Spacer()
 
+                        if let player, playbackError == nil {
+                            ChatFloatButton(session: floatSession, source: .video(fileURL), video: player,
+                                            existingID: floatID) { closePlayer() }
+                        }
                         Button {
                             saveVideoToPhotos()
                         } label: {
@@ -472,6 +480,18 @@ struct MinisVideoFullscreenPlayer: View {
             }
             resolvedFileURL = playable
             p = AVPlayer(url: playable)
+        }
+        if let floatID {
+            guard let sid = floatSession,
+                  ChatFloatingStore.shared.retainVideo(p, id: floatID, session: sid, url: fileURL) else {
+                p.pause()
+                closePlayer()
+                return
+            }
+            // Passing back the exact AVPlayer keeps position without a seek
+            // completion that could restart a newer preview or undo pause.
+            let position = p.currentTime()
+            if position.isNumeric, position.seconds.isFinite { currentTime = max(0, position.seconds) }
         }
         player = p
         try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])

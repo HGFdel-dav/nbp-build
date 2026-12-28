@@ -40,7 +40,7 @@ struct SpeechPlayerControl: View {
     @State private var showFailureFlash = false
     @State private var showModelSelector = false
     @State private var modelLabel = ""
-    /// [T-115-volume-slider] Volume (0.0–1.0) for read-replies TTS. Seeded from
+    /// [T-115-volume-slider] Volume (0.0–2.0) for read-replies TTS. Seeded from
     /// the persisted preference; writing it keeps VoiceOutputPreferences.volume
     /// (cloud path) and SystemVoicePreferences.volume (system TTS path, legacy
     /// "speechVolume" key) in lockstep so one slider controls every TTS route.
@@ -550,18 +550,26 @@ struct SpeechPlayerControl: View {
                 Image(systemName: volume <= 0.02 ? "speaker.slash" : (volume < 0.5 ? "speaker.wave.1" : "speaker.wave.2"))
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
-                Slider(value: $volume, in: 0...1)
+                Slider(value: $volume, in: 0...ReadAloudVolume.maxValue, step: 0.05)
+                    .accessibilityValue(Text(verbatim: "\(ReadAloudVolume.percent(volume))%"))
+                    .onAppear { volume = VoiceOutputPreferences.volume }
+                    .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+                        .receive(on: DispatchQueue.main)) { _ in
+                        let current = VoiceOutputPreferences.volume
+                        if volume != current { volume = current }
+                    }
                     .frame(width: 64)
                     .controlSize(.mini)
                     .onChange(of: volume) { newValue in
                         VoiceOutputPreferences.volume = newValue
-                        SystemVoicePreferences.volume = newValue
                         // Real-time: apply to the currently-playing unit too.
                         VoiceOutputPlayer.shared.setVolume(newValue)
                         VoiceOutputState.shared.activeController?.applySpeechVolume(newValue)
                         VoiceLog.log(String(format: "[capsule] volume → %.2f", newValue))
                         bumpIdle()
                     }
+                Text(verbatim: "\(ReadAloudVolume.percent(volume))%")
+                    .font(.system(size: 10).monospacedDigit()).fixedSize()
             }
 
             // Close (turn read-replies off).

@@ -111,6 +111,11 @@ final class FontSettings: ObservableObject {
         }
     }
 
+    // If the app is launched before first unlock after reboot, protected
+    // UserDefaults can look like the defaults. Hold one read-back observer
+    // until the system says protected data is available.
+    private var protectedDataObserver: NSObjectProtocol?
+
     /// `true` when any value differs from default.
     var isModified: Bool {
         chatInputScale != .default
@@ -144,6 +149,37 @@ final class FontSettings: ObservableObject {
         appBaseScale = FontScaleLevel(rawValue: ud.integer(forKey: Keys.appBase)) ?? .default
         // Defer to after first window is available
         DispatchQueue.main.async { [weak self] in self?.applyAppScaleToAllWindows() }
+
+        // UserDefaults may return the default font levels before the first
+        // unlock after reboot. Re-read the existing keys once protected data
+        // becomes available, matching the official 116 behavior. Recheck
+        // after registering to close the notification race.
+        if !AppLifecycle.isProtectedDataAvailable {
+            protectedDataObserver = NotificationCenter.default.addObserver(
+                forName: AppLifecycle.protectedDataDidBecomeAvailable,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.reloadFontScalesAfterProtectedDataBecomesAvailable() }
+            }
+            if AppLifecycle.isProtectedDataAvailable {
+                reloadFontScalesAfterProtectedDataBecomesAvailable()
+            }
+        }
+    }
+
+    private func reloadFontScalesAfterProtectedDataBecomesAvailable() {
+        guard AppLifecycle.isProtectedDataAvailable else { return }
+        let ud = UserDefaults.standard
+        // Property observers persist and notify only actual changes. The keys
+        // are unchanged; this only replaces temporary pre-unlock defaults.
+        chatInputScale = FontScaleLevel(rawValue: ud.integer(forKey: Keys.chatInput)) ?? .default
+        messageBaseScale = FontScaleLevel(rawValue: ud.integer(forKey: Keys.messageBase)) ?? .default
+        appBaseScale = FontScaleLevel(rawValue: ud.integer(forKey: Keys.appBase)) ?? .default
+        if let observer = protectedDataObserver {
+            NotificationCenter.default.removeObserver(observer)
+            protectedDataObserver = nil
+        }
     }
 
     // MARK: - UIKit global application

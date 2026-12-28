@@ -85,7 +85,7 @@ struct BrowserActionInput {
             direction: (dict["direction"] as? String).flatMap(ScrollDirection.init),
             amount: dict["amount"] as? Int,
             script: dict["script"] as? String,
-            userAgent: (dict["user_agent"] as? String).flatMap(UserAgentProfile.init),
+            userAgent: UserAgentProfile.parse(dict["user_agent"] as? String),
             maxDepth: dict["max_depth"] as? Int,
             tabId: dict["tab_id"] as? Int,
             scrollCount: dict["scroll_count"] as? Int,
@@ -144,6 +144,17 @@ enum UserAgentProfile: String {
             return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
         case .mobileSafari:
             return "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+        }
+    }
+
+    static func parse(_ raw: String?) -> UserAgentProfile? {
+        guard let raw else { return nil }
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased().replacingOccurrences(of: "-", with: "_")
+        switch key {
+        case "desktop": return .desktopSafari
+        case "mobile": return .mobileSafari
+        default: return UserAgentProfile(rawValue: key)
         }
     }
 

@@ -1135,6 +1135,10 @@ struct ToolLiveSheet: View {
         // to new subscribers on first attach — without it, opening the
         // sheet after a previous OSC capture would immediately re-present
         // a stale URL.
+        .onReceive(MinisOpenURLBroker.shared.toolReady) { owner in
+            guard sessionId == owner, let url = MinisOpenURLBroker.shared.takeToolLink(owner: owner) else { return }
+            activeSheet = .linkPreview(url)
+        }
         .onReceive(MinisOpenURLBroker.shared.$pendingURL.dropFirst().compactMap { $0 }) { url in
             guard MinisOpenURLBroker.isWebScheme(url.scheme) else { return }
             activeSheet = .linkPreview(url)

@@ -22,6 +22,7 @@ struct SyncedSession: Syncable {
     var modelBinding: String?
     var pinnedAt: Date?
     var folderId: String?
+    var folderSource: String?
     // [T-p1-delegate-task] Child-session linkage; optional, no version bump
     // (same shape as folderId). Old builds ignore it and show the child as a
     // normal session titled "Agent · …" — accepted build-skew.
@@ -48,6 +49,7 @@ struct SyncedSession: Syncable {
                 // bump): old devices ignore the unknown CKRecord field on read
                 // and omit it on write, both of which decode as nil here.
                 F.optionalString("folderId", \SyncedSession.folderId),
+                F.optionalString("folderSource", \SyncedSession.folderSource),
                 F.optionalString("parentSessionId", \SyncedSession.parentSessionId),
                 F.optionalString("parentToolUseId", \SyncedSession.parentToolUseId),
             ],
@@ -68,6 +70,7 @@ struct SyncedSession: Syncable {
             modelBinding: modelBinding,
             pinnedAt: s.pinnedAt,
             folderId: s.folderId,
+            folderSource: s.folderId == nil ? nil : FolderSource.normalized(s.folderSource),
             parentSessionId: s.parentSessionId,
             parentToolUseId: s.parentToolUseId
         )

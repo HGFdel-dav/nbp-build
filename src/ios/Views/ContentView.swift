@@ -2,6 +2,8 @@ import Combine
 import PhotosUI
 import SwiftUI
 import UIKit
+import Darwin
+import UniformTypeIdentifiers
 
 private let shareLog = AppLogger(category: "Share")
 private let draftLog = AppLogger(category: "DraftSession")
@@ -143,6 +145,8 @@ struct SidebarGroup: Equatable, Identifiable {
     }
     var folderId: String? = nil
     var totalCount: Int = 0      // member count incl. hidden-by-collapse rows
+    var hiddenByPage = 0
+    var pagesShown = 1
     var glyphs: [FolderGlyph] = []   // top-3 distinct member category glyphs
     // Retain the ids before the collapsed projection erases the rows.
     var askMemberIds: [String] = []
@@ -164,6 +168,7 @@ struct SidebarGroup: Equatable, Identifiable {
     var collapsedAnyPaused = false
     var isFolderPinned = false
     var latestDate: Date? = nil      // newest member updatedAt (nil = empty folder)
+    var summarySessionId: String? = nil
     var summaryTitle: String? = nil  // newest member's title, for the subtitle line
     /// True on the FIRST folder group only: renders the "Groups" divider
     /// label (styled like the date-bucket headers) above the folder block.
@@ -218,6 +223,11 @@ private struct SidebarGroupsMemoKey: Equatable {
     let pendingDraftId: String?
     let pendingDraftFolderId: String?
     let isSearching: Bool
+    let searchMatchedFolderIds: Set<String>
+    let searchFolderPages: [String: Int]
+    let folderPages: [String: Int]
+    let selecting: Bool
+    let revealIds: Set<String>
     let unreadIds: Set<String>
     let freshCornerIds: Set<String>
     let activeIds: Set<String>
@@ -677,7 +687,7 @@ private struct FolderAlertsModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .alert(
-                "Rename Group",
+                "Edit Group",
                 isPresented: Binding(
                     get: { folderToRename != nil },
                     set: { if !$0 { folderToRename = nil } }
@@ -1296,6 +1306,8 @@ private enum SessionMenuAction {
     /// [T-sidebar-session-collapse] Tuck this session into (or pull it out of)
     /// its group's strip. A UI-state action, never a data mutation.
     case toggleSessionCollapse(String)
+    case markRead(String)
+    case markUnread(String)
     case togglePin(String)
     case exportJSON(String)
     case exportText(String)
@@ -1308,6 +1320,7 @@ private enum SessionMenuAction {
     case forcePull(String)
     case select(String)
     case moveToFolder(String)
+    case removeAutoFiling(String, String)
     case delete(String)
 }
 
@@ -1633,6 +1646,8 @@ struct ContentView: View {
     /// Folder id currently hovered by a drag (empty string = the "ungroup"
     /// target on a date-bucket header). Drives the drop highlight.
     @State private var dropTargetFolderId: String?
+    @StateObject private var dragTickets = SidebarDragTickets()
+    @StateObject private var folderInbox = SidebarFileInbox()
     /// [T-ios-session-list-equatable-jank] id → ChatSession lookup backing the
     /// sidebar rows. Held in @State (not a per-body-eval computed `[String:
     /// ChatSession]`) on purpose: a plain `let byId = computedDict` inside the
@@ -1713,6 +1728,8 @@ struct ContentView: View {
     /// one trailing listSessions() (after the incoming load settles) instead
     /// of stacking full scans onto the serialized ChatStore actor.
     @State private var outgoingPreviewRefreshWork: DispatchWorkItem?
+    @State private var outgoingRefreshDeferredForSearch = false
+    @State private var searchRefocusOnReturn: Bool?
     // [T-ios-listsessions-refresh-coalesce] Serialize session-list refreshes so
     // the ~12 refresh call sites never run listSessions() concurrently. A second
     // request that lands while one is in flight sets `pending` and is served by a
@@ -1796,7 +1813,16 @@ struct ContentView: View {
 
     // Search
     @State private var showSearchBar = false
-    private var isSearching: Bool { showSearchBar && !searchText.isEmpty }
+    @ObservedObject private var searchLocks = SessionLockStore.shared
+    private var isSearching: Bool { showSearchBar && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    @State private var searchCollapsedFolderIds: Set<String> = []
+    @State private var searchFolderPages: [String: Int] = [:]
+    @State private var folderPages: [String: Int] = [:]
+    private var searchMatchedFolderIds: Set<String> {
+        guard isSearching, !searchLocks.appIsLocked, !searchLocks.showPrivacyScreen else { return [] }
+        let terms = SearchKeywords.terms(searchText)
+        return Set(folders.compactMap { SearchKeywords.firstHit(in: $0.name, terms: terms) != nil ? $0.id : nil })
+    }
     @State private var searchText = ""
     /// Session IDs that matched the current search query (nil = no active filter).
     @State private var searchMatchedIds: Set<String>?
@@ -2363,20 +2389,17 @@ struct ContentView: View {
             }
         }
         .task {
-            // [T-p1-delegate-task] Hidden child sessions never reach the
-            // sidebar; they are entered from their parent's helper block.
-            applySessions(await ChatStore.shared.listSessions().filter { !$0.isChild })
-            // [T-ios-moveto-seed] Hand the sidebar's freshly-loaded list to the
-            // Move-to sheet's seed, so opening the picker paints populated
-            // instead of waiting on the ChatStore actor.
+            // Give the empty, non-personal shell a frame; publish folders and
+            // visible sessions together, before resolving the launch destination.
+            let sidebarStart = ProcessInfo.processInfo.systemUptime
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            let sidebar = await ChatStore.shared.initialSidebar()
+            guard !Task.isCancelled else { return }
+            folders = sidebar.folders
+            applySessions(sidebar.sessions)
             ViewModelCache.noteSessionsLoaded(sessions)
-            // Folders must load WITH the first session batch: groupedSessionIDs
-            // treats a folder_id whose folder isn't loaded as an orphan and
-            // renders the session ungrouped, so a first paint with sessions
-            // but no folders shows a flat list and the folder cards only
-            // "appear after a while" (whenever refreshSessionList next ran —
-            // the exact symptom reported from the Mac build).
-            folders = await ChatStore.shared.listFolders()
+            shareLog.info("[HomeLoad] sidebarReadAndApplyMs=\(Int((ProcessInfo.processInfo.systemUptime - sidebarStart) * 1000))")
             let shareAlreadyHandled = shareCoordinator.bufferVersion > 0
             // A Home Screen Quick Action that fired during launch will
             // open the right session itself via `quickActionRouter.newChatTrigger`.
@@ -2506,6 +2529,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: selectedSessionId) { newValue in
+            if isWideLayout { folderInbox.navigationChanged(to: newValue) }
             // [T-ios-session-switch-attributegraph-race] Hosting-view race
             // mitigation: when the user switches between two sessions while
             // both vms are mid-stream, the outgoing AIChatView's UIHostingView
@@ -2584,7 +2608,23 @@ struct ContentView: View {
                 scheduleOutgoingPreviewRefresh()
             }
         }
+        .onChange(of: searchLocks.appIsLocked || searchLocks.showPrivacyScreen) { masked in
+            if masked {
+                dragTickets.invalidate()
+                folderInbox.invalidate()
+                dropTargetFolderId = nil
+            }
+            // The field itself may be unmounted while a result is open.
+            if masked {
+                if searchRefocusOnReturn != nil { searchRefocusOnReturn = false }
+                searchFocused = false
+            }
+            if showSearchBar { scheduleSearch() }
+        }
         .onChange(of: navigationPath) { _ in
+            if !isWideLayout { folderInbox.navigationChanged(to: navigationPath.isEmpty ? nil : currentStackSessionId) }
+            // Catch navigation links that do not come through openSession().
+            if !navigationPath.isEmpty { rememberSearchFocusBeforePush() }
             // [T-ios-stacknav-transition-attributegraph-race] The SAME hosting-
             // view teardown race the `selectedSessionId` observer above guards
             // — but that observer only fires in the SPLIT (iPad / wide) layout.
@@ -2671,6 +2711,7 @@ struct ContentView: View {
         }
         .onChange(of: shareCoordinator.hasPendingShare) { hasPending in
             if hasPending {
+                folderInbox.invalidate()
                 let hadRecord = SharedContainerStore.loadPendingShare() != nil
                 processPendingShare()
                 // [T-share-double-raise] Only navigate when this raise actually
@@ -2767,7 +2808,23 @@ struct ContentView: View {
             // so the guard inside the flush is guaranteed to pass here.
             flushPendingBackgroundNavigation()
         }
+        .onChange(of: folders.map(\.id)) { ids in folderInbox.updateAvailable(Set(ids)) }
+        .onChange(of: searchLocks.lockedSessionIds) { _ in
+            dragTickets.invalidate()
+            folderInbox.invalidate()
+            dropTargetFolderId = nil
+        }
+        .onChange(of: isSelecting) { _ in
+            dragTickets.invalidate()
+            folderInbox.invalidate()
+            dropTargetFolderId = nil
+        }
         .onChange(of: scenePhase) { phase in
+            if phase != .active {
+                dragTickets.invalidate()
+                folderInbox.invalidate()
+                dropTargetFolderId = nil
+            }
             // [T-ios-scenephase-active-sigkill] Defer ALL .active work off the
             // synchronous callback. Writing @Published (SyncCore.isAppInBackground)
             // here triggers objectWillChange → SwiftUI view invalidation in the
@@ -2859,7 +2916,7 @@ struct ContentView: View {
                                 .id(id)
                         }
                     } else {
-                        AIChatView(sessionId: Self.isNewSessionId(id) ? nil : id, draftId: Self.isNewSessionId(id) ? id : nil, initialGroupId: Self.extractGroupId(from: id), initialFolderId: initialFolderId(forDraft: id))
+                        AIChatView(sessionId: Self.isNewSessionId(id) ? nil : id, draftId: Self.isNewSessionId(id) ? id : nil, initialGroupId: Self.extractGroupId(from: id), initialFolderId: initialFolderId(forDraft: id), folderInbox: folderInbox)
                             .id(id)
                             .onAppear {
                                 mountedStackChatId = id
@@ -2904,7 +2961,7 @@ struct ContentView: View {
             // on first send. The .id() ensures each draft gets its own View lifecycle.
             let isDraft = Self.isNewSessionId(id)
             let effectiveId: String? = isDraft ? nil : id
-            AIChatView(sessionId: effectiveId, draftId: isDraft ? id : nil, initialGroupId: Self.extractGroupId(from: id), initialFolderId: initialFolderId(forDraft: id))
+            AIChatView(sessionId: effectiveId, draftId: isDraft ? id : nil, initialGroupId: Self.extractGroupId(from: id), initialFolderId: initialFolderId(forDraft: id), folderInbox: folderInbox)
                 .id(id)
                 .onAppear {
                     draftLog.info("🔑DRAFT detailView APPEAR id=\(id) effectiveId=\(effectiveId ?? "nil") isDraft=\(isDraft)")
@@ -2931,8 +2988,14 @@ struct ContentView: View {
 
     /// Sessions filtered by active search query, or all sessions if not searching.
     private var filteredSessions: [ChatSession] {
-        guard let matchedIds = searchMatchedIds else { return sessions }
-        return sessions.filter { matchedIds.contains($0.id) }
+        guard isSearching else { return sessions }
+        guard !searchLocks.appIsLocked, !searchLocks.showPrivacyScreen else { return [] }
+        let folderHits = searchMatchedFolderIds
+        let matchedIds = searchMatchedIds ?? []
+        return sessions.filter { row in
+            !row.isChild && (matchedIds.contains(row.id) || row.folderId.map(folderHits.contains) == true)
+                && !searchLocks.isVisuallyLocked(row.id)
+        }
     }
 
     /// Group sessions by date period for section display, with pinned sessions at the top.
@@ -3023,6 +3086,10 @@ struct ContentView: View {
         // [T-ios-listsessions-perf] Same set the rows need; publish it so each
         // row is an O(1) lookup instead of two per-row tracker queries.
         noteRunningSessionIds(activeIds)
+        let pagesNormalList = !isSearching && !isSelecting
+        let revealIds: Set<String> = pagesNormalList
+            ? Set([selectedSessionId, currentStackSessionId, pendingFolderDraft?.draftId].compactMap { $0 })
+            : []
         let key = SidebarGroupsMemoKey(
             sessions: list.map {
                 SidebarSessionKey(
@@ -3031,7 +3098,7 @@ struct ContentView: View {
                     category: $0.category, title: $0.title)
             },
             folders: folders,
-            collapsedFolderIds: collapsedFolderIds,
+            collapsedFolderIds: isSearching ? searchCollapsedFolderIds : collapsedFolderIds,
             // Searching is the one mode where collapse must NOT hide results —
             // a tucked session has to stay findable — so the grouping runs
             // with an empty set and every member renders.
@@ -3040,6 +3107,11 @@ struct ContentView: View {
             pendingDraftId: pendingFolderDraft?.draftId,
             pendingDraftFolderId: pendingFolderDraft?.folderId,
             isSearching: isSearching,
+            searchMatchedFolderIds: searchMatchedFolderIds,
+            searchFolderPages: isSearching ? searchFolderPages : [:],
+            folderPages: pagesNormalList ? folderPages : [:],
+            selecting: isSelecting,
+            revealIds: revealIds,
             unreadIds: unreadIds,
             freshCornerIds: freshCornerIds,
             activeIds: activeIds,
@@ -3050,7 +3122,7 @@ struct ContentView: View {
         let groups = computeGroupedSessionIDs(
             list, unreadIds: unreadIds, freshCornerIds: freshCornerIds, activeIds: activeIds,
             collapsedSessionIds: isSearching ? [] : collapsedSessionIds,
-            expandedCollapseStrips: expandedCollapseStripGroupIds)
+            expandedCollapseStrips: expandedCollapseStripGroupIds, revealIds: revealIds)
         sidebarGroupsMemo.key = key
         sidebarGroupsMemo.groups = groups
         #if DEBUG
@@ -3090,7 +3162,8 @@ struct ContentView: View {
         freshCornerIds: Set<String>,
         activeIds: Set<String>,
         collapsedSessionIds: Set<String> = [],
-        expandedCollapseStrips: Set<String> = []
+        expandedCollapseStrips: Set<String> = [],
+        revealIds: Set<String>
     ) -> [SidebarGroup] {
         let folderById = Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
 
@@ -3162,11 +3235,11 @@ struct ContentView: View {
         // set, and padding it with every non-matching folder as an empty card
         // is noise (found in review — search for a message and every folder
         // you own would tag along).
-        if !isSearching {
-            for f in folders.sorted(by: { $0.updatedAt > $1.updatedAt }) where members[f.id] == nil {
-                folderOrder.append(f.id)
-                members[f.id] = []
-            }
+        let folderHits = searchMatchedFolderIds
+        for f in folders.sorted(by: { $0.updatedAt > $1.updatedAt })
+            where members[f.id] == nil && (!isSearching || folderHits.contains(f.id)) {
+            folderOrder.append(f.id)
+            members[f.id] = []
         }
 
         var folderGroups: [SidebarGroup] = []
@@ -3228,10 +3301,22 @@ struct ContentView: View {
                     if g.collapsedAnyUnread, g.collapsedAnyActive, g.collapsedAnyPaused { break }
                 }
             }
-            g.isCollapsed = collapsedFolderIds.contains(fid)
+            g.isCollapsed = (isSearching ? searchCollapsedFolderIds : collapsedFolderIds).contains(fid)
+            // Do not count the separately folded rows as another page. The
+            // real member count, status badges and bulk operations stay whole.
+            if !g.isCollapsed, !isSelecting {
+                let stored = isSearching ? searchFolderPages[fid] : folderPages[fid]
+                let reveal = revealIds.isEmpty ? nil : g.ids.lastIndex { revealIds.contains($0) }
+                let visiblePages = max(stored ?? 1, (reveal ?? 0) / 20 + 1)
+                let shown = min(g.ids.count, visiblePages * 20)
+                g.pagesShown = visiblePages
+                g.hiddenByPage = g.ids.count - shown
+                if g.hiddenByPage > 0 { g.ids = Array(g.ids.prefix(shown)) }
+            }
             g.isFolderPinned = folder.isPinned
             // m is recency-sorted, so .first is the newest member.
             g.latestDate = m.first?.updatedAt
+            g.summarySessionId = m.first?.id
             g.summaryTitle = m.first?.title
             if g.isCollapsed {
                 // Whole group shut: no member rows, and no strip either — the
@@ -3283,6 +3368,10 @@ struct ContentView: View {
         // `scrollProxy` stays in the signature (the header's call sites pass it
         // through) but is deliberately unused now — see the doc note above.
         _ = scrollProxy
+        if isSearching {
+            if !searchCollapsedFolderIds.insert(folderId).inserted { searchCollapsedFolderIds.remove(folderId) }
+            return
+        }
 
         // Animated again by request — with the jitter history baked into the
         // parameters. The original shaking had two ingredients: per-row glass
@@ -3324,7 +3413,7 @@ struct ContentView: View {
     private var folderMiniBarFolder: ChatFolder? {
         guard !isSelecting else { return nil }
         return folders.first {
-            offscreenFolderHeaderIds.contains($0.id) && !collapsedFolderIds.contains($0.id)
+            offscreenFolderHeaderIds.contains($0.id) && !(isSearching ? searchCollapsedFolderIds : collapsedFolderIds).contains($0.id)
         }
     }
 
@@ -3445,6 +3534,7 @@ struct ContentView: View {
     /// The placeholder keeps the draft ID as its tag so `List(selection:)` stays matched.
     private var displaySessions: [ChatSession] {
         let base = filteredSessions
+        if isSearching { return base }
         guard isWideLayout, let selId = selectedSessionId, Self.isNewSessionId(selId) else {
             return base
         }
@@ -3620,11 +3710,17 @@ struct ContentView: View {
                 // [T-ios-crash-contextmenu-uaf] Value-only menu view,
                 // no closure captures — see SessionContextMenu.
                 SessionContextMenu(
-                    key: MenuKey(sid: session.id, pinned: session.isPinned, title: session.title, filed: session.isFiled, collapsed: session.isFiled && collapsedSessionIds.contains(session.id), hasCustomIcon: sidebarIcons.icon(for: session.id) != nil),
+                    key: MenuKey(sid: session.id, pinned: session.isPinned, title: session.title, filed: session.isFiled, collapsed: session.isFiled && collapsedSessionIds.contains(session.id), unread: menuUnread(for: session.id), automaticFolder: automaticMenuFolder(for: session.id), hasCustomIcon: sidebarIcons.icon(for: session.id) != nil),
                     actions: menuActions
                 )
                 .equatable()
             })
+            .onDrag { sidebarDrag(session.id) }
+            .onDrop(of: group.folderId == nil ? [] : SidebarDroppedFiles.types,
+                    isTargeted: group.folderId.map { sidebarTarget($0) }) { providers in
+                guard let fid = group.folderId else { return false }
+                return acceptFolderDrop(providers, folder: fid)
+            }
         )
     }
 
@@ -3809,10 +3905,12 @@ struct ContentView: View {
                     key: MenuKey(sid: session.id, pinned: session.isPinned, title: session.title,
                                  filed: session.isFiled,
                                  collapsed: session.isFiled && collapsedSessionIds.contains(session.id),
+                                 unread: menuUnread(for: session.id), automaticFolder: automaticMenuFolder(for: session.id),
                                  hasCustomIcon: sidebarIcons.icon(for: session.id) != nil),
                     actions: menuActions)
                 .equatable()
             })
+            .onDrag { sidebarDrag(session.id) }
         if useNavigationLinks {
             return AnyView(
                 row.background(NavigationLink(value: session.id) { EmptyView() }.opacity(0))
@@ -3972,6 +4070,9 @@ struct ContentView: View {
                         }
                         }  // if let session
                     }
+                    if !group.isCollapsed, let fid = group.folderId, group.hiddenByPage > 0 {
+                        folderPageButton(fid, showing: group.pagesShown, remaining: group.hiddenByPage)
+                    }
                 } header: {
                     // Folder groups render their card as the section's first
                     // ROW (above); the header slot serves the date buckets,
@@ -3999,6 +4100,13 @@ struct ContentView: View {
         .modifier(ScrollPhaseProbe())
         #endif
         .opacity(didInitialLoad ? 1 : 0)
+        .allowsHitTesting(didInitialLoad)
+        .accessibilityHidden(!didInitialLoad)
+        .overlay {
+            if !didInitialLoad {
+                ProgressView().progressViewStyle(.circular).padding(20)
+            }
+        }
         .overlay { if didInitialLoad, filteredSessions.isEmpty, !isSearching { emptyState } }
         .overlay(alignment: .top) { folderMiniBarOverlay(scrollProxy) }
         .safeAreaInset(edge: .bottom) { if isSelecting { selectionToolbar } else { fabRow } }
@@ -4129,12 +4237,18 @@ struct ContentView: View {
                                         : session.id
                                     if let menuSid {
                                         SessionContextMenu(
-                                            key: MenuKey(sid: menuSid, pinned: session.isPinned, title: session.title, filed: session.isFiled, collapsed: session.isFiled && collapsedSessionIds.contains(menuSid), hasCustomIcon: sidebarIcons.icon(for: menuSid) != nil),
+                                            key: MenuKey(sid: menuSid, pinned: session.isPinned, title: session.title, filed: session.isFiled, collapsed: session.isFiled && collapsedSessionIds.contains(menuSid), unread: menuUnread(for: menuSid), automaticFolder: automaticMenuFolder(for: menuSid), hasCustomIcon: sidebarIcons.icon(for: menuSid) != nil),
                                             actions: menuActions
                                         )
                                         .equatable()
                                     }
                                 })
+                                .onDrag { sidebarDrag(Self.isNewSessionId(session.id) ? (newSessionRealId ?? "") : session.id) }
+                                .onDrop(of: group.folderId == nil ? [] : SidebarDroppedFiles.types,
+                                        isTargeted: group.folderId.map { sidebarTarget($0) }) { providers in
+                                    guard let fid = group.folderId else { return false }
+                                    return acceptFolderDrop(providers, folder: fid)
+                                }
                                 .tag(session.id)
                                 .listRowInsets(EdgeInsets())
                                 .listRowSeparator(.hidden)
@@ -4172,6 +4286,9 @@ struct ContentView: View {
                         }
                         }  // if let session
                     }
+                    if !group.isCollapsed, let fid = group.folderId, group.hiddenByPage > 0 {
+                        folderPageButton(fid, showing: group.pagesShown, remaining: group.hiddenByPage)
+                    }
                 } header: {
                     // Folder groups render their card as the section's first
                     // ROW (above); the header slot serves the date buckets,
@@ -4196,6 +4313,13 @@ struct ContentView: View {
         // of sessionList) is unaffected and does not get it.
         .modifier(MacOS27OpaqueNavigationBar(background: Material.bar))
         .opacity(didInitialLoad ? 1 : 0)
+        .allowsHitTesting(didInitialLoad)
+        .accessibilityHidden(!didInitialLoad)
+        .overlay {
+            if !didInitialLoad {
+                ProgressView().progressViewStyle(.circular).padding(20)
+            }
+        }
         .overlay { if didInitialLoad, displaySessions.isEmpty, !isSearching { emptyState } }
         .overlay(alignment: .top) { folderMiniBarOverlay(scrollProxy) }
         .safeAreaInset(edge: .bottom) { if isSelecting { selectionToolbar } else { fabRow } }
@@ -4929,6 +5053,7 @@ struct ContentView: View {
             openSession(id)
             return
         }
+        rememberSearchFocusBeforePush()
         searchFocused = false
         commitNavigationPath(NavigationPath([id]))
         currentStackSessionId = id
@@ -4942,7 +5067,8 @@ struct ContentView: View {
         // 的直接证据，不用再靠回忆。
         stackLog.info("[StackProbe] tap id=\(id.prefix(8)) path=\(navigationPath.count) mounted=\(mountedStackChatId?.prefix(8) ?? "nil") current=\(currentStackSessionId?.prefix(8) ?? "nil") selecting=\(isSelecting) wide=\(isWideLayout)")
         scheduleStackProbeMountCheck(id)
-        // Dismiss keyboard when navigating to a session
+        // The compact stack dismisses the keyboard before changing the path.
+        rememberSearchFocusBeforePush()
         searchFocused = false
         if isWideLayout {
             // Reset new-session tracking when navigating away
@@ -5059,6 +5185,105 @@ struct ContentView: View {
         UIKitPickerPresenter.present(picker)
     }
 
+    private func sidebarMovable(_ id: String) -> ChatSession? {
+        guard !isSelecting, AppLifecycle.isActive, !Self.isNewSessionId(id), !id.isEmpty,
+              !searchLocks.appIsLocked, !searchLocks.showPrivacyScreen,
+              !searchLocks.isLocked(id), !searchLocks.isVisuallyLocked(id),
+              let row = sessionsByIdCache[id], !row.isChild else { return nil }
+        return row
+    }
+
+    private func sidebarDrag(_ id: String) -> NSItemProvider {
+        dragTickets.invalidate()
+        guard let row = sidebarMovable(id) else { return NSItemProvider() }
+        return dragTickets.issue(session: id, sourceFolder: row.folderId)
+    }
+
+    private func sidebarTarget(_ id: String) -> Binding<Bool> {
+        Binding(get: { dropTargetFolderId == id }, set: { over in
+            if over, !isSelecting, !id.isEmpty || dragTickets.hasActiveTicket { dropTargetFolderId = id }
+            else if dropTargetFolderId == id { dropTargetFolderId = nil }
+        })
+    }
+
+    private func mayReceiveFolderFiles(_ folder: String) -> Bool {
+        guard !isSelecting, !folder.isEmpty, AppLifecycle.isActive,
+              !searchLocks.appIsLocked, !searchLocks.showPrivacyScreen,
+              !shareCoordinator.hasPendingShare, shareCoordinator.pendingShareBuffer == nil,
+              isWideLayout || (navigationPath.isEmpty && sessionNavigation.isAtRoot) else { return false }
+        return folders.contains { $0.id == folder }
+    }
+
+    private func acceptFolderDrop(_ providers: [NSItemProvider], folder: String) -> Bool {
+        dropTargetFolderId = nil
+        if providers.contains(where: { $0.hasItemConformingToTypeIdentifier(SidebarDragTickets.typeIdentifier) }) {
+            return acceptSidebarMove(providers, to: folder)
+        }
+        guard mayReceiveFolderFiles(folder) else { return false }
+        let files = providers.filter(SidebarDroppedFiles.accepts)
+        guard !files.isEmpty else { return false }
+        let id = Self.makeNewSessionId()
+        folderInbox.begin(files, folder: folder, draft: id, eligible: {
+            mayReceiveFolderFiles(folder)
+        }, open: {
+            newChatInFolder(folder, draftId: id)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        })
+        return true
+    }
+
+    private func acceptSidebarMove(_ items: [NSItemProvider], to target: String?) -> Bool {
+        dropTargetFolderId = nil
+        let type = SidebarDragTickets.typeIdentifier
+        guard !isSelecting, dragTickets.hasActiveTicket, items.count == 1, let first = items.first,
+              first.hasItemConformingToTypeIdentifier(type) else { return false }
+        first.loadDataRepresentation(forTypeIdentifier: type) { data, error in
+            guard error == nil, let data, data.count == 16 else { return }
+            Task { @MainActor in
+                guard let move = dragTickets.consume(data),
+                      let row = sidebarMovable(move.session), row.folderId == move.sourceFolder,
+                      move.sourceFolder != target else { return }
+                if let target, !folders.contains(where: { $0.id == target }) { return }
+                let changed = await ChatStore.shared.moveSidebarChat(move.session, from: move.sourceFolder, to: target)
+                if changed {
+                    refreshSessionList()
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+            }
+        }
+        return true
+    }
+
+    // Only an explicit auto attribution is reversible with a single tap.
+    // Capture the folder too; membership may change while the menu is open.
+    private func automaticMenuFolder(for sid: String) -> String? {
+        guard !sid.isEmpty, !Self.isNewSessionId(sid), let row = sessionsByIdCache[sid],
+              !row.isChild, row.isAutoFiled, let folder = row.folderId, !folder.isEmpty,
+              !searchLocks.appIsLocked, !searchLocks.showPrivacyScreen,
+              !searchLocks.isLocked(sid), !searchLocks.isVisuallyLocked(sid) else { return nil }
+        return folder
+    }
+
+    private func menuUnread(for sid: String) -> Bool? {
+        guard !sid.isEmpty, !Self.isNewSessionId(sid), let row = sessionsByIdCache[sid], !row.isChild,
+              !searchLocks.appIsLocked, !searchLocks.showPrivacyScreen,
+              !searchLocks.isLocked(sid), !searchLocks.isVisuallyLocked(sid) else { return nil }
+        return sidebarBadgeStore.hasUnread(for: sid)
+    }
+
+    private func setMenuUnread(_ unread: Bool, for sid: String) {
+        guard let previous = menuUnread(for: sid), previous != unread else { return }
+        Task { @MainActor in
+            guard let row = await ChatStore.shared.sessionRow(sid), !row.isChild,
+                  menuUnread(for: sid) == previous else { return }
+            if unread {
+                sidebarBadgeStore.pushFront(.unread, for: sid)
+            } else {
+                sidebarBadgeStore.remove(.unread, for: sid)
+            }
+        }
+    }
+
     private func wireMenuActions() {
         menuActions.handler = { [self] action in
             switch action {
@@ -5068,6 +5293,10 @@ struct ContentView: View {
                 target.restoreDefault()
             case .toggleSessionCollapse(let sid):
                 toggleSessionCollapse(sid)
+            case .markRead(let sid):
+                setMenuUnread(false, for: sid)
+            case .markUnread(let sid):
+                setMenuUnread(true, for: sid)
             case .togglePin(let sid):
                 Task { @MainActor in
                     await ChatStore.shared.toggleSessionPin(sid)
@@ -5106,6 +5335,14 @@ struct ContentView: View {
                 isSelecting = true
                 selectedIds = [sid]
                 scrollToId = sid
+            case .removeAutoFiling(let sid, let folder):
+                Task { @MainActor in
+                    guard !Task.isCancelled, automaticMenuFolder(for: sid) == folder else { return }
+                    // The store checks both membership and source in the UPDATE.
+                    // A stale operation should refresh the menu, not retry a move.
+                    _ = await ChatStore.shared.removeAutomaticFiling(sessionId: sid, expectedFolder: folder)
+                    refreshSessionList()
+                }
             case .moveToFolder(let sid):
                 let filed = sessions.first(where: { $0.id == sid })?.isFiled ?? false
                 folderPickerRequest = FolderPickerRequest(
@@ -5439,31 +5676,53 @@ struct ContentView: View {
 
     // MARK: - Search Bar
 
+    private func folderPageButton(_ fid: String, showing: Int, remaining: Int) -> some View {
+        let pages = isSearching ? $searchFolderPages : $folderPages
+        return Button {
+            pages.wrappedValue[fid] = max(showing, pages.wrappedValue[fid] ?? 1) + 1
+        } label: {
+            HStack {
+                Image(systemName: "chevron.down")
+                Text("Show more")
+                Text("\(min(remaining, 20)) / \(remaining)")
+            }
+                .font(.subheadline)
+        }.accessibilityLabel(Text("Show more"))
+    }
+
     private func scheduleSearch() {
         searchTask?.cancel()
-        let query = searchText.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else {
-            searchMatchedIds = nil
-            searchMatchSnippets = [:]
+        searchMatchedIds = nil
+        searchMatchSnippets = [:]
+        searchCollapsedFolderIds = []
+        searchFolderPages = [:]
+        let query = searchText
+        if !isSearching {
+            flushRefreshDeferredForSearch()
             return
         }
-        searchTask = Task {
-            try? await Task.sleep(nanoseconds: 300_000_000) // 300ms debounce
-            guard !Task.isCancelled else { return }
-            let results = await ChatStore.shared.searchSessions(query: query)
-            if !Task.isCancelled {
-                searchMatchedIds = Set(results.map(\.session.id))
-                // Build a sessionId → snippet map for body-only matches
-                // (title matches don't need a snippet — the highlighted
-                // title already shows the hit). T-search-highlight 8edb74f2.
-                var snippets: [String: String] = [:]
-                for r in results {
-                    if !r.titleMatched, let snip = r.matchSnippet, !snip.isEmpty {
-                        snippets[r.session.id] = snip
-                    }
+        guard !searchLocks.appIsLocked, !searchLocks.showPrivacyScreen else { return }
+        searchTask = Task { @MainActor [locks = searchLocks, input = $searchText, shown = $showSearchBar,
+                                        ids = $searchMatchedIds, snippets = $searchMatchSnippets] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, shown.wrappedValue, query == input.wrappedValue,
+                  !locks.appIsLocked, !locks.showPrivacyScreen else { return }
+            let excluded = Set(locks.lockedSessionIds.filter { locks.isVisuallyLocked($0) })
+            let results = await ChatStore.shared.searchSessions(query: query, excluding: excluded)
+            guard !Task.isCancelled, shown.wrappedValue, query == input.wrappedValue,
+                  !locks.appIsLocked, !locks.showPrivacyScreen else { return }
+            var matches: Set<String> = []
+            var previews: [String: String] = [:]
+            for result in results where !locks.isVisuallyLocked(result.session.id) {
+                matches.insert(result.session.id)
+                // Title and body hits are independent. A title-only result keeps
+                // its ordinary preview, a double hit shows the matched line.
+                if let snippet = result.matchSnippet, !snippet.isEmpty {
+                    previews[result.session.id] = snippet
                 }
-                searchMatchSnippets = snippets
             }
+            snippets.wrappedValue = previews
+            ids.wrappedValue = matches
         }
     }
 
@@ -5473,7 +5732,30 @@ struct ContentView: View {
         searchMatchedIds = nil
         searchMatchSnippets = [:]
         searchTask?.cancel()
+        searchCollapsedFolderIds = []
+        searchFolderPages = [:]
         searchFocused = false
+        searchRefocusOnReturn = nil
+        flushRefreshDeferredForSearch()
+    }
+
+    private func rememberSearchFocusBeforePush() {
+        guard !isWideLayout, isSearching, searchRefocusOnReturn == nil else { return }
+        searchRefocusOnReturn = searchFocused && !searchLocks.appIsLocked && !searchLocks.showPrivacyScreen
+    }
+
+    private func searchBarAppeared() {
+        guard showSearchBar, isWideLayout || navigationPath.isEmpty else { return }
+        let restore = searchRefocusOnReturn ?? true
+        searchRefocusOnReturn = nil
+        guard restore, !searchLocks.appIsLocked, !searchLocks.showPrivacyScreen else { return }
+        searchFocused = true
+    }
+
+    private func flushRefreshDeferredForSearch() {
+        guard outgoingRefreshDeferredForSearch else { return }
+        outgoingRefreshDeferredForSearch = false
+        refreshSessionList()
     }
 
     /// [T-ios-search-focus-sticky] Auto-exit the search bar when the user
@@ -5499,8 +5781,16 @@ struct ContentView: View {
     /// single trailing scan.
     private func scheduleOutgoingPreviewRefresh() {
         outgoingPreviewRefreshWork?.cancel()
+        outgoingPreviewRefreshWork = nil
+        // Only defer the speculative post-pop refresh, not real data changes.
+        if isSearching {
+            outgoingRefreshDeferredForSearch = true
+            return
+        }
         let work = DispatchWorkItem {
-            refreshSessionList()
+            outgoingPreviewRefreshWork = nil
+            if isSearching { outgoingRefreshDeferredForSearch = true }
+            else { refreshSessionList() }
         }
         outgoingPreviewRefreshWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
@@ -5627,7 +5917,11 @@ struct ContentView: View {
         if !showSearchBar {
             withAnimation(.easeInOut(duration: 0.2)) { showSearchBar = true }
         }
-        DispatchQueue.main.async { searchFocused = true }
+        DispatchQueue.main.async {
+            guard showSearchBar, isWideLayout || navigationPath.isEmpty,
+                  !searchLocks.appIsLocked, !searchLocks.showPrivacyScreen else { return }
+            searchFocused = true
+        }
     }
 
     // MARK: - FAB Row (New Chat + Search)
@@ -5963,7 +6257,7 @@ struct ContentView: View {
                         insertion: .scale(scale: 0.85, anchor: fabOnLeft ? .leading : .trailing).combined(with: .opacity),
                         removal: .scale(scale: 0.85, anchor: fabOnLeft ? .leading : .trailing).combined(with: .opacity)
                     ))
-                    .onAppear { searchFocused = true }
+                    .onAppear { searchBarAppeared() }
                 } else {
                     // Search FAB (draggable, inverted side)
                     DraggableFAB(
@@ -6069,6 +6363,10 @@ struct ContentView: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(dropTargetFolderId == "" ? Color.accentColor.opacity(0.18) : Color.clear)
             )
+            .contentShape(Rectangle())
+            .onDrop(of: [SidebarDragTickets.typeIdentifier], isTargeted: sidebarTarget("")) { providers in
+                acceptSidebarMove(providers, to: nil)
+            }
             // Dropping on a date-bucket header moves the sessions OUT of any
             // folder — the drag gesture works both directions, otherwise
             // moving out would still require a trip through the menu.
@@ -6099,7 +6397,11 @@ struct ContentView: View {
                 folder: folder,
                 glyphs: glyphs,
                 count: m.count,
-                subtitle: desc.isEmpty ? m.first?.title : desc)
+                subtitle: desc.isEmpty ? m.first.flatMap { session in
+                    guard !searchLocks.appIsLocked, !searchLocks.showPrivacyScreen,
+                          !searchLocks.isVisuallyLocked(session.id) else { return nil }
+                    return session.title
+                } : desc)
         }
     }
 
@@ -6167,12 +6469,18 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     // Folder names are user data — verbatim Text, never a
                     // LocalizedStringKey lookup.
-                    Text(group.label)
+                    Text(SessionRow.highlightedAttributedString(text: group.label, query: isSearching ? searchText : "", baseColor: Color(UIColor.label)))
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(Color(UIColor.label))
                         .lineLimit(1)
                     Group {
-                        if let title = group.summaryTitle {
+                        if isSearching, group.isCollapsed, group.totalCount > 0 {
+                            Text("\(group.totalCount) matches hidden")
+                        } else if isSearching {
+                            Text("\(group.totalCount) matching chats")
+                        } else if let title = group.summaryTitle, let sid = group.summarySessionId,
+                                  !searchLocks.appIsLocked, !searchLocks.showPrivacyScreen,
+                                  !searchLocks.isVisuallyLocked(sid) {
                             Text("\(group.totalCount) chats · \(title)")
                         } else if group.totalCount > 0 {
                             Text("\(group.totalCount) chats")
@@ -6296,7 +6604,7 @@ struct ContentView: View {
                     renameFolderDesc = folder.desc ?? ""
                     folderToRename = folder
                 } label: {
-                    Label("Rename Group", systemImage: "square.and.pencil")
+                    Label("Edit Group", systemImage: "square.and.pencil")
                 }
                 Button {
                     folderToConfigure = folder
@@ -6328,6 +6636,10 @@ struct ContentView: View {
                 }
             }
         })
+        .onDrop(of: [SidebarDragTickets.typeIdentifier] + SidebarDroppedFiles.types, isTargeted: sidebarTarget(group.folderId ?? "")) { providers in
+            guard let fid = group.folderId, !fid.isEmpty else { return false }
+            return acceptFolderDrop(providers, folder: fid)
+        }
     }
 
     /// Bind by the exact draft id so unrelated or abandoned drafts cannot
@@ -6351,14 +6663,10 @@ struct ContentView: View {
         let noteDraftId = (note.userInfo as? [String: String])?["draftId"]
         Task { @MainActor in
             guard let pending = pendingFolderDraft else { return }
-            guard noteDraftId == pending.draftId else {
-                // Some other draft was promoted — ours was abandoned. Drop the
-                // intent so it can never mis-file a later unrelated chat.
-                if noteDraftId != nil { pendingFolderDraft = nil }
-                return
-            }
+            // A delayed promotion from an earlier draft cannot erase the new one.
+            guard noteDraftId == pending.draftId else { return }
             pendingFolderDraft = nil
-            _ = await ChatStore.shared.setFolderIfUnfiled(pending.folderId, forSession: newId)
+            _ = await ChatStore.shared.setInitialFolderIfUnfiled(pending.folderId, forSession: newId)
             refreshSessionList()
         }
     }
@@ -6368,10 +6676,15 @@ struct ContentView: View {
     /// must file the promoted session before its first request. The notification
     /// handler is only UI bookkeeping / legacy fallback. Auto-expand the group.
     private func newChatInFolder(_ folderId: String) {
-        if collapsedFolderIds.contains(folderId) { toggleFolderCollapsed(folderId) }
-        let draftId = Self.makeNewSessionId()
+        folderInbox.invalidate()
+        newChatInFolder(folderId, draftId: Self.makeNewSessionId())
+    }
+
+    private func newChatInFolder(_ folderId: String, draftId: String) {
+        if isSearching { searchCollapsedFolderIds.remove(folderId) }
+        else if collapsedFolderIds.contains(folderId) { toggleFolderCollapsed(folderId) }
         pendingFolderDraft = (draftId: draftId, folderId: folderId)
-        openSession(draftId)
+        switchToSession(draftId)
     }
 
     /// Folder-header menu: delete the folder AND every member session. Reuses
@@ -7576,6 +7889,14 @@ private struct SessionContextMenu: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
 
     var body: some View {
+        if let unread = key.unread {
+            Button {
+                actions.send(unread ? .markRead(key.sid) : .markUnread(key.sid))
+            } label: {
+                Label(LocalizedStringKey(unread ? "Mark as Read" : "Mark as Unread"),
+                      systemImage: unread ? "envelope.open" : "envelope.badge")
+            }
+        }
         Button {
             actions.send(.togglePin(key.sid))
         } label: {
@@ -7656,6 +7977,18 @@ private struct SessionContextMenu: View, Equatable {
             Label(LocalizedStringKey(key.filed ? "Change Group" : "Move to Group"),
                   systemImage: key.filed ? "folder.badge.gearshape" : "folder")
         }
+        if let folder = key.automaticFolder {
+            Button {
+                actions.send(.removeAutoFiling(key.sid, folder))
+            } label: {
+                Label {
+                    Text("Remove from Group")
+                    Text("Added by Auto-Grouping")
+                } icon: {
+                    Image(systemName: "folder.badge.minus")
+                }
+            }
+        }
         if iCloudSyncVisible {
             Button {
                 actions.send(.forceSync(key.sid))
@@ -7724,6 +8057,8 @@ private struct MenuKey: Equatable {
     /// is a memberwise-init value type and callers pass arguments in
     /// declaration order.
     let collapsed: Bool
+    let unread: Bool?
+    let automaticFolder: String?
     /// A menu snapshot, so the Equatable gate notices the first pick/reset.
     let hasCustomIcon: Bool
 }
@@ -7885,6 +8220,8 @@ private struct SessionRow: View, Equatable {
             && lhs.session.pinnedAt == rhs.session.pinnedAt
             && lhs.session.category == rhs.session.category
             && lhs.session.source == rhs.session.source
+            && lhs.session.folderId == rhs.session.folderId
+            && lhs.session.folderSource == rhs.session.folderSource
             && lhs.session.remoteDeviceId == rhs.session.remoteDeviceId
             && lhs.isHighlighted == rhs.isHighlighted
             && lhs.highlightQuery == rhs.highlightQuery
@@ -8057,7 +8394,7 @@ private struct SessionRow: View, Equatable {
                 )
                 .lineLimit(1)
 
-                if let snippet = matchSnippet, !snippet.isEmpty {
+                if !isVisuallyLocked, let snippet = matchSnippet, !snippet.isEmpty {
                     // During active search, prefer the body-match snippet over
                     // the generic lastMessage preview so the user can see WHY
                     // this session matched. Mirrors Android SessionListScreen
@@ -8182,7 +8519,7 @@ private struct SessionRow: View, Equatable {
     @ViewBuilder
     private func highlightedText(_ text: String, font: Font, color: Color) -> some View {
         if let query = highlightQuery, !query.isEmpty,
-           text.range(of: query, options: .caseInsensitive) != nil {
+           SearchKeywords.firstHit(in: text, terms: SearchKeywords.terms(query)) != nil {
             Text(Self.highlightedAttributedString(text: text, query: query, baseColor: color))
                 .font(font)
         } else {
@@ -8195,7 +8532,7 @@ private struct SessionRow: View, Equatable {
     /// `highlightedAnnotatedString` (commit 545d585) — same theme-aware
     /// tint, same case-insensitive match, same span-style approach.
     /// (T-search-highlight 8edb74f2)
-    private static func highlightedAttributedString(text: String, query: String, baseColor: Color) -> AttributedString {
+    fileprivate static func highlightedAttributedString(text: String, query: String, baseColor: Color) -> AttributedString {
         PerfTrace.measure("SessionRow.highlightedAttributedString") {
             highlightedAttributedStringImpl(text: text, query: query, baseColor: baseColor)
         }
@@ -8207,9 +8544,7 @@ private struct SessionRow: View, Equatable {
         guard !query.isEmpty else { return attr }
         let highlightBg = Color.accentColor.opacity(0.25)
         let totalChars = text.count
-        var searchStart = text.startIndex
-        while searchStart < text.endIndex,
-              let range = text.range(of: query, options: .caseInsensitive, range: searchStart..<text.endIndex) {
+        for range in SearchKeywords.hitRanges(in: text, terms: SearchKeywords.terms(query)) {
             let lo = text.distance(from: text.startIndex, to: range.lowerBound)
             let hi = text.distance(from: text.startIndex, to: range.upperBound)
             // Clamp to attr length; `AttributedString.index(_:offsetByCharacters:)`
@@ -8218,7 +8553,6 @@ private struct SessionRow: View, Equatable {
             // as `text.count` (grapheme-cluster clusters identical), so a
             // single bounds check is enough.
             guard lo >= 0, hi <= totalChars, lo < hi else {
-                searchStart = range.upperBound
                 continue
             }
             let attrLo = attr.index(attr.startIndex, offsetByCharacters: lo)
@@ -8227,7 +8561,6 @@ private struct SessionRow: View, Equatable {
             attr[r].backgroundColor = highlightBg
             attr[r].foregroundColor = Color.accentColor
             attr[r].inlinePresentationIntent = .stronglyEmphasized
-            searchStart = range.upperBound
         }
         return attr
     }
@@ -8775,6 +9108,13 @@ private struct AppearanceSettingsView: View {
     @AppStorage("appLanguage") private var appLanguage: String = ""
     @AppStorage("launchScreen") private var launchScreen: Int = 0  // 0=Auto, 1=Last Session, 2=New Chat, 3=Home
     @AppStorage("toolPreviewEnabled") private var toolPreviewEnabled: Bool = true
+    @AppStorage("chat.floatingWindowsEnabled") private var floatingWindowsEnabled = true
+    @AppStorage("grouping.shareTitleExamples") private var shareTitleExamples = false
+    private var useChineseFilingLabels: Bool {
+        let language = appLanguage.isEmpty ? (Locale.preferredLanguages.first ?? "") : appLanguage
+        return language.lowercased().hasPrefix("zh")
+    }
+    @AppStorage(AutoCompactionPreferences.enabledKey) private var autoCompactOnThreshold = false
     /// 0 = Return inserts a newline (default), 1 = Return sends the message.
     @AppStorage("returnKeyBehavior") private var returnKeyBehavior: Int = 0
     @AppStorage(StopConfirmPolicy.settingsKey) private var confirmBeforeStopping: Bool = StopConfirmPolicy.defaultValue
@@ -8851,10 +9191,16 @@ private struct AppearanceSettingsView: View {
             // such side effect.
             Section {
                 Toggle("Auto-Grouping", isOn: autoGroupingBinding)
+                Toggle(isOn: $shareTitleExamples) {
+                    Text(verbatim: useChineseFilingLabels ? "使用会话标题辅助分组" : "Use chat titles for grouping")
+                }
             } header: {
                 Text("Grouping")
             } footer: {
                 Text("When a chat's title is first generated, also file it into a matching existing group. Runs once per chat, only uses groups you already created, and leaves the chat ungrouped when nothing matches.")
+                Text(verbatim: useChineseFilingLabels
+                     ? "启用后，分组建议会向标题模型发送其他未锁定会话的标题示例，每组最多 5 条。"
+                     : "When enabled, grouping suggestions send the title model up to five examples per group from other unlocked chats.")
             }
 
             Section {
@@ -8898,6 +9244,9 @@ private struct AppearanceSettingsView: View {
                     Text(AppLocalized("1 minute")).tag(60)
                     Text(AppLocalized("2 minutes")).tag(120)
                     Text(AppLocalized("5 minutes")).tag(300)
+                    if alwaysOnIdleSeconds > 0, ![30, 60, 120, 300].contains(alwaysOnIdleSeconds) {
+                        Text("\(alwaysOnIdleSeconds) 秒").tag(alwaysOnIdleSeconds)
+                    }
                 }
             } header: {
                 Text("Keep Screen Awake")
@@ -8913,6 +9262,24 @@ private struct AppearanceSettingsView: View {
                 Text("When on, the keyboard pops up automatically after the model finishes replying so the input is ready for a follow-up. On by default; turn off if you prefer to read the response without an unexpected keyboard.")
             }
 
+            Section {
+                Toggle("自动压缩", isOn: $autoCompactOnThreshold)
+            } header: {
+                Text("上下文")
+            } footer: {
+                Text("上下文接近上限时，自动将早期消息整理为摘要，不再在发送前询问。")
+            }
+
+            Section {
+                Toggle("聊天浮窗", isOn: $floatingWindowsEnabled)
+                    .onChange(of: floatingWindowsEnabled) { enabled in
+                        if !enabled { ChatFloatingStore.shared.reset() }
+                    }
+            } header: {
+                Text("浮窗")
+            } footer: {
+                Text("将预览收为可拖动的图标，点按重新打开，长按关闭。每个会话最多保留三个，关闭开关会清空所有浮窗。")
+            }
             Section {
                 Toggle(AppLocalized("Tool Preview Window"), isOn: $toolPreviewEnabled)
             } header: {
@@ -10100,6 +10467,290 @@ private struct WaitingAskBanner: View {
             .buttonStyle(.plain).padding(.leading, 14).padding(.trailing, 4)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15))
             .padding(.horizontal, 12).padding(.top, 5)
+        }
+    }
+}
+
+@MainActor
+private final class SidebarDragTickets: ObservableObject {
+    static let typeIdentifier = "com.openminis.sidebar.session-move"
+    private static let lifetime = 30
+
+    private struct Ticket {
+        let token: Data
+        let expiresAt: UInt64
+        let session: String
+        let sourceFolder: String?
+    }
+
+    private var active: Ticket?
+    var hasActiveTicket: Bool { active != nil }
+
+    func issue(session: String, sourceFolder: String?) -> NSItemProvider {
+        let token = withUnsafeBytes(of: UUID().uuid) { Data($0) }
+        let now = clock_gettime_nsec_np(CLOCK_MONOTONIC)
+        active = Ticket(token: token,
+                        expiresAt: now + UInt64(Self.lifetime) * 1_000_000_000,
+                        session: session, sourceFolder: sourceFolder)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(Self.lifetime)) { [weak self] in
+            guard self?.active?.token == token else { return }
+            self?.invalidate()
+        }
+
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: Self.typeIdentifier,
+                                            visibility: .ownProcess) { @Sendable completion in
+            completion(token, nil)
+            return nil
+        }
+        return provider
+    }
+
+    func consume(_ data: Data) -> (session: String, sourceFolder: String?)? {
+        guard data.count == 16, let ticket = active else { return nil }
+        guard clock_gettime_nsec_np(CLOCK_MONOTONIC) < ticket.expiresAt else {
+            invalidate()
+            return nil
+        }
+        guard data == ticket.token else { return nil }
+        invalidate()
+        return (ticket.session, ticket.sourceFolder)
+    }
+
+    func invalidate() {
+        active = nil
+    }
+}
+
+// A folder drop uses an app-private attachment cache, never the shared
+// extension buffer. It cannot retarget or consume a pending external share.
+private enum SidebarDroppedFiles {
+    static let types = [UTType.fileURL, .image, .movie, .pdf, .data].map(\.identifier)
+
+    static func accepts(_ provider: NSItemProvider) -> Bool {
+        let identifiers = provider.registeredTypeIdentifiers
+        guard !identifiers.contains("com.openminis.sidebar.session-move") else { return false }
+        return provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+            || preferredType(provider) != nil
+    }
+
+    // A drag can advertise a plain text preview before its actual image or PDF.
+    // Pick the file representation, never whichever identifier happened to come first.
+    private static func preferredType(_ provider: NSItemProvider) -> String? {
+        let ids = provider.registeredTypeIdentifiers
+        var media: String?
+        var document: String?
+        var text: String?
+        var data: String?
+        for id in ids {
+            guard let t = UTType(id), t.conforms(to: .data),
+                  !t.conforms(to: .url), !t.conforms(to: .directory) else { continue }
+            if t == .data {
+                data = id
+            } else if t == .image || t == .movie {
+                media = media ?? id
+            } else if t.conforms(to: .image) || t.conforms(to: .movie) || t.conforms(to: .pdf) {
+                return id
+            } else if t != .text && !t.conforms(to: .plainText) {
+                document = document ?? id
+            } else {
+                text = text ?? id
+            }
+        }
+        if let id = media ?? document { return id }
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) { return nil }
+        if let text {
+            let ext = ((provider.suggestedName ?? "") as NSString).pathExtension
+            return ext.isEmpty ? nil : text
+        }
+        return data
+    }
+
+    // Copy before the provider's callback returns: its temporary URL may be
+    // invalidated immediately afterwards. Never remove or rename the source.
+    private static func copy(_ url: URL, suggested: String?, needsScope: Bool) -> InputAttachment? {
+        guard url.isFileURL else { return nil }
+        let scope = url.startAccessingSecurityScopedResource()
+        defer { if scope { url.stopAccessingSecurityScopedResource() } }
+        guard !needsScope || scope,
+              let attrs = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              attrs.isRegularFile == true, attrs.isSymbolicLink != true else { return nil }
+        var name = AttachmentIO.sanitizedName(suggested ?? url.lastPathComponent)
+        if (name as NSString).pathExtension.isEmpty, !url.pathExtension.isEmpty {
+            name += "." + url.pathExtension
+        }
+        do {
+            let dir = try AttachmentIO.cacheDirectory()
+            let stored = try AttachmentBatchProcessor.copyUnique(url, name: UUID().uuidString + "_" + name, into: dir)
+            let cached = dir.appendingPathComponent(stored)
+            let reader = try? FileHandle(forReadingFrom: cached)
+            let header = try? reader?.read(upToCount: 16)
+            try? reader?.close()
+            return InputAttachment(fileName: name, cacheURL: cached, kind: AttachmentIO.kind(name: name, header: header))
+        } catch { return nil }
+    }
+
+    enum Result { case file(InputAttachment), failed }
+
+    private static func finish(_ item: InputAttachment?, gate: ShareCompletion<Result>) {
+        if let item {
+            if !gate.finish(.file(item)) { try? FileManager.default.removeItem(at: item.cacheURL) }
+        } else { gate.finish(.failed) }
+    }
+
+    /// Start the provider load before the SwiftUI drop closure returns. The
+    /// provider owns any temporary file only during its completion callback.
+    static func startRead(_ provider: NSItemProvider) -> ShareCompletion<Result> {
+        let gate = ShareCompletion<Result>()
+        let suggested = provider.suggestedName
+        let type = preferredType(provider)
+        // Leave time for partial success before the inbox's 60 s deadline.
+        gate.armTimeout(after: 55, returning: .failed)
+        if let type, type != UTType.image.identifier || !provider.canLoadObject(ofClass: UIImage.self) {
+            let progress = provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+                guard gate.claimCallback() else { return }
+                finish(url.flatMap { copy($0, suggested: suggested, needsScope: false) }, gate: gate)
+            }
+            gate.setCancellation { progress.cancel() }
+        } else if type == nil, provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                guard gate.claimCallback() else { return }
+                let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                finish(url.flatMap { copy($0, suggested: suggested, needsScope: true) }, gate: gate)
+            }
+        } else if provider.canLoadObject(ofClass: UIImage.self) {
+            // Generic image-only providers need a UIImage request in the
+            // original drop too. Never request a second copy after the drop.
+            let progress = provider.loadObject(ofClass: UIImage.self) { object, _ in
+                guard gate.claimCallback() else { return }
+                guard let image = object as? UIImage else { gate.finish(.failed); return }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    guard !gate.isFinished, let data = image.jpegData(compressionQuality: 0.85),
+                          let dir = try? AttachmentIO.cacheDirectory() else { gate.finish(.failed); return }
+                    let name = "image-\(UUID().uuidString).jpg"
+                    let url = dir.appendingPathComponent(name)
+                    do {
+                        try data.write(to: url, options: .atomic)
+                        finish(InputAttachment(fileName: name, cacheURL: url, kind: .image), gate: gate)
+                    } catch { gate.finish(.failed) }
+                }
+            }
+            gate.setCancellation { progress.cancel() }
+        } else {
+            gate.finish(.failed)
+        }
+        return gate
+    }
+
+    /// Cancellation closes every pending read. Drain *all* completed ones,
+    /// even after cancellation, so a later slot cannot orphan its cache file.
+    static func collect(_ reads: [ShareCompletion<Result>]) async -> [InputAttachment] {
+        await withTaskCancellationHandler(operation: {
+            var files: [InputAttachment] = []
+            for gate in reads {
+                if case .file(let item) = await gate.wait() { files.append(item) }
+            }
+            return files
+        }, onCancel: {
+            for gate in reads { gate.finish(.failed, cancelling: true) }
+        })
+    }
+}
+
+
+/// One instance per sidebar. The existing share buffer and edit/transfer
+/// draft are independent; a file drop never reads or redirects either one.
+@MainActor final class SidebarFileInbox: ObservableObject {
+    struct Delivery {
+        let draft: String
+        let folder: String
+        let files: [InputAttachment]
+        let failed: Int
+    }
+    private var pending: Delivery?
+    private var generation = UUID()
+    private var loading: Task<Void, Never>?
+    private var target: String?
+
+    static func discard(_ files: [InputAttachment]) {
+        let urls = files.map(\.cacheURL)
+        DispatchQueue.global(qos: .utility).async {
+            for url in urls { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    func invalidate() {
+        generation = UUID()
+        loading?.cancel()
+        loading = nil
+        target = nil
+        if let pending { Self.discard(pending.files) }
+        pending = nil
+    }
+
+    func navigationChanged(to destination: String?) {
+        if let pending, pending.draft == destination { return }
+        invalidate()
+    }
+
+    func updateAvailable(_ ids: Set<String>) {
+        if let target, !ids.contains(target) { invalidate() }
+    }
+
+    func take(draft: String, folder: String) -> Delivery? {
+        guard let delivery = pending, delivery.draft == draft, delivery.folder == folder,
+              AppLifecycle.isActive, !SessionLockStore.shared.appIsLocked,
+              !SessionLockStore.shared.showPrivacyScreen else { return nil }
+        pending = nil
+        target = nil
+        return delivery
+    }
+
+    func begin(_ providers: [NSItemProvider], folder: String, draft: String,
+               eligible: @escaping @MainActor () -> Bool,
+               open: @escaping @MainActor () -> Void) {
+        invalidate()
+        let ticket = generation
+        target = folder
+        // A list of slow providers must not navigate minutes after the drop.
+        let deadline = DispatchTime.now() + 60
+        DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
+            guard let self, self.generation == ticket, self.loading != nil else { return }
+            self.invalidate()
+            if AppLifecycle.isActive, !SessionLockStore.shared.appIsLocked,
+               !SessionLockStore.shared.showPrivacyScreen {
+                ShareFeedbackToast.show(AppLocalized("Couldn't create the file."))
+            }
+        }
+        let reads = providers.map { SidebarDroppedFiles.startRead($0) }
+        loading = Task { @MainActor [weak self] in
+            var batch = await SidebarDroppedFiles.collect(reads)
+            defer {
+                if !batch.isEmpty { Self.discard(batch) }
+                if self?.generation == ticket {
+                    self?.loading = nil
+                    if self?.pending == nil { self?.target = nil }
+                }
+            }
+            guard let self, self.generation == ticket, !Task.isCancelled, eligible() else { return }
+            guard !batch.isEmpty else {
+                ShareFeedbackToast.show(AppLocalized("Couldn't create the file."))
+                return
+            }
+            let groups = await ChatStore.shared.listFolders()
+            guard self.generation == ticket, !Task.isCancelled, eligible(),
+                  DispatchTime.now() < deadline,
+                  groups.contains(where: { $0.id == folder }) else { return }
+            self.pending = Delivery(draft: draft, folder: folder, files: batch,
+                                    failed: reads.count - batch.count)
+            batch = [] // ownership transferred, so defer cannot remove the files
+            self.loading = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+                guard let self, self.generation == ticket, self.pending?.draft == draft else { return }
+                self.invalidate()
+            }
+            open()
         }
     }
 }

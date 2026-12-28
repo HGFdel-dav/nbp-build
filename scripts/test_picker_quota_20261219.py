@@ -70,6 +70,12 @@ def project_picker_quota(source):
     assert spec['schema'] == 1 and spec['path'] == PICKER_PATH
     assert spec['masked_before_sha256'] == BEFORE_SHA
     current = mask_toolbar(source)
+    # Strip exactly the reviewed subscription hint rows, then use every
+    # unmodified historical fixture, ordering check and digest below.
+    if digest(current) == 'e1dbce7f4e05e3ffa8d7346a25983484c6ce545868065af6aa592ce78c54c156':
+        for row in ('                    if let instance = store.instance(for: entry.providerInstanceId),\n                       let route = SubscriptionQuotaRoute(instance) {\n                        SubscriptionQuotaHint(route: route, model: entry.model.id)\n                    }\n', '                if let route = SubscriptionQuotaRoute(item.instance) {\n                    SubscriptionQuotaHint(route: route, model: nil)\n                }\n', '                if let instance = store.instance(for: entry.providerInstanceId),\n                   let route = SubscriptionQuotaRoute(instance) {\n                    SubscriptionQuotaHint(route: route, model: entry.model.id)\n                }\n'):
+            assert current.count(row) == 1, 'missing or duplicated subscription hint'
+            current = current.replace(row, '', 1)
     assert digest(current) == spec['masked_after_sha256'], 'Unexpected non-toolbar drift in picker-quota source'
     assert len(spec['hunks']) == 5
     for hunk in spec['hunks']:
@@ -169,6 +175,7 @@ def native_source():
 
 class PickerQuotaSourceContracts(unittest.TestCase):
     def test_inverse_matches_entire_previous_source_and_old_digest(self):
+        self.assertEqual(digest(project_picker_quota(SOURCE)), BEFORE_SHA)
         before = subprocess.check_output(['git', 'show',
             '5f74dca86480ab6bf7c840d7ea10b6beb92ce544:' + PICKER_PATH], cwd=ROOT, text=True)
         self.assertEqual(project_picker_quota(SOURCE), mask_toolbar(before))

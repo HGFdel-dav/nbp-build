@@ -43,6 +43,13 @@ enum SyncV2Bootstrap {
     /// during development.
     static var isEnabled: Bool {
         let key = "cloudSync.v2.enabled"
+        // Before first unlock UserDefaults can appear empty. Answer OFF only
+        // for this launch attempt and do not persist that provisional value;
+        // the protected-data notification calls startSyncEngines again.
+        if !EnvVarStore.protectedDataAvailable() {
+            logger.info("[SyncCore] v2 isEnabled requested before first unlock; not persisting a default")
+            return false
+        }
         if UserDefaults.standard.object(forKey: key) == nil {
             // Inherit from v1 if the user ever interacted with that
             // toggle (object(forKey:) returns non-nil once any write

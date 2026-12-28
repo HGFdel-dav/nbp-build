@@ -48,7 +48,11 @@ final class BrowserUseManager: NSObject, ObservableObject {
         if geckoPage != nil { return }
         #endif
         let controller = webView.configuration.userContentController
+        // Popup configurations may share their opener's controller. Install once,
+        // before the first load, without tying the handler to one manager.
         if !controller.userScripts.contains(where: { $0.source == BrowserWindowMediaScript.source }) {
+            controller.removeScriptMessageHandler(forName: HeadlessUIReporter.name)
+            controller.add(HeadlessUIReporter.shared, name: HeadlessUIReporter.name)
             controller.addUserScript(BrowserWindowMediaScript.userScript())
         }
         if browserWindowPlacement == nil {
@@ -2593,6 +2597,21 @@ final class BrowserUseManager: NSObject, ObservableObject {
 // MARK: - WKNavigationDelegate
 
 extension BrowserUseManager: WKNavigationDelegate {
+    // Only user/password prompts are cancelled. Leave server trust, client
+    // certificates and all visible challenges to the system, unchanged.
+    func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+                 completionHandler: @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let method = challenge.protectionSpace.authenticationMethod
+        let asksUser = [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
+                        NSURLAuthenticationMethodNTLM].contains(method)
+        if asksUser && !allowsBrowserUI(webView) {
+            HeadlessUIReporter.shared.suppressed(.httpAuth)
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        } else {
+            completionHandler(.performDefaultHandling, nil)
+        }
+    }
+
     @MainActor
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard self.webView === webView else { return }
@@ -3074,6 +3093,77 @@ extension BrowserUseManager: WKUIDelegate {
                                 defaultText: defaultText, defaultResponse: "null")
         completionHandler(nil)
     }
+
+    // Fail closed for callbacks from a retired tab. Rebuilding a visible tab
+    // must never make the previous web view eligible to show a system sheet.
+    private func allowsBrowserUI(_ source: WKWebView) -> Bool {
+        guard source === webView, !browserWindowReleased, let placement = browserWindowPlacement,
+              (source as? BrowserAgentWebView)?.browserPlacement === placement,
+              !placement.isHeadless, source.window != nil else { return false }
+        return true
+    }
+
+    private func permissionDecision(for source: WKWebView, kind: HeadlessUIReporter.Kind) -> WKPermissionDecision {
+        guard allowsBrowserUI(source) else {
+            HeadlessUIReporter.shared.suppressed(kind)
+            return .deny
+        }
+        return .prompt // Never consent on the user's behalf.
+    }
+
+    #if os(iOS)
+    // Older systems depend on the document-start geolocation shim below.
+    @available(iOS 27.0, *)
+    func webView(_ webView: WKWebView,
+                 requestGeolocationPermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+        decisionHandler(permissionDecision(for: webView, kind: .geolocation))
+    }
+
+    func webView(_ webView: WKWebView,
+                 requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 type: WKMediaCaptureType,
+                 decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+        decisionHandler(permissionDecision(for: webView, kind: .media))
+    }
+
+    func webView(_ webView: WKWebView,
+                 requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+        decisionHandler(permissionDecision(for: webView, kind: .motion))
+    }
+    #endif
+}
+
+/// Shared controllers outlive individual popups. No manager reference, URL,
+/// domain, free-form text or permission data is kept. One entry per known kind.
+@MainActor
+private final class HeadlessUIReporter: NSObject, WKScriptMessageHandler {
+    static let shared = HeadlessUIReporter()
+    static let name = "minisHeadlessUI"
+    enum Kind: String {
+        case geolocation, media, motion, clipboard
+        case filePicker = "file_picker"
+        case httpAuth = "http_auth"
+    }
+    private var last: [Kind: TimeInterval] = [:]
+    func suppressed(_ kind: Kind) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let prior = last[kind], now - prior < 10 { return }
+        last[kind] = now
+        logger.info("[HeadlessUI] suppressed kind=\(kind.rawValue)")
+    }
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard message.name == Self.name, let source = message.webView as? BrowserAgentWebView,
+              source.browserPlacement?.isHeadless == true,
+              let raw = message.body as? String, let kind = Kind(rawValue: raw),
+              kind != .httpAuth else { return }
+        suppressed(kind)
+    }
 }
 
 // MARK: - WeakScriptMessageHandler
@@ -3099,8 +3189,9 @@ final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 extension BrowserUseManager: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController,
                               didReceive message: WKScriptMessage) {
-        guard message.name == Self.printMessageHandlerName else { return }
-        presentPrintDialog()
+        guard message.name == Self.printMessageHandlerName, let source = message.webView,
+              let owner = source.uiDelegate as? BrowserUseManager, owner.allowsBrowserUI(source) else { return }
+        owner.presentPrintDialog()
     }
 }
 

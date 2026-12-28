@@ -418,6 +418,12 @@ final class AudioSessionCoordinator {
     /// never resume playback the USER paused.
     private var pausedByExternalAudio = false
 
+    // A manual resume consumes the external pause as well. If the latch stayed
+    // set, the next external recording would not stop this playback.
+    func clearExternalPauseLatch() {
+        pausedByExternalAudio = false
+    }
+
     private func registerInterruptionObserver() {
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleInterruption(_:)),
@@ -472,7 +478,9 @@ final class AudioSessionCoordinator {
     private func pauseTTSForExternalAudio(reason: String) {
         // Idempotent: repeated BEGIN signals (interruption + secondary-hint can
         // both fire) must not clear an already-recorded pause intent.
-        guard !pausedByExternalAudio else { return }
+        // Only resume a pause we actually initiated. An already paused
+        // player belongs to the user, not to a later external-audio event.
+        guard !pausedByExternalAudio, !VoiceOutputPlayer.shared.isPaused else { return }
         pausedByExternalAudio = true
         VoiceOutputPlayer.shared.pause()
         logger.info("[AudioSession] \(reason) → TTS paused (external audio)")

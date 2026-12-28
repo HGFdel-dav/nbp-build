@@ -59,7 +59,7 @@ enum ProgrammaticSubmitOutcome: Equatable {
 
 extension AIChatViewModel {
 
-    /// Inject `text` (plus any attachments already staged on `attachments`)
+    /// Inject `text` (plus only the explicitly supplied attachment batch)
     /// into this session as a user turn, atomically choosing between starting
     /// a loop and queueing behind the running one.
     ///
@@ -74,36 +74,40 @@ extension AIChatViewModel {
     ///   - silent: suppress the send/enqueue haptic and, for a `.sent` turn,
     ///     the completion haptic. A `.queued` prompt drains inside the user's
     ///     own loop, whose completion haptic is theirs and is kept.
+    ///   - presetToolCall: one scheduled fire's fixed first tool; it remains
+    ///     keyed by job id until that fire's own envelope is actually requested.
     @MainActor
     @discardableResult
     func submitProgrammaticPrompt(_ text: String,
                                   origin: ProgrammaticPromptOrigin,
                                   silent: Bool = true,
-                                  preparedAttachments: [InputAttachment]? = nil) -> ProgrammaticSubmitOutcome {
+                                  preparedAttachments: [InputAttachment]? = nil,
+                                  presetToolCall: ScheduledPresetToolCallRequest? = nil) -> ProgrammaticSubmitOutcome {
         let tag = "📨[Programmatic] origin=\(origin.logLabel) vm=\(vmInstanceId) sid=\(sessionId?.prefix(8) ?? "nil")"
 
         guard remoteDeviceId == nil else {
             logger.warning("\(tag) REJECTED — read-only remote session")
             return .rejected(reason: "read_only_remote_session")
         }
-        // A caller can prepare a complete batch without touching the live
-        // composer. Hand it off in this synchronous MainActor turn only;
-        // send/enqueue capture it before returning. No await is allowed in
-        // this swap window, and rejected batches remain owned by the caller.
-        let composerAttachments = attachments
-        if let preparedAttachments { attachments = preparedAttachments }
-        defer {
-            if preparedAttachments != nil { attachments = composerAttachments }
-        }
-        guard attachments.allSatisfy({ $0.loadState == .ready }) else {
+        // Background prompts never borrow the user's pending selection.
+        let files = preparedAttachments ?? []
+        guard files.allSatisfy({ $0.loadState == .ready }) else {
             logger.warning("\(tag) REJECTED — attachment batch is not ready")
             return .rejected(reason: "attachments_not_ready")
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty else {
+        guard !trimmed.isEmpty || !files.isEmpty else {
             logger.warning("\(tag) REJECTED — empty prompt and no attachment")
             return .rejected(reason: "empty_prompt")
         }
+        if let presetToolCall {
+            guard let callback = AgentCallback.parse(trimmed),
+                  callback.kind == .scheduled, callback.jobId == presetToolCall.jobId else {
+                logger.warning("\(tag) REJECTED — preset does not match this scheduled job envelope")
+                return .rejected(reason: "preset_envelope_mismatch")
+            }
+        }
+
         if isCompacting {
             // compactAndSend has its own queue + post-compact drain; a foreign
             // prompt landing mid-compaction would be rolled back or double
@@ -129,10 +133,7 @@ extension AIChatViewModel {
         // resets `voiceUsedInComposition`, so a write/restore pair would
         // shut an open mention popup and disturb the caret mid-typing.
         //
-        // Legacy callers may still use staged composer attachments. New
-        // CLI/Shortcut callers pass preparedAttachments (including [] when
-        // there are no external files) so a background request cannot consume
-        // the user's unrelated selection. They own rejected batches.
+        // Rejected files remain the caller's responsibility; no swap or UI writes.
 
         if isProcessing {
             // Busy: hand to the queue.
@@ -142,13 +143,27 @@ extension AIChatViewModel {
             // device run 15:53 showed a helper result abandoning the parent's
             // remaining plan at the next tool boundary).
             let gentle: Bool = { if case .job = origin { return true } else { return false } }()
-            enqueuePrompt(silent: silent, deferUntilIdle: gentle, overrideText: text)
+            enqueuePrompt(silent: silent, deferUntilIdle: gentle, overrideText: text, overrideAttachments: files)
             guard promptQueue.count == before + 1 else {
                 logger.warning("\(tag) REJECTED — enqueuePrompt did not accept the prompt (queue \(before) → \(self.promptQueue.count))")
                 return .rejected(reason: "enqueue_declined")
             }
             if silent, let queuedId = promptQueue.last?.id {
                 silentQueuedPromptIds.insert(queuedId)
+            }
+            if let presetToolCall {
+                guard let queued = promptQueue.last,
+                      let callback = AgentCallback.parse(queued.text.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      callback.kind == .scheduled, callback.jobId == presetToolCall.jobId else {
+                    logger.warning("\(tag) scheduled preset queue item did not carry its job envelope; removing only that prompt")
+                    if let queuedId = promptQueue.last?.id {
+                        promptQueue.removeAll { $0.id == queuedId }
+                        messages.removeAll { $0.queuedPromptId == queuedId }
+                        silentQueuedPromptIds.remove(queuedId)
+                    }
+                    return .rejected(reason: "preset_envelope_mismatch")
+                }
+                pendingPresetToolCalls[presetToolCall.jobId] = presetToolCall
             }
             logger.info("\(tag) QUEUED — position \(self.promptQueue.count), loop still running")
             // Defensive: if the loop flipped idle in the same runloop turn
@@ -160,9 +175,12 @@ extension AIChatViewModel {
         // Idle: start a loop. send() flips isProcessing synchronously before
         // it spawns its Task, so the flip is the acceptance signal — every
         // other exit from send() is a silent return.
+        let displacedPreset = presetToolCall.flatMap { pendingPresetToolCalls[$0.jobId] }
+        if let presetToolCall { pendingPresetToolCalls[presetToolCall.jobId] = presetToolCall }
         programmaticSilentTurn = silent
-        send(overrideText: text)
+        send(overrideText: text, overrideAttachments: files)
         guard isProcessing else {
+            if let presetToolCall { pendingPresetToolCalls[presetToolCall.jobId] = displacedPreset }
             programmaticSilentTurn = false
             let reason = showContextExhaustedPrompt ? "context_exhausted" : "send_declined"
             logger.warning("\(tag) REJECTED — send() did not start a loop (\(reason))")
@@ -242,4 +260,68 @@ struct ProgrammaticTurnState: Equatable, Sendable {
 
     /// Finished = nothing left to run for this prompt AND the loop is idle.
     var isFinished: Bool { !processing && !stillQueued }
+}
+
+
+// MARK: - Preset first step of a scheduled fire [T-scheduled-preset-tool]
+
+extension AIChatViewModel {
+    /// Drop presets for scheduled envelopes that were stopped, withdrawn, or
+    /// otherwise removed from the prompt queue. A still-queued fire keeps its
+    /// own preset and can run when that queue item drains.
+    @MainActor
+    func dropPresetsOfStoppedTurn() {
+        guard !pendingPresetToolCalls.isEmpty else { return }
+        let queuedJobIds = Set(promptQueue.compactMap { item -> String? in
+            guard let callback = AgentCallback.parse(item.text.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  callback.kind == .scheduled else { return nil }
+            return callback.jobId
+        })
+        let stale = pendingPresetToolCalls.keys.filter { !queuedJobIds.contains($0) }
+        for jobId in stale { pendingPresetToolCalls.removeValue(forKey: jobId) }
+    }
+
+    /// Synthesize the preset as an ordinary tool_use event only when its own
+    /// job envelope is in the trailing user turn. The existing event processor
+    /// then owns the tool card, permission boundary, execution and result.
+    @MainActor
+    func takePresetToolStream(tools: [AgentToolDefinition]) -> AsyncThrowingStream<AgentStreamEvent, Error>? {
+        guard !pendingPresetToolCalls.isEmpty else { return nil }
+        var trailingUserTexts: [String] = []
+        for message in agentHistory.reversed() {
+            guard message.role == .user else { break }
+            for part in message.parts.reversed() {
+                if case .text(let text) = part { trailingUserTexts.append(text) }
+            }
+        }
+        let jobIds = ScheduledPresetToolCall.jobIdsToRun(
+            trailingUserTexts: Array(trailingUserTexts.reversed()), pending: Set(pendingPresetToolCalls.keys)
+        ) { text in
+            guard let callback = AgentCallback.parse(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  callback.kind == .scheduled else { return nil }
+            return callback.jobId
+        }
+        guard !jobIds.isEmpty else { return nil }
+
+        var calls: [(id: String, name: String, args: [String: Any])] = []
+        for jobId in jobIds {
+            guard let request = pendingPresetToolCalls.removeValue(forKey: jobId) else { continue }
+            let name = request.call.toolName
+            guard tools.contains(where: { $0.name == name }) else {
+                logger.warning("[PresetTool] job \(jobId.prefix(8)): \(name) is not offered this turn; skipping preset")
+                continue
+            }
+            let id = ScheduledPresetToolCall.makeToolUseId()
+            calls.append((id, name, request.call.toolArguments(title: request.title)))
+        }
+        guard !calls.isEmpty else { return nil }
+        return AsyncThrowingStream { continuation in
+            for call in calls {
+                continuation.yield(.contentBlockStart(.toolUse(id: call.id, name: call.name)))
+                continuation.yield(.toolCallComplete(id: call.id, name: call.name, args: call.args, metadata: nil))
+            }
+            continuation.yield(.done(stopReason: .toolUse))
+            continuation.finish()
+        }
+    }
 }

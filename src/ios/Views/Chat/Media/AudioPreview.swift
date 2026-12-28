@@ -16,6 +16,14 @@ import UIKit
 struct MinisAudioPreviewView: View {
     let fileURL: URL
     var onClose: (() -> Void)? = nil
+    var floatID: UUID? = nil
+    var sourceSession: String? = nil
+    @Environment(\.chatSessionId) private var chatSession
+    @State private var originalSession: String?
+    @State private var attached = false
+    private var matchesPlayback: Bool {
+        attached && player.isActive(url: fileURL, session: originalSession)
+    }
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var player = GlobalAudioPlayer.shared
     @State private var showShareSheet = false
@@ -34,20 +42,38 @@ struct MinisAudioPreviewView: View {
                     .padding(.horizontal, 32)
                     .padding(.bottom, 24)
                 trackInfoRow
-                progressSection
-                    .padding(.horizontal, 32)
-                    .padding(.bottom, 24)
-                controlRow
-                    .padding(.bottom, 16)
-                Spacer()
-                bottomBar
+                if matchesPlayback {
+                    progressSection
+                        .padding(.horizontal, 32)
+                        .padding(.bottom, 24)
+                    controlRow
+                        .padding(.bottom, 16)
+                    Spacer()
+                    bottomBar
+                } else {
+                    Button {
+                        player.play(url: fileURL, session: originalSession, floatID: floatID)
+                    } label: { Image(systemName: "play.circle.fill").font(.largeTitle) }
+                    Spacer()
+                }
             }
         }
         .onAppear {
-            // If not already playing this file, start playback
-            if !player.isActive(url: fileURL) {
-                player.play(url: fileURL)
+            guard !attached else { return }
+            let owner = sourceSession ?? chatSession ?? AIChatViewModel.activeSessionId
+            if let floatID {
+                guard let owner, ChatFloatingStore.allowed(owner),
+                      ChatFloatingStore.shared.owns(floatID, session: owner, source: .audio(fileURL)) else {
+                    dismiss()
+                    return
+                }
             }
+            originalSession = owner
+            attached = true
+            if !player.isActive(url: fileURL, session: owner) {
+                player.play(url: fileURL, session: owner, floatID: floatID)
+            }
+            if let floatID, let owner { player.claimFloat(floatID, url: fileURL, session: owner) }
             loadArtwork()
         }
         .onDisappear {

@@ -5,6 +5,13 @@ import os, subprocess, tempfile, unittest, yaml
 ROOT=Path(__file__).resolve().parents[1]
 WF=ROOT/'.github/workflows/openminis-app.yml'
 BASE='46c1180a5f6aa7b0a8ecc6a440794bd26251b367'
+from priority_six436_projection import PARITY_GATES_438
+
+def script_path(command):
+ parts=command.removeprefix('V64R_REQUIRE_SWIFT=1 ').split()
+ assert parts[0] in ('python3', 'swift', 'node')
+ return parts[1]
+
 COMMANDS=[
  'python3 scripts/test_mcp_always_allow_entries_20261213.py',
  'python3 scripts/test_private_update_no_consent_20261213.py',
@@ -22,6 +29,7 @@ COMMANDS=[
  'python3 scripts/test_runtime_jit_integration.py',
  'python3 scripts/test_ish_runtime_jit_patch.py --source-only',
  'python3 scripts/test_build438_integrated_contract_20261225.py',
+ *PARITY_GATES_438,
  'python3 scripts/test_turn_limit_error_classification_20261225.py',
  'python3 scripts/test_ordinary_retry_hints_20261225.py',
  'python3 scripts/test_ordinary_resume_20261225.py',
@@ -38,7 +46,7 @@ def check_order(text):
   assert body.count(command)==1,command
   pos=body.index(command); assert last<pos<end,command;last=pos
  assert body.startswith('set -euo pipefail\n')
- assert all((ROOT/c.split()[1]).is_file() for c in COMMANDS),'a required gate script is missing'
+ assert all((ROOT/script_path(c)).is_file() for c in COMMANDS),'a required gate script is missing'
  return body,body[body.index('mkdir -p ci-evidence/batch427'):end]
 class Gates(unittest.TestCase):
  def test_required_native_before_every_mode(self):
@@ -61,14 +69,19 @@ class Gates(unittest.TestCase):
   _,body=check_order(WF.read_text())
   with tempfile.TemporaryDirectory(prefix='batch427-gates-') as directory:
    root=Path(directory);bin=root/'bin';bin.mkdir();record=root/'calls'
-   # A fake command records only its own fixed filename, never environment values.
-   fake=bin/'python3';fake.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$RECORD"\n[ "$1" != "$FAIL_SCRIPT" ]\n');fake.chmod(0o700)
+   # Use shell functions so host Node launchers cannot inject runtime flags
+   # ahead of the script name. These fakes run only in this temporary shell.
+   body = '''record_gate() { printf '%s\\n' "$1" >> "$RECORD"; [ "$1" != "$FAIL_SCRIPT" ]; }
+python3() { record_gate "$@"; }
+node() { record_gate "$@"; }
+swift() { record_gate "$@"; }
+''' + body
    def run(fail):
     record.write_text('')
     env=dict(os.environ,PATH=str(bin)+':/usr/bin:/bin',RECORD=str(record),FAIL_SCRIPT=fail)
     result=subprocess.run(['bash','-euo','pipefail','-c',body],cwd=root,env=env,capture_output=True,text=True,timeout=10)
     return result.returncode,record.read_text().splitlines()
-   expected=[x.split()[1] for x in COMMANDS]
+   expected=[script_path(x) for x in COMMANDS]
    code,calls=run('none');self.assertEqual(code,0);self.assertEqual(calls,expected)
    for i,name in enumerate(expected):
     with self.subTest(failure=name):

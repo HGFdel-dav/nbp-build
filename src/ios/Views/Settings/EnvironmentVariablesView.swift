@@ -13,19 +13,13 @@ struct EnvironmentVariablesView: View {
     @State private var prefillKey = ""
     @State private var prefillValue = ""
     @State private var prefillNote = ""
-    @State private var overwriteConfirm: OverwriteRequest?
+    @State private var deepLinkValue: String?
+    @State private var highlightEnabledFor: String?
     @State private var showingImportSource = false
     @State private var showingImportFile = false
     @State private var showingExport = false
     @State private var importPreview: ImportPreviewData?
     @State private var importMessage: String?
-
-    private struct OverwriteRequest: Identifiable {
-        let id = UUID()
-        let entryId: String
-        let key: String
-        let newValue: String
-    }
 
     private var filteredEntries: [EnvVarEntry] {
         if searchText.isEmpty {
@@ -125,7 +119,7 @@ struct EnvironmentVariablesView: View {
             get: { importMessage != nil }, set: { if !$0 { importMessage = nil } }
         )) { Button("OK") { importMessage = nil } } message: { Text(importMessage ?? "") }
         .sheet(isPresented: $showingAddSheet) {
-            EnvVarFormSheet(mode: .add, initialKey: prefillKey, initialValue: prefillValue, initialNote: prefillNote) { key, value, note in
+            EnvVarFormSheet(mode: .add, initialKey: prefillKey, initialValue: prefillValue, initialNote: prefillNote) { key, value, note, _ in
                 store.add(key: key, value: value, note: note)
             }
             .onDisappear {
@@ -139,16 +133,12 @@ struct EnvironmentVariablesView: View {
                 let normalizedKey = pending.key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
                 deepLink.pendingEnvVarCreate = nil
                 if let existing = store.entries.first(where: { $0.key == normalizedKey }) {
-                    let currentValue = store.value(forKey: existing.key) ?? ""
-                    if !currentValue.isEmpty && currentValue != pending.value {
-                        overwriteConfirm = OverwriteRequest(
-                            entryId: existing.id,
-                            key: existing.key,
-                            newValue: pending.value
-                        )
-                    } else if currentValue.isEmpty {
-                        store.update(id: existing.id, key: existing.key, value: pending.value)
-                    }
+                    // Do not write into an existing variable from a shortcut
+                    // deep link. Show its current value and activation switch;
+                    // the user chooses whether to save and whether to enable it.
+                    deepLinkValue = pending.value.isEmpty ? nil : pending.value
+                    highlightEnabledFor = store.isEnabled(id: existing.id) ? nil : existing.id
+                    editingEntry = existing
                 } else {
                     prefillKey = pending.key
                     prefillValue = pending.value
@@ -157,34 +147,26 @@ struct EnvironmentVariablesView: View {
                 }
             }
         }
-        .alert(
-            AppLocalized("Replace existing value?"),
-            isPresented: Binding(
-                get: { overwriteConfirm != nil },
-                set: { if !$0 { overwriteConfirm = nil } }
-            ),
-            presenting: overwriteConfirm
-        ) { request in
-            Button(AppLocalized("Replace"), role: .destructive) {
-                store.update(id: request.entryId, key: request.key, value: request.newValue)
-            }
-            Button(AppLocalized("Cancel"), role: .cancel) {}
-        } message: { request in
-            Text(AppLocalized("\"\(request.key)\" already has a value. Replace it with \"\(request.newValue)\"?"))
-        }
         .sheet(item: $editingEntry) { entry in
             EnvVarFormSheet(
                 mode: .edit,
                 initialKey: entry.key,
-                initialValue: store.value(forKey: entry.key) ?? "",
+                initialValue: deepLinkValue ?? store.value(forKey: entry.key) ?? "",
                 initialNote: entry.note,
-                onSave: { key, value, note in
+                initialEnabled: store.isEnabled(id: entry.id),
+                highlightEnabled: highlightEnabledFor == entry.id,
+                onSave: { key, value, note, enabled in
                     store.update(id: entry.id, key: key, value: value, note: note)
+                    if let enabled { store.setEnabled(id: entry.id, enabled) }
                 },
                 onDelete: {
                     store.delete(id: entry.id)
                 }
             )
+            .onDisappear {
+                deepLinkValue = nil
+                highlightEnabledFor = nil
+            }
         }
     }
 
@@ -329,13 +311,18 @@ private struct EnvVarFormSheet: View {
     var initialKey: String = ""
     var initialValue: String = ""
     var initialNote: String = ""
-    let onSave: (String, String, String) -> Void
+    /// nil for a new variable. Existing deep links expose the current state
+    /// instead of silently enabling or overwriting the variable.
+    var initialEnabled: Bool? = nil
+    var highlightEnabled: Bool = false
+    let onSave: (String, String, String, Bool?) -> Void
     var onDelete: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
     @State private var value = ""
     @State private var note = ""
+    @State private var enabled = true
     @State private var showingDeleteConfirm = false
     @FocusState private var focusedField: Field?
 
@@ -392,6 +379,13 @@ private struct EnvVarFormSheet: View {
                     }
                 }
 
+                if mode == .edit, let initialEnabled {
+                    Section {
+                        Toggle(AppLocalized("Enabled"), isOn: $enabled)
+                            .listRowBackground(highlightEnabled && !enabled ? Color.orange.opacity(0.18) : nil)
+                    }
+                }
+
                 if mode == .edit, onDelete != nil {
                     Section {
                         Button(role: .destructive) {
@@ -418,7 +412,7 @@ private struct EnvVarFormSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(mode == .add ? "Add" : "Save") {
-                        onSave(key, value, note.trimmingCharacters(in: .whitespacesAndNewlines))
+                        onSave(key, value, note.trimmingCharacters(in: .whitespacesAndNewlines), initialEnabled == nil ? nil : enabled)
                         dismiss()
                     }
                     .disabled(!isValid)
@@ -439,6 +433,7 @@ private struct EnvVarFormSheet: View {
             key = initialKey
             value = initialValue
             note = initialNote
+            enabled = initialEnabled ?? true
         }
         // Use .task instead of onAppear+DispatchQueue: the wait is cancellable
         // (sheet dismissed mid-animation cancels cleanly) and we can resign any

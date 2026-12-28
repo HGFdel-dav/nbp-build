@@ -42,7 +42,10 @@ final class EnvVarStore: ObservableObject {
     /// Device-local opt-out by stable entry UUID. No secrets or activation
     /// flags are added to env-vars.json, portable backups, or cloud records.
     @Published private(set) var disabledEntryIDs: Set<String> = []
-    var waitingForProtectedData: Bool { !UIApplication.shared.isProtectedDataAvailable }
+    /// Before first unlock the key list cannot be read. Keep the UI gated and
+    /// do not mistake an inaccessible file for an empty vault.
+    @Published private(set) var waitingForProtectedData = false
+    private var protectedDataObserver: NSObjectProtocol?
 
     enum ImportPolicy: Hashable { case skip, overwrite }
     struct ImportResult: Equatable {
@@ -71,9 +74,54 @@ final class EnvVarStore: ObservableObject {
         let baseURL = libraryURL.appendingPathComponent("MinisChat", isDirectory: true)
         try? FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: true)
         self.fileURL = baseURL.appendingPathComponent("env-vars.json")
-        self.entries = Self.loadEntries(from: fileURL)
-        self.disabledEntryIDs = Self.loadDisabledEntryIDs()
+        if Self.protectedDataAvailable() {
+            self.entries = Self.loadEntries(from: fileURL)
+            self.disabledEntryIDs = Self.loadDisabledEntryIDs()
+            scheduleLegacyRecordCleanupIfNeeded()
+        } else {
+            waitingForProtectedData = true
+            protectedDataObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+                object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.reloadAfterUnlock() }
+            }
+            logger.warning("[EnvVarStore] protected data unavailable at launch; waiting before loading or cleanup")
+            // Close the probe→observer race: first unlock may have completed
+            // just before the notification observer was registered.
+            if Self.protectedDataAvailable() { reloadAfterUnlock() }
+        }
+    }
+
+    /// Class-C sentinel is readable after first unlock even while the phone is
+    /// locked again. UIApplication.isProtectedDataAvailable is stricter and
+    /// would incorrectly defer scheduled/background work on every later lock.
+    nonisolated static func protectedDataAvailable() -> Bool {
+        let url = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("MinisChat/.protected-data-probe")
+        if FileManager.default.fileExists(atPath: url.path) {
+            return (try? Data(contentsOf: url)) != nil
+        }
+        do {
+            try Data([1]).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func reloadAfterUnlock() {
+        guard waitingForProtectedData, Self.protectedDataAvailable() else { return }
+        entries = Self.loadEntries(from: fileURL)
+        disabledEntryIDs = Self.loadDisabledEntryIDs()
+        waitingForProtectedData = false
+        if let observer = protectedDataObserver {
+            NotificationCenter.default.removeObserver(observer)
+            protectedDataObserver = nil
+        }
+        EnvVarRedactor.invalidateCache()
         scheduleLegacyRecordCleanupIfNeeded()
+        logger.info("[EnvVarStore] protected data became readable; entries loaded after first unlock")
     }
 
     // MARK: - Legacy whole-file record cleanup
@@ -129,6 +177,7 @@ final class EnvVarStore: ObservableObject {
 
     /// Reload entries from disk (e.g. after iCloud sync merges new data).
     func reloadFromDisk() {
+        guard !waitingForProtectedData else { return }
         entries = Self.loadEntries(from: fileURL)
         // [T-envvar-redactor-reload-invalidate] The iCloud whole-file merger
         // (CloudSyncEngine.mergeEnvVars) rewrites env-vars.json directly and

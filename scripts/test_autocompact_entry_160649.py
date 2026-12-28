@@ -86,7 +86,7 @@ assert compaction.index(success_tail) > gate_release, 'success tail must follow 
 assert 'compactionQueueBlockedSessionId = sessionId' in compaction, 'failure/cancel must still arm the queue gate (content preserved, no auto-retry)'
 
 # ── 5. 一次性闸门的重武装点：send / resume / retry 均开始新一轮 ──
-for name in ['func send(overrideText: String? = nil)', 'func retry()', 'func resume()']:
+for name in ['func send(overrideText: String? = nil, overrideAttachments: [InputAttachment] = [])', 'func retry()', 'func resume()']:
     body = body_after(vm, name)
     assert 'didCheckAutoCompactOnEntry = false' in body, name + ' must re-arm the entry auto-compact check'
 

@@ -134,7 +134,7 @@ check('clear waiter once and stop shared timer only after the last pending ask',
               'c.resume(returning: json)', 'if !asks.values.contains(where: { $0.state == .pending })',
               'tickTask?.cancel()', 'tickTask = nil') and finish.count('c.resume(') == 1)
 check('Stop dismisses active waits and leaves deferred cards open',
-      re.search(r'func cancel\(\) \{\s*cancelPendingUserAsk\(\)', code(vm))
+      re.search(r'func cancel\(scope: StopScope = \.everything, userInitiated: Bool = true\) \{[\s\S]*?cancelPendingUserAsk\(\)', code(vm))
       and 'UserAskCenter.shared.dismissAllPendingForStop(sessionId: sessionId)' in ext
       and 'if reason == .stopped, ask.isDeferred { continue }' in center)
 check('new composer message supersedes the pending question',

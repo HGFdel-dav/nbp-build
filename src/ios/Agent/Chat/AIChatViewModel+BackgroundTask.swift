@@ -31,6 +31,36 @@ extension AIChatViewModel {
         return userIdx + 1
     }
 
+    /// [T-bgnotif-outcome] This turn's last assistant row in `messages`.
+    /// Queued user bubbles are not sent boundaries; old failures before the
+    /// latest sent user message are never used for a new notification.
+    func currentTurnAssistantMessage() -> ChatMessage? {
+        let rows = messages
+        let index = BackgroundTaskNotificationOutcome.currentTurnAssistantIndex(
+            count: rows.count,
+            isSentUser: { rows[$0].role == .user && !rows[$0].isQueued },
+            isAssistant: { rows[$0].role == .assistant }
+        )
+        return index.map { rows[$0] }
+    }
+
+    private static func isInternalBridgeOnly(_ message: AgentMessage) -> Bool {
+        guard message.role == .assistant else { return false }
+        let raw = message.parts.compactMap { part -> String? in
+            if case .text(let text) = part { return text }
+            return nil
+        }.joined(separator: "\n")
+        return RawMessage.isInternalBridgeText(raw)
+    }
+
+    private static func hasNotificationText(_ message: AgentMessage) -> Bool {
+        let raw = message.parts.compactMap { part -> String? in
+            if case .text(let text) = part { return text }
+            return nil
+        }.joined(separator: "\n")
+        return !MarkdownStripper.plainText(raw).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     // MARK: - Background Task
 
     func beginBackgroundProcessing() {
@@ -64,6 +94,10 @@ extension AIChatViewModel {
             // owner is a separate survival leg, so leave the agent's shell,
             // delay, and continuation alone when that leg is genuinely live.
             if backed {
+                // The agent may continue under the verified audio leg. Preserve
+                // one future terminal notification even though the finite grant
+                // has already been ended by the OS.
+                self.backgroundTaskExpiredWithBacking = true
                 logger.info("[BKA][BGTask] finite grant ended; verified audio backing remains — agent continues")
                 return
             }
@@ -73,6 +107,10 @@ extension AIChatViewModel {
             // retain persisted/in-memory state, and let the existing foreground
             // continuation resume the loop later.
             logger.warning("[BKA][BGTask] finite grant ended without audio backing — suspending agent loop")
+            // No audio backing remains. Suspend instead of cancelling the whole agent:
+            // stop the currently running command so the OS can reclaim us, retain
+            // state, and let the existing foreground continuation resume later.
+            self.backgroundTaskExpiredWithoutBacking = true
             self.backgroundSuspended = true
             BackgroundInterruptionTracker.shared.recordInterruption()
             // [T-session-paused-badge-active-false-positive] The PAUSED badge
@@ -89,6 +127,10 @@ extension AIChatViewModel {
                 }
             }
             self.stopCurrentCommand()
+            // Publish the bounded system pause immediately. The Live Activity
+            // stays in its own existing state until foreground continuation; do
+            // not mark an unfinished run green or change its 16.2+ protocol.
+            self.endBackgroundProcessing(finishLiveActivity: false)
         }
         // [T-ios-bgkeepalive-diag] Only count a grant the OS actually gave
         // us: beginBackgroundTask returns .invalid when the request is refused,
@@ -103,7 +145,7 @@ extension AIChatViewModel {
         startBackgroundStatusTimer()
     }
 
-    func endBackgroundProcessing() {
+    func endBackgroundProcessing(finishLiveActivity: Bool = true) {
         // [T-ios-session-unread-badge / T-ios-unread-dot-reappears] Mark unread
         // when this session finished off-screen and produced NEW content. The
         // red dot means "this session finished and you haven't opened it yet".
@@ -117,7 +159,9 @@ extension AIChatViewModel {
         // session the user already read. Gate on the assistant-turn count
         // actually having grown since we last badged, so only a run that truly
         // produced a new assistant completion re-marks unread.
-        if let sid = sessionId, !sid.isEmpty {
+        // A system-pause notification ends the finite OS grant, not the user
+        // turn. Leave unread/completion badges to the eventual resumed result.
+        if finishLiveActivity, let sid = sessionId, !sid.isEmpty {
             let assistantTurns = agentHistory.reduce(0) { $0 + ($1.role == .assistant ? 1 : 0) }
             let hasNewCompletion = assistantTurns > lastBadgedAssistantTurnCount
             if Self.activeSessionId == sid {
@@ -145,7 +189,11 @@ extension AIChatViewModel {
             }
         }
 
-        guard backgroundTaskID != .invalid else { return }
+        let hadExpiredGrantWithoutBacking = backgroundTaskExpiredWithoutBacking
+        backgroundTaskExpiredWithoutBacking = false
+        let hadExpiredGrantWithBacking = backgroundTaskExpiredWithBacking
+        backgroundTaskExpiredWithBacking = false
+        guard backgroundTaskID != .invalid || hadExpiredGrantWithoutBacking || hadExpiredGrantWithBacking else { return }
         stopBackgroundStatusTimer()
         let remaining = UIApplication.shared.backgroundTimeRemaining
         let remainingStr = remaining > 99999 ? "unlimited" : String(format: "%.1fs", remaining)
@@ -158,97 +206,92 @@ extension AIChatViewModel {
         do {
             let sid = sessionId ?? ""
             let wasBackground = UIApplication.shared.applicationState != .active
-            let hasError = messages.last?.error != nil || errorMessage != nil
+            let systemInterrupted = hadExpiredGrantWithoutBacking
+            let turnError = currentTurnAssistantMessage()?.error
+            let userStopped = backgroundNotificationUserStopped
+            backgroundNotificationUserStopped = false
+            let turnStart = Self.currentTurnStartIndex(in: agentHistory)
+            let allAssistantTurns = agentHistory[min(turnStart, agentHistory.count)...].filter { $0.role == .assistant }
+            let assistantTurns = allAssistantTurns.filter { !Self.isInternalBridgeOnly($0) }
+            let hasInternalBridge = assistantTurns.count != allAssistantTurns.count
+            let hasCurrentTurnText = assistantTurns.contains(where: Self.hasNotificationText)
+            let internalBridgeInterrupted = hasInternalBridge && !hasCurrentTurnText
+            let outcome = BackgroundTaskNotificationOutcome.decide(
+                systemInterrupted: systemInterrupted,
+                turnError: turnError,
+                errorMessage: errorMessage,
+                canResume: canResume,
+                userStopped: userStopped,
+                internalBridgeInterrupted: internalBridgeInterrupted
+            )
+            logger.info("[BackgroundNotification] outcome=\(outcome) systemInterrupted=\(systemInterrupted) turnError=\(turnError != nil) errorMessage=\(self.errorMessage != nil) canResume=\(self.canResume) userStopped=\(userStopped) session=\(sid)")
+
+            func textFromTurn(_ msg: AgentMessage) -> String {
+                let raw = msg.parts.compactMap { part -> String? in
+                    if case .text(let text) = part { return text }
+                    return nil
+                }.joined(separator: "\n")
+                return MarkdownStripper.plainText(raw)
+            }
+            func hasToolUse(_ msg: AgentMessage) -> Bool {
+                msg.parts.contains { if case .toolUse = $0 { return true }; return false }
+            }
+
+            // Do not log reply text: notification privacy applies to diagnostics too.
+            for (idx, msg) in assistantTurns.enumerated() {
+                logger.info("[BackgroundNotification] agentTurns[\(idx)] hasToolUse=\(hasToolUse(msg)) textLen=\(textFromTurn(msg).count)")
+            }
+
             let responseSummary: String = {
-                // [T-bgnotif-current-turn] GH#263. Only THIS turn's replies are
-                // candidates. The search used to span the whole history, so a
-                // turn that failed with no text fell back to the PREVIOUS
-                // turn's reply — a lock-screen banner showing a complete answer
-                // while the bubble said "Model returned an empty response".
-                let turnStart = Self.currentTurnStartIndex(in: agentHistory)
-                let allAssistantTurns = agentHistory[min(turnStart, agentHistory.count)...].filter { $0.role == .assistant }
-                logger.verbose("[BackgroundNotification] building responseSummary from agentHistory: totalMsgs=\(agentHistory.count) turnStart=\(turnStart) assistantTurns=\(allAssistantTurns.count) wasBackground=\(wasBackground) hasError=\(hasError)")
-
-                func textFromTurn(_ msg: AgentMessage) -> String {
-                    let raw = msg.parts.compactMap { part -> String? in
-                        if case .text(let t) = part { return t }
-                        return nil
-                    }.joined(separator: "\n")
-                    return MarkdownStripper.plainText(raw)
-                }
-
-                func hasToolUse(_ msg: AgentMessage) -> Bool {
-                    msg.parts.contains { if case .toolUse = $0 { return true }; return false }
-                }
-
-                // [T-bgnotif-internal-text-leak] Never let a model-facing string
-                // become the notification body.
-                //
-                // The internal "bridge" turn inserted when a queued user message
-                // interrupts a tool loop is role=.assistant, a single .text part,
-                // and has NO toolUse — i.e. it is precisely what the
-                // "last pure-text turn" preference below looks for. It shipped to
-                // a user's lock screen verbatim ("(Interrupted mid-task by a new
-                // user message. Decide based on the new message…"), which is an
-                // instruction addressed to the model, not a summary of anything.
-                //
-                // The chat UI already hides these rows (ChatModels.isInternalBridge,
-                // CollectionViewMessageListV3, Persistence), but every one of those
-                // filters is on RawMessage/ChatMessage. This path reads
-                // `agentHistory` (AgentMessage), so it inherited none of them.
-                // Filter here rather than at each `last(where:)` so any future
-                // selection strategy added below is covered by construction.
-                func isInternalOnly(_ msg: AgentMessage) -> Bool {
-                    let raw = msg.parts.compactMap { part -> String? in
-                        if case .text(let t) = part { return t }
-                        return nil
-                    }.joined(separator: "\n")
-                    return RawMessage.isInternalBridgeText(raw)
-                }
-
-                let assistantTurns = allAssistantTurns.filter { !isInternalOnly($0) }
-                if assistantTurns.count != allAssistantTurns.count {
-                    logger.info("[BackgroundNotification] filtered \(allAssistantTurns.count - assistantTurns.count) internal-only turn(s) out of summary candidates")
-                }
-
-                for (idx, msg) in assistantTurns.enumerated() {
-                    let hasTools = hasToolUse(msg)
-                    let txt = textFromTurn(msg)
-                    let preview = String(txt.prefix(20)).replacingOccurrences(of: "\n", with: "↵")
-                    logger.info("[BackgroundNotification] agentTurns[\(idx)] hasToolUse=\(hasTools) textLen=\(txt.count) textPreview=\(preview.debugDescription)")
+                switch outcome {
+                case .userStopped:
+                    return AppLocalized("Task stopped by you.")
+                case .interrupted:
+                    if internalBridgeInterrupted {
+                        return AppLocalized("Task interrupted by a new message. Open the session to continue.")
+                    }
+                    return AppLocalized("Task paused. Open the session to continue.")
+                case .failed:
+                    if let error = (turnError ?? errorMessage)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
+                        return String(error.prefix(200))
+                    }
+                    return AppLocalized("Task failed.")
+                case .completed:
+                    break
                 }
 
                 if let pure = assistantTurns.last(where: { !hasToolUse($0) }) {
-                    let t = textFromTurn(pure)
-                    if !t.isEmpty {
-                        logger.info("[BackgroundNotification] source=pure-text-turn(agentHistory) first20=\(String(t.prefix(20)).debugDescription)")
-                        return String(t.prefix(200))
-                    }
+                    let text = textFromTurn(pure)
+                    if !text.isEmpty { return String(text.prefix(200)) }
                 }
                 if let any = assistantTurns.last(where: { !textFromTurn($0).isEmpty }) {
-                    let t = textFromTurn(any)
-                    logger.info("[BackgroundNotification] source=any-text-turn(agentHistory) first20=\(String(t.prefix(20)).debugDescription)")
-                    return String(t.prefix(200))
+                    return String(textFromTurn(any).prefix(200))
                 }
-                // No text this turn. A failed turn says why (the title already
-                // carries ❌) instead of claiming completion.
-                if hasError, let err = (messages.last?.error ?? errorMessage)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
-                    logger.info("[BackgroundNotification] source=turn-error")
-                    return String(err.prefix(200))
-                }
-                // No usable assistant text. If the only thing this turn produced
-                // was an internal bridge, the task did not finish — it was
-                // interrupted by a queued user message — so say that in the
-                // user's own terms instead of claiming completion.
-                if allAssistantTurns.contains(where: { isInternalOnly($0) }) {
-                    logger.info("[BackgroundNotification] source=fallback-interrupted")
-                    return AppLocalized("Task interrupted by a new message. Open the session to continue.")
-                }
-                logger.info("[BackgroundNotification] source=fallback")
                 return AppLocalized("Task completed.")
             }()
-            logger.info("[BackgroundNotification] responseSummary ready length=\(responseSummary.count) first20=\(String(responseSummary.prefix(20)).debugDescription) wasBackground=\(wasBackground)")
+            let liveActivitySummary: String = {
+                // ActivityKit retains its separate legacy completion API in this
+                // iOS-15.5-compatible slice. Keep its pre-existing text/error
+                // summary independent from the four-state local notification.
+                if let pure = assistantTurns.last(where: { !hasToolUse($0) }) {
+                    let text = textFromTurn(pure)
+                    if !text.isEmpty { return String(text.prefix(200)) }
+                }
+                if let any = assistantTurns.last(where: { !textFromTurn($0).isEmpty }) {
+                    return String(textFromTurn(any).prefix(200))
+                }
+                if let error = (turnError ?? errorMessage)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
+                    return String(error.prefix(200))
+                }
+                if hasInternalBridge {
+                    return AppLocalized("Task interrupted by a new message. Open the session to continue.")
+                }
+                return AppLocalized("Task completed.")
+            }()
+            logger.info("[BackgroundNotification] liveActivitySummary retained separately length=\(liveActivitySummary.count) outcome=\(outcome)")
+            logger.info("[BackgroundNotification] responseSummary ready length=\(responseSummary.count) wasBackground=\(wasBackground) outcome=\(outcome)")
             let fallbackTitle = messages.first(where: { $0.role == .user })?.content.prefix(60).description ?? "Agent task"
             let bgTaskID = backgroundTaskID
             backgroundTaskID = .invalid
@@ -297,31 +340,41 @@ extension AIChatViewModel {
                 .filter { $0 != sid }
             logger.info("[BKA][BGTask] otherActive=\(otherActive.count) ids=[\(otherActive.map { $0.prefix(8) }.joined(separator: ","))] before Task")
             Task {
-                if otherActive.isEmpty {
-                    await AgentLiveActivityManager.shared.finishActivity(
-                        lastMessages: sid.isEmpty ? [:] : [sid: responseSummary]
-                    )
+                if finishLiveActivity {
+                    if otherActive.isEmpty {
+                        await AgentLiveActivityManager.shared.finishActivity(
+                            lastMessages: sid.isEmpty ? [:] : [sid: liveActivitySummary]
+                        )
+                    } else {
+                        AgentLiveActivityManager.shared.markSessionCompleted(
+                            sessionId: sid,
+                            lastMessage: liveActivitySummary
+                        )
+                    }
                 } else {
-                    AgentLiveActivityManager.shared.markSessionCompleted(
-                        sessionId: sid,
-                        lastMessage: responseSummary
-                    )
+                    logger.info("[BackgroundNotification] Live Activity completion deferred for system pause; keep its existing in-flight state")
                 }
                 let sessionTitle: String
-                if let session = await ChatStore.shared.getSession(sid),
-                   let t = session.title, !t.isEmpty {
+                if systemInterrupted {
+                    // Use the in-memory title immediately in the expiry handler;
+                    // do not park behind a ChatStore await when iOS may suspend us.
+                    sessionTitle = fallbackTitle
+                } else if let session = await ChatStore.shared.getSession(sid),
+                          let t = session.title, !t.isEmpty {
                     sessionTitle = t
                 } else {
                     sessionTitle = fallbackTitle
                 }
                 if !suppressGenericNotification {
                     BackgroundKeepAliveManager.shared.postBackgroundTaskNotification(
-                        sessionTitle: sessionTitle, responseSummary: responseSummary, sessionId: sid, isError: hasError, wasBackground: wasBackground
+                        sessionTitle: sessionTitle, responseSummary: responseSummary, sessionId: sid, outcome: outcome, wasBackground: wasBackground
                     )
                 }
                 await MainActor.run {
-                    // Bookkeeping was already decremented synchronously above.
-                    UIApplication.shared.endBackgroundTask(bgTaskID)
+                    // The expired identifier was ended in its expiration handler.
+                    if bgTaskID != .invalid {
+                        UIApplication.shared.endBackgroundTask(bgTaskID)
+                    }
                 }
             }
         }
@@ -486,6 +539,7 @@ extension AIChatViewModel {
         if UIApplication.shared.applicationState == .active {
             logger.info("[Background] App already active — resuming immediately")
             backgroundSuspended = false
+            backgroundTaskExpiredWithoutBacking = false
             beginBackgroundProcessing()
             return
         }
@@ -512,6 +566,7 @@ extension AIChatViewModel {
                 guard let self else { return }
                 logger.info("[Background] Foreground notification — resuming agent loop")
                 self.backgroundSuspended = false
+                self.backgroundTaskExpiredWithoutBacking = false
                 // Re-register a background task for the continued work
                 self.beginBackgroundProcessing()
                 if let c = self.foregroundContinuation {
@@ -538,6 +593,7 @@ extension AIChatViewModel {
             if UIApplication.shared.applicationState != .background {
                 logger.warning("[Background] App left .background before observer registration — resuming immediately (missed willEnterForeground)")
                 self.backgroundSuspended = false
+                self.backgroundTaskExpiredWithoutBacking = false
                 self.beginBackgroundProcessing()
                 if let c = self.foregroundContinuation {
                     self.foregroundContinuation = nil
@@ -575,9 +631,13 @@ extension AIChatViewModel {
             coordinateX: nil, coordinateY: nil, direction: nil, amount: nil,
             script: nil, userAgent: nil, maxDepth: nil, tabId: nil
         )
-        if let result = try? await browserTabPool.execute(action: screenshotInput, owner: sessionId),
+        let imageOwner = sessionId
+        if let result = try? await browserTabPool.execute(action: screenshotInput, owner: imageOwner),
            let b64 = result.base64Image,
            let data = Data(base64Encoded: b64) {
+            let prepared = await AttachmentImageCodec.modelImage(data,
+                maxBytes: Self.rawBytesForBase64Budget(Self.kPerImageMaxBytes))
+            guard !Task.isCancelled, !userDidCancel, imageOwner == sessionId else { return }
             // Persist the takeover screenshot the same way browser_use
             // does so request-level budget elision can point the model
             // back at it via read_image.
@@ -592,10 +652,15 @@ extension AIChatViewModel {
 
             // Inject a user message with the takeover screenshot so the model sees the current state
             let takeoverNote = "[Browser takeover] The user manually operated the browser. Here is a screenshot of the current browser state after their interaction."
-            let msg = AgentMessage(role: .user, parts: [
-                .text(takeoverNote),
-                .imageData(data: data, mimeType: "image/jpeg", linuxPath: linuxPath)
-            ])
+            let msg: AgentMessage
+            if let image = prepared.data, let mime = prepared.mimeType {
+                msg = AgentMessage(role: .user, parts: [
+                    .text(takeoverNote), .imageData(data: image, mimeType: mime, linuxPath: linuxPath)
+                ])
+            } else {
+                let note = ModelImageGate.failurePlaceholder(reason: prepared.reason, linuxPath: linuxPath)
+                msg = AgentMessage(role: .user, parts: [.text("[Browser takeover] User operated the browser. " + note)])
+            }
             agentHistory.append(msg)
         }
     }
@@ -682,8 +747,10 @@ extension AIChatViewModel {
         // here because runningCommandPids was empty. Bail only when NONE apply,
         // so random taps don't poison the flag for a future real invocation.
         let browserLoading = browserTabPool.hasLoadingTab
-        guard !runningCommandPids.isEmpty || toolDelayWaitActive || browserLoading else { return }
+        guard !runningCommandPids.isEmpty || toolDelayWaitActive || browserLoading
+                || MinisOpenURLBroker.shared.hasRunningPreviews(for: self) else { return }
         commandCancelledByUser = true
+        MinisOpenURLBroker.shared.cancelRunningPreviews(for: self)
         // Stop any in-flight browser page loads. stopLoading() resolves the
         // manager's navigationContinuation, so the awaited browserTabPool
         // .execute(action:) returns and the hung tool call completes.

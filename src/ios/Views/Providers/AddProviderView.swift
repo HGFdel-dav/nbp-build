@@ -152,6 +152,14 @@ struct AddProviderView: View {
     /// re-touching the provider type silently overwrote whatever they
     /// had typed.
     @State private var labelEdited = false
+    // Mark actual edits even if the first prefill happened before the field appeared.
+    private var editableLabel: Binding<String> {
+        Binding(get: { labelInput }, set: { value in
+            guard value != labelInput else { return }
+            labelEdited = true
+            labelInput = value
+        })
+    }
     /// [T-provider-label-stale-type] True for the duration of a programmatic
     /// `labelInput` seed, so the field's `onChange` can tell our own write from
     /// the user typing. Without it the seed marked the label user-edited and
@@ -165,6 +173,8 @@ struct AddProviderView: View {
     /// title, supplied by the step that opened it. Nil means "the provider type
     /// is the vendor", and the title falls back to `selectedType.displayName`.
     @State private var configuringVendorName: String?
+    @State private var activeTemplateId: String?
+    @State private var templateSelection: ProviderTemplate.Selection?
     @State private var customBaseURLInput = ""
     @State private var appendV1SuffixInput = true
     @State private var chatAPIFormatMode: ProviderChatAPIMode = .automatic
@@ -546,6 +556,7 @@ struct AddProviderView: View {
             }
         }
 
+        templateSections
         voiceProviderSection
 
         Section {
@@ -578,6 +589,235 @@ struct AddProviderView: View {
 
     /// Voice-specialised vendor templates. Tapping one preseeds the standard
     /// add-provider flow (underlying type + base URL) and jumps to the key step.
+    @ViewBuilder
+    private var templateSections: some View {
+        ForEach(ProviderTemplate.Group.allCases, id: \.self) { group in
+            let rows = ProviderTemplate.all.filter { $0.group == group }
+            if !rows.isEmpty {
+                Section {
+                    ForEach(rows) { template in
+                        let kind: ProviderTemplate.Kind = template.kinds.contains(.chat) ? .chat : .voice
+                        templateRow(template, kind: kind, subtitle: templateSubtitle(template))
+                    }
+                } header: {
+                    Text(templateGroupTitle(group))
+                } footer: {
+                    if group == .cloud {
+                        Text("The provider type and base URL are prefilled; region, plan and protocol can be changed on the next screen.")
+                    }
+                }
+            }
+        }
+    }
+
+    private func templateGroupTitle(_ group: ProviderTemplate.Group) -> String {
+        switch group {
+        case .cloud: return AppLocalized("Cloud Providers", comment: "Provider template section")
+        case .local: return AppLocalized("Local Servers", comment: "Provider template section")
+        }
+    }
+
+    /// What the row offers beyond the name: regions, plans, protocols.
+    private func templateSubtitle(_ t: ProviderTemplate) -> String {
+        if t.noKey { return AppLocalized("No API key needed", comment: "Provider template subtitle") }
+        // A voice-only vendor: its capability ("Speech synthesis (TTS)", ...).
+        if !t.kinds.contains(.chat) { return t.voiceTemplate?.capability ?? "" }
+        let chat = t.endpoints.filter { $0.kind == .chat }
+        var parts: [String] = []
+        let regions = ProviderTemplate.Region.allCases.filter { r in chat.contains { $0.region == r } }
+        if regions.count > 1 { parts.append(regions.map(ProviderTemplate.regionTitle).joined(separator: " / ")) }
+        let plans = ProviderTemplate.Plan.allCases.filter { p in chat.contains { $0.plan == p } }
+        if plans.count > 1 {
+            parts.append(plans.map { p in ProviderTemplate.planTitle(p, label: chat.first { $0.plan == p }?.planLabel) }
+                .joined(separator: " / "))
+        }
+        let types = [ProviderType.openAI, .anthropic].filter { t in chat.contains { $0.providerType == t } }
+        parts.append(types.map { $0 == .anthropic ? "Anthropic" : "OpenAI" }.joined(separator: " / "))
+        if t.kinds.contains(.voice) { parts.append(AppLocalized("Voice")) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func templateRow(_ template: ProviderTemplate, kind: ProviderTemplate.Kind, subtitle: String) -> some View {
+        Button {
+            applyTemplate(template, kind: kind)
+        } label: {
+            HStack(spacing: 12) {
+                templateIcon(template, kind: kind)
+                    .frame(width: 32, height: 32)
+                    .background(template.tint.color.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(template.displayName)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color(UIColor.label))
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    /// Voice rows keep their symbol; chat rows show the vendor's initials
+    /// (no vendor logos ship with the app).
+    @ViewBuilder
+    private func templateIcon(_ template: ProviderTemplate, kind: ProviderTemplate.Kind) -> some View {
+        if let mono = template.monogram, kind == .chat {
+            Text(mono)
+                .font(.system(size: mono.count > 1 ? 13 : 16, weight: .bold, design: .rounded))
+                .foregroundStyle(template.tint.color)
+        } else {
+            Image(systemName: template.symbol ?? "server.rack")
+                .font(.body)
+                .foregroundStyle(template.tint.color)
+        }
+    }
+
+    /// Picks the default region of a vendor with two sites (not the list order).
+    static var prefersChinese: Bool {
+        (AppBundle.current.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "").hasPrefix("zh")
+    }
+
+    private var activeTemplate: ProviderTemplate? {
+        activeTemplateId.flatMap { id in ProviderTemplate.all.first { $0.id == id } }
+    }
+
+    /// Preseed the flow from a template: pick the endpoint the template
+    /// prefers for `kind`, prefill type / base URL / "/v1" / label, and advance
+    /// straight to the configure step (as the voice templates always did).
+    private func applyTemplate(_ template: ProviderTemplate, kind: ProviderTemplate.Kind) {
+        guard let selection = template.settle(nil, kind: kind, preferChina: Self.prefersChinese) else { return }
+        apiKeyInput = ""
+        showApiKeyPlaintext = false
+        chatAPIFormatMode = .automatic
+        responsesCompatibilityMode = .legacy
+        activeTemplateId = template.id
+        templateSelection = selection
+        applyTemplateEndpoint(template, selection)
+        selectedCredential = .apiKey
+        // [T-ios-voice-provider-title] This is the one place that knows which
+        // vendor was tapped — the provider type is only the protocol it
+        // speaks. Hand the name to the configure step rather than letting it
+        // guess from the type.
+        configuringVendorName = template.displayName
+    }
+
+    /// Writes the chosen endpoint into the ordinary form fields. Called again
+    /// whenever a picker in the template section changes; the label follows
+    /// only while the user has not edited it.
+    private func applyTemplateEndpoint(_ template: ProviderTemplate, _ selection: ProviderTemplate.Selection) {
+        guard let endpoint = template.endpoint(for: selection) else { return }
+        selectedType = endpoint.providerType
+        customBaseURLInput = endpoint.baseURL
+        appendV1SuffixInput = endpoint.appendV1
+        // Regular OpenAI presets default to the local Automatic mode. Keep an explicit
+        // Responses/Chat choice while switching between OpenAI-compatible sites.
+        if endpoint.kind == .voice || endpoint.providerType != .openAI {
+            chatAPIFormatMode = .automatic
+            responsesCompatibilityMode = .legacy
+        }
+        // Voice endpoints keep the voice-template form: no "/v1" switch and no
+        // API format picker.
+        enteredViaVoiceTemplate = endpoint.kind == .voice
+        if !labelEdited {
+            let label = template.instanceLabel(for: endpoint)
+            if label != labelInput {
+                isSeedingLabel = true
+                labelInput = label
+            }
+        }
+    }
+
+    /// One picker changed: keep the other choices where the vendor still
+    /// offers them, and re-apply.
+    private func updateTemplateSelection(_ change: (inout ProviderTemplate.Selection) -> Void) {
+        guard let template = activeTemplate, var wanted = templateSelection else { return }
+        change(&wanted)
+        guard let settled = template.settle(wanted, kind: wanted.kind, preferChina: Self.prefersChinese) else { return }
+        if URL(string: customBaseURLInput)?.host?.lowercased() != template.endpoint(for: settled).flatMap({ URL(string: $0.baseURL)?.host?.lowercased() }) {
+            // Never carry a credential across a host change made by a preset.
+            apiKeyInput = ""
+            showApiKeyPlaintext = false
+        }
+        templateSelection = settled
+        applyTemplateEndpoint(template, settled)
+    }
+
+    /// The configure step's choices for a template, each shown only when the
+    /// vendor offers more than one.
+    @ViewBuilder
+    private var templateEndpointSection: some View {
+        if let template = activeTemplate, let sel = templateSelection {
+            let kinds = template.kinds
+            let regions = template.regions(for: sel.kind)
+            let plans = template.plans(for: sel.kind, region: sel.region)
+            let types = template.protocols(for: sel.kind, region: sel.region, plan: sel.plan)
+            let endpoint = template.endpoint(for: sel)
+            if kinds.count > 1 || regions.count > 1 || plans.count > 1 || types.count > 1
+                || template.note != nil || endpoint?.note != nil {
+                Section {
+                    if kinds.count > 1 {
+                        Picker(AppLocalized("Use", comment: "Provider template picker"), selection: Binding(
+                            get: { sel.kind },
+                            set: { k in updateTemplateSelection { $0.kind = k } })) {
+                            ForEach(kinds, id: \.self) { Text(ProviderTemplate.kindTitle($0)).tag($0) }
+                        }
+                    }
+                    if regions.count > 1 {
+                        Picker(AppLocalized("Region", comment: "Provider template picker"), selection: Binding(
+                            get: { sel.region ?? regions[0] },
+                            set: { r in updateTemplateSelection { $0.region = r } })) {
+                            ForEach(regions, id: \.self) { Text(ProviderTemplate.regionTitle($0)).tag($0) }
+                        }
+                    }
+                    if plans.count > 1 {
+                        Picker(AppLocalized("Plan", comment: "Provider template picker"), selection: Binding(
+                            get: { sel.plan },
+                            set: { p in updateTemplateSelection { $0.plan = p } })) {
+                            ForEach(plans, id: \.self) { p in
+                                Text(ProviderTemplate.planTitle(p, label: template.endpoints.first {
+                                    $0.kind == sel.kind && $0.region == sel.region && $0.plan == p }?.planLabel)).tag(p)
+                            }
+                        }
+                    }
+                    if types.count > 1 {
+                        Picker(AppLocalized("Protocol", comment: "Provider template picker"), selection: Binding(
+                            get: { sel.providerType },
+                            set: { t in updateTemplateSelection { $0.providerType = t } })) {
+                            ForEach(types, id: \.self) { Text(ProviderTemplate.protocolTitle($0)).tag($0) }
+                        }
+                    }
+                } header: {
+                    Text(template.displayName)
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let note = endpoint?.note ?? (sel.kind == .chat ? template.note : nil) {
+                            Text(note)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// "Get an API key" for the chosen template endpoint.
+    private var templateKeyApplyURL: URL? {
+        guard let template = activeTemplate, let sel = templateSelection,
+              let endpoint = template.endpoint(for: sel),
+              let s = template.keyApplyURL(for: endpoint) else { return nil }
+        return URL(string: s)
+    }
+
+    /// A local server template (Ollama, LM Studio): no key field at all.
+    private var templateNeedsNoKey: Bool { activeTemplate?.noKey == true }
+
     @ViewBuilder
     private var voiceProviderSection: some View {
         let templates = VoiceProviderTemplate.all
@@ -690,8 +930,9 @@ struct AddProviderView: View {
 
     private var configureSection: some View {
         Group {
+            templateEndpointSection
             Section("Label") {
-                TextField("Provider label", text: $labelInput)
+                TextField("Provider label", text: editableLabel)
                     // [T-provider-label-keyboard] Declare the keyboard EXPLICITLY.
                     // A TextField that sets no keyboardType does not get a
                     // guaranteed default — UIKit reuses the type from the input
@@ -769,7 +1010,8 @@ struct AddProviderView: View {
 
     private var apiKeySection: some View {
         Group {
-            Section {
+            if !templateNeedsNoKey {
+                Section {
                     HStack {
                         if showApiKeyPlaintext {
                             TextField(keyPlaceholder, text: $apiKeyInput)
@@ -819,8 +1061,24 @@ struct AddProviderView: View {
                 } header: {
                     Text("API Key")
                 } footer: {
-                    Text("Your key is stored securely in the iOS Keychain and never leaves the device.")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Your key is stored securely in the iOS Keychain and never leaves the device.")
+                        // [FEAT-261105-16] How to get a key for this vendor, in one line.
+                        if let guide = activeTemplate?.keyGuide {
+                            Text(guide.text)
+                        }
+                        // [FEAT-261104-08] Where the chosen template's keys are made;
+                        // follows the chosen site / plan.
+                        if let url = templateKeyApplyURL {
+                            Link(destination: url) {
+                                Label(AppLocalized("Get an API Key", comment: "Provider template key link"),
+                                      systemImage: "arrow.up.right.square")
+                            }
+                            .font(.caption)
+                        }
+                    }
                 }
+            }
 
             if selectedType != .antigravity {
                 customBaseURLSection
@@ -1055,7 +1313,11 @@ struct AddProviderView: View {
         let trimmedBase = customBaseURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
         // [T-empty-key-compat-endpoints] Empty key is allowed for third-party
         // compatible endpoints (see emptyKeyAllowedForCurrentInput).
-        guard !trimmedKey.isEmpty || emptyKeyAllowedForCurrentInput else { return }
+        guard !isSaving, !trimmedKey.isEmpty || emptyKeyAllowedForCurrentInput else { return }
+        guard activeTemplateId == nil || !trimmedBase.isEmpty else {
+            errorMessage = AppLocalized("API Base URL")
+            return
+        }
 
         // Keep the stored provider family consistent for explicitly fixed modes.
         // Automatic stays OpenAI-compatible; learning never rewrites providerType.
@@ -1189,7 +1451,13 @@ struct AddProviderView: View {
         // Voice-template entry skipped the credential step, so Back returns
         // all the way to the type list (and clears the prefilled fields) rather
         // than dropping the user onto a credential picker they never saw.
-        if enteredViaVoiceTemplate {
+        if enteredViaVoiceTemplate || activeTemplateId != nil {
+            activeTemplateId = nil
+            templateSelection = nil
+            isSeedingLabel = false
+            showApiKeyPlaintext = false
+            chatAPIFormatMode = .automatic
+            responsesCompatibilityMode = .legacy
             enteredViaVoiceTemplate = false
             configuringVendorName = nil
             selectedType = nil

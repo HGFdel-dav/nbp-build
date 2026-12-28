@@ -87,6 +87,34 @@ private let logger = AppLogger(category: "ScheduledOffload")
             return error("--prompt required (except for rerun target)")
         }
 
+        // ── Preset first step [T-scheduled-preset-tool] ──────────────────
+        let hasGenericPresetFlag = (args["preset_api_present"] as? Bool) ?? false
+        let toolName = args["tool"] as? String
+        let toolArgs = args["tool_args"] as? String
+        if hasGenericPresetFlag && toolName == nil && toolArgs == nil {
+            return error("--tool/--tool-args requires a nonempty value")
+        }
+        let timeoutSeconds: Double?
+        if let raw = args["command_timeout"] as? String {
+            guard let parsed = ScheduledJobRunner.parseDuration(raw) else {
+                return error("--command-timeout must be a duration like 90s, 2m, 1h")
+            }
+            timeoutSeconds = parsed
+        } else {
+            timeoutSeconds = nil
+        }
+        let presetToolCall: ScheduledPresetToolCall?
+        switch ScheduledPresetToolCall.fromCLI(command: args["command"] as? String,
+                                                timeoutSeconds: timeoutSeconds,
+                                                tool: toolName,
+                                                toolArgs: toolArgs) {
+        case .success(let preset): presetToolCall = preset
+        case .failure(let failure): return error(failure.message)
+        }
+        if presetToolCall != nil, case .rerun = target {
+            return error("a preset tool cannot be used with --target rerun (it replays an existing message)")
+        }
+
         // ── Trigger (explicit --trigger, else inferred from the given args) ──
         let triggerRaw = str("trigger")?.lowercased()
             ?? (str("after") != nil ? "once"
@@ -134,6 +162,7 @@ private let logger = AppLogger(category: "ScheduledOffload")
                 trigger = .once(after: next.timeIntervalSinceNow)
                 return finishCreate(prompt: prompt, label: label, trigger: trigger, target: target,
                                     modelEntryId: modelEntryId, thinkingLevel: thinkingLevel,
+                                    presetToolCall: presetToolCall,
                                     creatorSessionId: callerSid, disabled: disabled)
             case "daily": days = Set(1...7)
             case "weekdays": days = Set(2...6)
@@ -155,11 +184,13 @@ private let logger = AppLogger(category: "ScheduledOffload")
         }
         return finishCreate(prompt: prompt, label: label, trigger: trigger, target: target,
                             modelEntryId: modelEntryId, thinkingLevel: thinkingLevel,
-                                    creatorSessionId: callerSid, disabled: disabled)
+                            presetToolCall: presetToolCall,
+                            creatorSessionId: callerSid, disabled: disabled)
     }
 
     private static func finishCreate(prompt: String, label: String?, trigger: AgentJobTrigger,
                                      target: AgentJobTarget, modelEntryId: String?, thinkingLevel: ThinkingLevel?,
+                                     presetToolCall: ScheduledPresetToolCall?,
                                      creatorSessionId: String?, disabled: Bool) -> NSDictionary {
         onMain {
             let registry = AgentJobRegistry.shared
@@ -171,6 +202,7 @@ private let logger = AppLogger(category: "ScheduledOffload")
                                         origin: .cli, trigger: trigger, target: target, prompt: prompt)
             job.modelEntryId = modelEntryId
             job.thinkingLevel = thinkingLevel
+            job.presetToolCall = presetToolCall
             // [T-scheduled-session-ownership] The conversation that ran the CLI.
             job.creatorSessionId = creatorSessionId
             job.isEnabled = !disabled

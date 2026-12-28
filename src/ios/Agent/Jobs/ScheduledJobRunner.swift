@@ -111,6 +111,18 @@ enum ScheduledJobRunner {
     /// `run --id`: fire regardless of the trigger, off-schedule. The armed
     /// timer (if any) keeps its own cadence.
     static func fireNow(_ job: AgentJob) async -> [String: Any] {
+        if case .childOfCurrent(let parent, _) = job.target,
+           AgentToolSwitch.agents.isEnabled, job.state == .pending,
+           !AgentJobRegistry.shared.hasSlot(parent: parent) {
+            // A manual CLI call must not be held open for a busy parent.
+            // fire() keeps the existing exclusive persistence claim, including
+            // throughout the wait, so a second manual call cannot fire twice.
+            Task { @MainActor in
+                _ = await fire(job, manual: true)
+                ScheduledJobStore.shared.saveNow()
+            }
+            return ["fired": false, "deferred": true, "session_id": NSNull()]
+        }
         let sid = await fire(job, manual: true)
         ScheduledJobStore.shared.saveNow()
         return ["fired": sid != nil, "session_id": sid ?? NSNull()]
@@ -161,7 +173,8 @@ enum ScheduledJobRunner {
             await vm.loadSession()
             vm.sessionSource = sourceTag
             guard eligible() else { return nil }
-            let outcome = vm.submitProgrammaticPrompt(text, origin: .job(jobId: job.id), silent: true)
+            let outcome = vm.submitProgrammaticPrompt(text, origin: .job(jobId: job.id), silent: true,
+                                                      presetToolCall: presetFor(job))
             logger.info("[Sched] FIRE \(job.logLabel) → new session \(session.id.prefix(8)) outcome=\(String(describing: outcome))")
             if case .rejected = outcome { registry.recordFire(job.id, sessionId: session.id, ok: false) }
             else { registry.recordFire(job.id, sessionId: session.id, ok: true) }
@@ -177,7 +190,8 @@ enum ScheduledJobRunner {
             if fresh || vm.messages.isEmpty { await vm.loadSession() }
             applyThinkingLevel(job, sessionId: sid, entry: vm.resolveCurrentEntry())
             guard eligible() else { return nil }
-            let outcome = vm.submitProgrammaticPrompt(text, origin: .job(jobId: job.id), silent: true)
+            let outcome = vm.submitProgrammaticPrompt(text, origin: .job(jobId: job.id), silent: true,
+                                                      presetToolCall: presetFor(job))
             logger.info("[Sched] FIRE \(job.logLabel) → follow-up \(sid.prefix(8)) outcome=\(String(describing: outcome))")
             if case .rejected = outcome { registry.recordFire(job.id, sessionId: sid, ok: false) }
             else { registry.recordFire(job.id, sessionId: sid, ok: true) }
@@ -204,9 +218,18 @@ enum ScheduledJobRunner {
                 registry.recordFire(job.id, sessionId: nil, ok: false)
                 return nil
             }
+            // Only scheduled children consume a sub-agent slot. Do not gate
+            // regular follow-ups, reruns or new conversations on this queue.
+            while !registry.hasSlot(parent: parentSid) {
+                do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return nil }
+                guard eligible(), AgentToolSwitch.agents.isEnabled else { return nil }
+            }
+            guard eligible(), let slot = registry.reserve(parent: parentSid, tool: "sched:" + job.id) else { return nil }
+            defer { registry.release(slot) }
+            guard await ChatStore.shared.sessionExists(id: parentSid), eligible(), registry.holds(slot) else { return nil }
             let (parentVM, parentFresh) = ViewModelCache.shared.getOrCreate(for: parentSid)
             if parentFresh { await parentVM.loadSession() }
-            guard eligible() else { return nil }
+            guard eligible(), registry.holds(slot), AgentToolSwitch.agents.isEnabled else { return nil }
             guard let resolution = SubAgentModelResolver.resolve(subAgent: nil, parent: parentVM) else {
                 logger.warning("[Sched] fire \(job.id.prefix(8)): parent has no model")
                 registry.recordFire(job.id, sessionId: nil, ok: false)
@@ -221,7 +244,7 @@ enum ScheduledJobRunner {
             ProviderConfigStore.shared.setBinding(
                 SessionModelBinding(sessionId: session.id, primarySource: resolution.source), for: session.id)
             applyThinkingLevel(job, sessionId: session.id, entry: resolution.entry)
-            let (child, _) = ViewModelCache.shared.getOrCreate(for: session.id)
+            let (child, _) = ViewModelCache.shared.getOrCreate(for: session.id, kind: .child)
             await child.loadSession()
             child.sessionSource = sourceTag
             child.helperConfig = HelperConfig(parentSessionId: parentSid, parentToolUseId: "",
@@ -235,8 +258,12 @@ enum ScheduledJobRunner {
             // the job carries its identity so the completion callback and
             // the transcript page still say what it ran on.
             job.modelIdentity = HelperModelIdentity.make(resolution: resolution)
-            guard eligible() else { return nil }
-            let outcome = child.submitProgrammaticPrompt(text, origin: .job(jobId: job.id), silent: true)
+            guard eligible(), registry.holds(slot), AgentToolSwitch.agents.isEnabled else {
+                await ChatStore.shared.deleteSession(session.id)
+                return nil
+            }
+            let outcome = child.submitProgrammaticPrompt(text, origin: .job(jobId: job.id), silent: true,
+                                                         presetToolCall: presetFor(job))
             logger.info("[Sched] FIRE \(job.logLabel) → child \(session.id.prefix(8)) of \(parentSid.prefix(8)) outcome=\(String(describing: outcome))")
             guard outcome == .sent else {
                 registry.recordFire(job.id, sessionId: session.id, ok: false)
@@ -254,6 +281,11 @@ enum ScheduledJobRunner {
                 userInfo: ["sessionId": parentSid, "childSessionId": session.id, "helperJobId": job.id])
             return session.id
         }
+    }
+
+    private static func presetFor(_ job: AgentJob) -> ScheduledPresetToolCallRequest? {
+        guard let call = job.presetToolCall, call.isValid else { return nil }
+        return ScheduledPresetToolCallRequest(jobId: job.id, call: call, title: job.label ?? job.title)
     }
 
     private static func finishIfExhausted(_ job: AgentJob) {
@@ -323,7 +355,7 @@ enum ScheduledJobRunner {
             status: "running",
             tier: nil, elapsed: nil, tool: nil, activity: nil, turn: nil,
             summary: nil,
-            body: roundPrefix(job) + prompt,
+            body: roundPrefix(job) + (job.presetToolCall?.envelopeNote ?? "") + prompt,
             fireIndex: fireIndex,
             remaining: remaining,
             triggerLabel: job.trigger.logLabel,
@@ -515,6 +547,7 @@ extension AgentJobTarget {
 }
 
 // Adapted from official ScheduledJobPersistence. No preset tool schema.
+// BEGIN ScheduledJobPersistence
 struct ScheduledJobRecord: Codable, Equatable {
     enum Trigger: Codable, Equatable {
         case once(after: TimeInterval)
@@ -550,6 +583,8 @@ struct ScheduledJobRecord: Codable, Equatable {
     var createdAt: Date
     var modelEntryId: String?
     var thinkingLevel: String?
+    /// Optional so pre-preset scheduled-jobs.json records still decode.
+    var presetToolCall: ScheduledPresetToolCall?
     var creatorSessionId: String?
 }
 
@@ -745,6 +780,7 @@ final class ScheduledJobStore {
             firedCount: job.firedCount, lastFireOk: job.lastFireOk, nextFireAt: job.nextFireAt,
             firingStartedAt: firing[job.id], createdAt: job.createdAt,
             modelEntryId: job.modelEntryId, thinkingLevel: job.thinkingLevel?.rawValue,
+            presetToolCall: job.presetToolCall,
             creatorSessionId: job.creatorSessionId)
     }
 
@@ -796,7 +832,8 @@ final class ScheduledJobStore {
     private static func valid(_ r: ScheduledJobRecord) -> Bool {
         guard UUID(uuidString: r.id) != nil,
               let origin = AgentJobOrigin(rawValue: r.origin), origin != .tool,
-              (0..<(Int.max - 1)).contains(r.firedCount), (r.remaining ?? 0) >= 0 else { return false }
+              (0..<(Int.max - 1)).contains(r.firedCount), (r.remaining ?? 0) >= 0,
+              (r.presetToolCall?.isValid ?? true) else { return false }
         switch r.trigger {
         case .once(let delay): return delay > 0 && delay.isFinite
         case .loop(let interval, let count): return interval >= 60 && interval.isFinite && (count ?? 1) > 0

@@ -55,6 +55,8 @@ final class TerminalEmulator: ObservableObject {
     /// Callback to send responses back to the TTY (e.g. DSR cursor position report).
     /// Set by the view model that owns this emulator.
     var onResponse: ((Data) -> Void)?
+    // Bound when this shell starts. Do not infer a session from the frontmost chat.
+    var previewSessionID: String?
 
     // MARK: - Current SGR State
 
@@ -582,18 +584,25 @@ final class TerminalEmulator: ObservableObject {
     }
 
     private func handleITermOSC(payload: String) {
-        // Payload is `key=value` — we only recognise `MinisOpenURL=<url>`,
+        // Payload is `key=value` with a normal link or floating request,
         // emitted by `/usr/local/bin/minis-open` in the rootfs overlay.
         guard let eq = payload.firstIndex(of: "="),
-              payload[..<eq] == "MinisOpenURL" else { return }
+              payload[..<eq] == "MinisOpenURL" || payload[..<eq] == "MinisOpenFloat" else { return }
         let urlString = String(payload[payload.index(after: eq)...])
-        guard !urlString.isEmpty, let url = URL(string: urlString) else { return }
+        let owner = previewSessionID
+        let wantsFloat = payload[..<eq] == "MinisOpenFloat"
+        guard !urlString.isEmpty, let url = URL(string: urlString.replacingOccurrences(of: " ", with: "%20")) else { return }
         // The broker is @MainActor. `feed()` is already called on the main
         // queue from ISHTerminalViewModel's output callback, but hopping
         // through a `Task { @MainActor }` keeps the compiler happy without
         // an explicit `DispatchQueue.main` dance.
         Task { @MainActor in
             guard MinisOpenURLBroker.isSupportedScheme(url.scheme) else { return }
+            if let owner, !owner.isEmpty,
+               (wantsFloat && ChatFloatingStore.enabled) || !MinisOpenURLBroker.isWebScheme(url.scheme) {
+                MinisOpenURLBroker.shared.offer(MinisURLMarker.Capture(url: urlString, float: wantsFloat), owner: owner)
+                return
+            }
             MinisOpenURLBroker.shared.offer(url)
         }
     }

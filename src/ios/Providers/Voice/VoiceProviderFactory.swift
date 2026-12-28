@@ -92,7 +92,7 @@ enum VoiceProviderFactory {
                                          baseURL: custom ?? "https://api.groq.com/openai",
                                          apiKey: apiKey)
             }
-            if normalizedBase.contains("dashscope") {
+            if BailianEndpoint.matches(normalizedBase) {
                 return AlibabaVoiceProvider(providerId: instance.id,
                                             baseURL: custom ?? "https://dashscope.aliyuncs.com/compatible-mode",
                                             apiKey: apiKey)

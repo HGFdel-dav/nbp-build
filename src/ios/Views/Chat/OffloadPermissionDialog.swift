@@ -48,7 +48,7 @@ private struct OffloadPermissionDialogContent: View {
 
                     // Description
                     if !request.description.isEmpty {
-                        Text(request.description)
+                        Text(AppLocalized(request.description))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)

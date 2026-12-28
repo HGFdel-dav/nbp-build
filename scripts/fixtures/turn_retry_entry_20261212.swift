@@ -24,7 +24,9 @@ enum LLMError: Error, Sendable {
     case networkError, terminal
     var isRetryable: Bool { if case .networkError = self { return true }; return false }
     var isNetworkError: Bool { isRetryable }
+    var httpStatusCode: Int? { nil }
 }
+func AppLocalized(_ text: String) -> String { text }
 struct AppLogger: Sendable {
     func info(_ message: String) {}
 }
@@ -134,6 +136,14 @@ enum Plan: Sendable {
     var isProcessing = true
     var pendingModelSwitch = false
     var turnExpectedBinding: String? = "original-binding"
+    // Presentation sink for the unchanged, extracted production wait path.
+    enum RetryKind { case autoRetry }
+    var retryMarkerVisible = false
+    var seenAttempts: [Int] = []
+    func noteRetry(_ run: ProviderTurnRun, kind: RetryKind, reason: String,
+                   entry: String?, attempt: Int, limit: Int, delay: Int) {
+        seenAttempts.append(attempt)
+    }
     var autoRetryAttempt = 0
     var autoRetryIsNetwork = false
     var autoRetryNetworkHint = ""

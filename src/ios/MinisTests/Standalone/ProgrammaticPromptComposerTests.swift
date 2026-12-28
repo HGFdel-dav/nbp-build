@@ -35,31 +35,31 @@ final class VMModel {
     var needsCompact = false
 
     /// Mirrors send(overrideText:).
-    func send(overrideText: String? = nil) {
+    func send(overrideText: String? = nil, overrideAttachments: [String] = []) {
         let usingComposer = overrideText == nil
         let text = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !attachments.isEmpty, !isProcessing else { return }
+        guard !text.isEmpty || !(usingComposer ? attachments : overrideAttachments).isEmpty, !isProcessing else { return }
         if needsCompact {
             pendingSendText = text
             pendingSendIsFromComposer = usingComposer
             if usingComposer { inputText = "" }
-            attachments = []
+            if usingComposer { attachments = [] }
             return
         }
         if usingComposer { inputText = "" }
-        attachments = []
+        if usingComposer { attachments = [] }
         isProcessing = true
         sent.append(text)
     }
 
     /// Mirrors enqueuePrompt(overrideText:).
-    func enqueuePrompt(overrideText: String? = nil) {
+    func enqueuePrompt(overrideText: String? = nil, overrideAttachments: [String] = []) {
         let usingComposer = overrideText == nil
         let text = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !attachments.isEmpty, isProcessing else { return }
+        guard !text.isEmpty || !(usingComposer ? attachments : overrideAttachments).isEmpty, isProcessing else { return }
         queued.append(text)
         if usingComposer { inputText = "" }
-        attachments = []
+        if usingComposer { attachments = [] }
     }
 
     /// Mirrors cancelCompactBeforeSend().
@@ -84,10 +84,12 @@ print("\n[1] An idle session: a job callback does not touch the draft")
 do {
     let vm = VMModel()
     vm.inputText = draft
+    vm.attachments = ["user.png"]
     let writesAfterTyping = vm.inputWrites
     checkEq("submit reports sent", vm.submitProgrammatic("job result: build ok"), "sent")
     checkEq("the job's text is what was sent", vm.sent, ["job result: build ok"])
     checkEq("the draft is intact", vm.inputText, draft)
+    checkEq("the selected file survives", vm.attachments, ["user.png"])
     checkEq("the composer was not written at all", vm.inputWrites, writesAfterTyping)
 }
 
@@ -96,10 +98,12 @@ do {
     let vm = VMModel()
     vm.inputText = draft
     vm.isProcessing = true
+    vm.attachments = ["user.png"]
     let writesAfterTyping = vm.inputWrites
     checkEq("submit reports queued", vm.submitProgrammatic("scheduled: 10am standup"), "queued")
     checkEq("the job's text is what was queued", vm.queued, ["scheduled: 10am standup"])
     checkEq("the draft is intact", vm.inputText, draft)
+    checkEq("the selected file survives", vm.attachments, ["user.png"])
     checkEq("the composer was not written at all", vm.inputWrites, writesAfterTyping)
 }
 
@@ -156,7 +160,7 @@ let compSrc = source("Agent/Chat/AIChatViewModel+Compaction.swift")
 
 if vmSrc.isEmpty || progSrc.isEmpty { print("  ⏭  sources not readable from this sandbox") } else {
     check("send() takes an optional overrideText",
-          vmSrc.contains("func send(overrideText: String? = nil) {"))
+          vmSrc.contains("func send(overrideText: String? = nil, overrideAttachments: [InputAttachment] = []) {"))
     check("…and derives usingComposer from it",
           vmSrc.contains("let usingComposer = overrideText == nil"))
     check("…and reads the draft only as the fallback",
@@ -171,7 +175,7 @@ if vmSrc.isEmpty || progSrc.isEmpty { print("  ⏭  sources not readable from th
     // is the user tapping cancel on their own edit, with no programmatic
     // caller. A repo-wide match would be asserting the wrong invariant.
     let sendBody: String = {
-        guard let start = vmSrc.range(of: "func send(overrideText: String? = nil) {"),
+        guard let start = vmSrc.range(of: "func send(overrideText: String? = nil, overrideAttachments: [InputAttachment] = []) {"),
               let end = vmSrc.range(of: "\n    func ", range: start.upperBound..<vmSrc.endIndex)
         else { return "" }
         return String(vmSrc[start.upperBound..<end.lowerBound])
@@ -191,9 +195,9 @@ if vmSrc.isEmpty || progSrc.isEmpty { print("  ⏭  sources not readable from th
     check("the programmatic entry point no longer assigns the composer",
           !progSrc.contains("\n        inputText = text\n"))
     check("it forwards to send(overrideText:)",
-          progSrc.contains("send(overrideText: text)"))
+          progSrc.contains("send(overrideText: text, overrideAttachments: files)"))
     check("it forwards to enqueuePrompt(overrideText:)",
-          progSrc.contains("enqueuePrompt(silent: silent, deferUntilIdle: gentle, overrideText: text)"))
+          progSrc.contains("enqueuePrompt(silent: silent, deferUntilIdle: gentle, overrideText: text, overrideAttachments: files)"))
 
     check("parked text records its provenance",
           vmSrc.contains("pendingSendIsFromComposer = usingComposer"))

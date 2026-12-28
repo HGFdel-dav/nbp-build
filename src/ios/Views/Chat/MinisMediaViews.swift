@@ -1090,17 +1090,17 @@ struct MinisHTMLPreviewView: View {
     @State private var showFullPath = false
 
     init(fileURL: URL, onExpand: ((WebViewHolder) -> Void)? = nil,
-         onClose: (() -> Void)? = nil, sourceSessionId: String? = nil) {
+         onClose: (() -> Void)? = nil, sourceSessionId: String? = nil, holder: WebViewHolder? = nil) {
         self.fileURL = fileURL
         self.onExpand = onExpand
         self.onClose = onClose
         self.sourceSessionId = sourceSessionId
-        _holder = StateObject(wrappedValue: WebViewHolder(url: fileURL, localFile: true))
+        _holder = StateObject(wrappedValue: holder ?? WebViewHolder(url: fileURL, localFile: true))
     }
 
     var body: some View {
         NavigationView {
-            ReusableWebView(webView: holder.webView)
+            ReusableWebView(webView: holder.webView, holder: holder)
                 .onAppear { holder.startIfNeeded() }
                 .ignoresSafeArea()
                 .navigationBarTitleDisplayMode(.inline)

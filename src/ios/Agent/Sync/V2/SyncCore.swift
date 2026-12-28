@@ -710,7 +710,8 @@ final class SyncCore {
         inboundTail = Task { @MainActor [weak self] in
             // [T-icloud-inbound-serial-apply] Wait for every earlier batch.
             await previous?.value
-            var applied = 0, skipped = 0, blocked = 0, ownEcho = 0
+            var applied = 0, unchanged = 0, skipped = 0, blocked = 0, ownEcho = 0
+            var scope = CloudSyncChangeScope()
             // [T-icloud-sync-tier1-parents-first] Apply parents before
             // children. A batch arrives in server order, and a session's
             // MessageV2 records routinely precede its SessionV2 in the same
@@ -772,8 +773,12 @@ final class SyncCore {
                             logger.debug("[SyncSchema] unknownFields (first-seen, further occurrences suppressed): type=\(record.id.type) keys=\(record.unknownFields.keys.sorted())")
                         }
                     }
-                    await SyncCoreHydrators.shared.mergeRemote(record)
+                    guard await SyncCoreHydrators.shared.mergeRemote(record) == .applied else {
+                        unchanged += 1
+                        continue
+                    }
                     applied += 1
+                    scope.noteApplied(type: record.id.type, sessionId: CloudSyncChangeScope.sessionId(of: record))
                 }
                 i = end
                 // Yield so the main thread can run UI / scrolling / SwiftUI
@@ -795,23 +800,15 @@ final class SyncCore {
                 }
                 await SyncCoreHydrators.shared.applyRemoteDeletion(deleteId)
                 applied += 1
+                scope.noteDeleted(type: deleteId.type)
             }
-            logger.info("[SyncCore] inbound from \(transport): applied=\(applied) skipped=\(skipped) blocked=\(blocked) ownEcho=\(ownEcho)")
-            // Wake up any AIChatViewModel currently rendering an affected
-            // session so it can `reloadMessagesFromDB`. Without this, the
-            // SQLite rows landed but the on-screen messages array stays
-            // frozen — `lastMessage` in session list updates (it reads
-            // from DB) yet the chat view doesn't. The legacy v1
-            // CloudSyncEngine posts the same notification; the v2 SyncCore
-            // had been silently skipping it, leaving v2-only setups stale.
-            //
-            // [OwnEchoSkip 2026-05-17] `applied` no longer counts records
-            // we just pushed (those are filtered as `ownEcho` above), so
-            // this notification only fires for genuinely new peer
-            // changes — no more reload thrash from our own writes
-            // round-tripping through fetchRecentV2.
-            if applied > 0 {
-                NotificationCenter.default.post(name: .cloudSyncDidFetchChanges, object: nil)
+            logger.info("[SyncCore] inbound from \(transport): applied=\(applied) unchanged=\(unchanged) skipped=\(skipped) blocked=\(blocked) ownEcho=\(ownEcho)")
+            // Wake up only sessions whose message or compact-marker rows
+            // actually changed. Provider entries, files and other sessions
+            // still refresh the home list but do not reload this conversation.
+            if SyncMergeOutcome.shouldNotify(applied: applied) {
+                NotificationCenter.default.post(name: .cloudSyncDidFetchChanges, object: nil,
+                                                userInfo: scope.userInfo)
             }
             // [T-icloud-sync-tier1-cursor-after-apply] Every record above is
             // now written (or deliberately skipped). Tell the transport so it
@@ -977,3 +974,48 @@ final class SyncCore {
         logger.info("[SyncCore] file-tracker → markDirty: sessions=\(snapshot.count) files=\(totalFiles) (upsert=\(totalUpsert) delete=\(totalDelete)) sample=\(sampleStr) — these will be pushed in this cycle")
     }
 }
+
+
+// BEGIN CloudSyncChangeScope
+/// What an inbound batch changed, as far as an open conversation cares.
+/// Session-list observers still receive every changed batch; a chat only
+/// reloads when its own messages or compact markers were actually applied.
+struct CloudSyncChangeScope {
+    static let messagesChangedKey = "cloudSync.messagesChanged"
+    static let sessionIdsKey = "cloudSync.sessionIds"
+    static let unscopedKey = "cloudSync.unscopedMessageChange"
+
+    static let messageTypes: Set<String> = ["MessageV2", "CompactMarkerV2", "Message", "CompactMarker"]
+    private(set) var sessionIds: Set<String> = []
+    private(set) var unscoped = false
+
+    static func sessionId(of record: PortableRecord) -> String? {
+        if case .string(let value) = record.fields["sessionId"] ?? .null { return value }
+        return nil
+    }
+
+    mutating func noteApplied(type: String, sessionId: String?) {
+        guard Self.messageTypes.contains(type) else { return }
+        if let sessionId, !sessionId.isEmpty { sessionIds.insert(sessionId) }
+        else { unscoped = true }
+    }
+
+    mutating func noteDeleted(type: String) {
+        if Self.messageTypes.contains(type) { unscoped = true }
+    }
+
+    var userInfo: [String: Any] {
+        [Self.messagesChangedKey: unscoped || !sessionIds.isEmpty,
+         Self.sessionIdsKey: Array(sessionIds),
+         Self.unscopedKey: unscoped]
+    }
+
+    static func shouldReload(sessionId: String, userInfo: [AnyHashable: Any]?) -> Bool {
+        guard let info = userInfo, let changed = info[messagesChangedKey] as? Bool else { return true }
+        guard changed else { return false }
+        if (info[unscopedKey] as? Bool) == true { return true }
+        guard let ids = info[sessionIdsKey] as? [String] else { return true }
+        return ids.contains { $0.caseInsensitiveCompare(sessionId) == .orderedSame }
+    }
+}
+// END CloudSyncChangeScope

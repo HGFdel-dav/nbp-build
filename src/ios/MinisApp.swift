@@ -72,6 +72,51 @@ extension Notification.Name {
     static let dismissAllImmersivePresentations = Notification.Name("dismissAllImmersivePresentations")
 }
 
+// One background badge refresh per active burst. Returning from an actual
+// background interval invalidates even a scan still decoding its old snapshot.
+@MainActor
+private enum ForegroundBadgeRefresh {
+    private static var running = false
+    private static var requested = false
+    private static var epoch: UInt64 = 0
+    private static var lastApplied: TimeInterval?
+
+    static func invalidate() {
+        epoch &+= 1
+        lastApplied = nil
+        requested = false
+    }
+
+    static func request() {
+        if let lastApplied, ProcessInfo.processInfo.systemUptime - lastApplied < 2 { return }
+        guard !running else { requested = true; return }
+        running = true
+        Task { @MainActor in
+            defer { running = false }
+            repeat {
+                requested = false
+                let ticket = epoch
+                // Do not compete with the initial sidebar and launch routing.
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard ticket == epoch, UIApplication.shared.applicationState == .active else { continue }
+                requested = false
+                let started = ProcessInfo.processInfo.systemUptime
+                let dates = await ChatStore.shared.foregroundInterruptions(requestedAt: started)
+                guard ticket == epoch, UIApplication.shared.applicationState == .active else { continue }
+                guard let dates else { continue }
+                // Coalesce same-foreground duplicates; never paint an active chat paused.
+                requested = false
+                let activeNow = SessionActivityTracker.shared.activeSessions
+                SessionBadgeStore.shared.repairPollutedPausedStamps(entryDates: dates)
+                SessionBadgeStore.shared.reconcileInterruptedSessions(
+                    Set(dates.keys).subtracting(activeNow),
+                    entryDates: dates, trigger: "launch-or-foreground")
+                lastApplied = ProcessInfo.processInfo.systemUptime
+            } while requested
+        }
+    }
+}
+
 #if !MINIS_GECKO_BROWSER
 @main
 #endif
@@ -484,6 +529,7 @@ struct MinisApp: App {
                     ProviderMigration.migrateIfNeeded(store: ProviderConfigStore.shared)
                     // Refresh model lists once per day to keep them current
                     ProviderConfigStore.shared.refreshAllModelsIfNeeded()
+                    SubscriptionQuotaStore.shared.start()
                     // [T-mimo-shadow-voice] One-time upgrade fix: force-refresh
                     // mixed-modality providers (MiMo/DashScope) mis-classified by
                     // the old voice-only whitelist, so their text models + shadow
@@ -565,6 +611,7 @@ struct MinisApp: App {
 
     // MARK: - Lifecycle Logging
 
+    @MainActor
     private func handleScenePhaseChange(_ phase: ScenePhase) {
         switch phase {
         case .active:
@@ -640,23 +687,8 @@ struct MinisApp: App {
                 // [T-ios-group-pause-badge-reconcile-stamp] Carry each tail's
                 // own date so a restored marker is stamped with WHEN the
                 // session was interrupted, not with "now".
-                let interruptedWithDates = await ChatStore.shared.interruptedSessionsWithTailDate()
-                let interruptedSessions = Set(interruptedWithDates.keys)
-                // Exclude sessions that are actively streaming RIGHT NOW: a
-                // resumed/running session's DB tail still looks "interrupted"
-                // (mid-loop shape), but it is executing, not paused — flagging it
-                // would surface a ⏸ badge on a live, spinning session. Active ⇒
-                // never paused. (Mirrors the Android foreground reconcile.)
-                let activeNow = SessionActivityTracker.shared.activeSessions
-                // [T-ios-group-pause-badge-reconcile-stamp] One-time repair of
-                // stamps already polluted on existing installs, then reconcile.
-                // Order matters: repair first so a corrected stamp is in place
-                // before reconcile decides whether one "survives".
-                SessionBadgeStore.shared.repairPollutedPausedStamps(entryDates: interruptedWithDates)
-                SessionBadgeStore.shared.reconcileInterruptedSessions(
-                    interruptedSessions.subtracting(activeNow),
-                    entryDates: interruptedWithDates,
-                    trigger: "launch-or-foreground")
+                // Do not serialize foreground recovery, DNS or launch routing on a badge scan.
+                ForegroundBadgeRefresh.request()
                 ISHKernel.shared.refreshDns()
 
                 #if DEBUG
@@ -771,6 +803,7 @@ struct MinisApp: App {
             }
 
         case .background:
+            ForegroundBadgeRefresh.invalidate()
             backgroundEntryDate = Date()
             let remaining = UIApplication.shared.backgroundTimeRemaining
             lifecycleLog.info("[Lifecycle] → Background (remaining: \(Self.formatTimeRemaining(remaining)))")

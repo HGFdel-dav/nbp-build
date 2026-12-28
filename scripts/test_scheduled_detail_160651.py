@@ -13,7 +13,7 @@ the message list / streaming / compaction paths.
 import unittest
 from pathlib import Path
 
-ROOT = Path('/var/minis/shared/OpenMinis-160649')
+ROOT = Path(__file__).resolve().parents[1]
 VIEW = (ROOT / 'src/ios/Views/Settings/ScheduledTasksView.swift').read_text()
 TOOLS = (ROOT / 'src/ios/Views/Settings/ToolsSettingsView.swift').read_text()
 REGISTRY = (ROOT / 'src/ios/Agent/Jobs/AgentJobRegistry.swift').read_text()

@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Combine
 
 private let logger = AppLogger(category: "HelperRunner")
@@ -218,32 +219,41 @@ extension AIChatViewModel {
     /// Wait until the child stops processing, or `seconds` pass. True = idle.
     static func awaitChildIdle(_ child: AIChatViewModel, seconds: TimeInterval) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
-        while child.isProcessing, Date() < deadline {
+        while !Task.isCancelled, child.isProcessing, Date() < deadline {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
         return !child.isProcessing
     }
 
-    /// Seconds a running tool gets to return on its own after the budget
-    /// expires before it is interrupted so the wrap-up turn can start.
-    static let helperWrapUpToolPatience: TimeInterval = 20
+    private func resetHelperBudgetState() {
+        helperWrapUpRequested = false
+        helperWrapUpRevoked = false
+        helperToolStopForBudget = false
+        helperStoppedForTimeout = false
+        helperWrapUpInjected = false
+        helperWrapUpForBudget = false
+        helperWrapUpHasWrittenText = false
+        helperAwaitingModel = false
+        helperBudgetNotice = nil
+    }
 
-    /// [T-agent-wrapup-turn] Budget over: ask the child for its deliverable
-    /// and wait for it. The wrap-up prompt is injected at the top of the
-    /// child's NEXT loop turn, so a child blocked inside one long tool call
-    /// (a 150 s shell loop, a slow page) would never get there — after a
-    /// short patience the running tool is stopped (same path as the user's
-    /// stop-this-command button: the loop continues with a cancelled tool
-    /// result, the whole run is not cancelled). True = the child finished
-    /// by itself within the grace; false = the caller must cancel it.
-    static func awaitHelperWrapUp(_ child: AIChatViewModel, childId: String) async -> Bool {
-        child.helperWrapUpRequested = true
-        if await awaitChildIdle(child, seconds: helperWrapUpToolPatience) { return true }
-        if child.isProcessing {
-            logger.warning("[delegate_task] child \(childId.prefix(8)) still inside a tool after \(Int(helperWrapUpToolPatience))s — stopping the tool so the wrap-up turn can start")
-            child.stopCurrentCommand()
-        }
-        return await awaitChildIdle(child, seconds: helperWrapUpGraceSeconds - helperWrapUpToolPatience)
+    /// The registry clock owns the budget decision. Set the marker before
+    /// cancelling so the run is not classified as a user-initiated Stop.
+    static func cutChildForBudget(job: AgentJob, child: AIChatViewModel, childId: String, why: String) -> Bool {
+        guard AgentJobRegistry.shared.markBudgetCut(jobId: job.id) else { return false }
+        logger.warning("[delegate_task] budget cut job=\(job.id.prefix(8)) \(why)")
+        child.helperStoppedForTimeout = true
+        child.cancel(userInitiated: false)
+        return true
+    }
+
+    /// Stop a long tool after patience. If an old model call is still waiting
+    /// for its first token, cut that call too so it cannot consume the grace.
+    static func patienceOver(job: AgentJob, child: AIChatViewModel, childId: String) -> Bool {
+        child.helperToolStopForBudget = true
+        child.stopCurrentCommand()
+        guard SubAgentBudgetClock.cutsModelWait(.stopTool, awaitingModel: child.helperAwaitingModel) else { return false }
+        return cutChildForBudget(job: job, child: child, childId: childId, why: "(model wait exceeded grace)")
     }
 
     /// True for a helper (child) vm.
@@ -306,9 +316,7 @@ extension AIChatViewModel {
             + "Remember the final message must contain the complete deliverable itself, not a pointer to it."
     }
     static let helperMaxPerAssistantTurn = 3
-    /// [T-sub-agents-queue] Marker put into a queued delegation's args so the
-    /// re-entry knows the per-turn allowance has already been served.
-    static let queuedReentryKey = "__from_queue"
+
 
     /// [T-subagent-steer-continues-loop] Restarts an idle child's loop so the
     /// pending steer is delivered. Deliberately says nothing itself: the loop
@@ -326,7 +334,8 @@ extension AIChatViewModel {
     func executeDelegateTask(args: [String: Any],
                              toolUseId: String,
                              msgIdx: Int,
-                             blockIdx: Int) async -> (output: String, success: Bool) {
+                             blockIdx: Int,
+                             slot: AgentJobRegistry.ChildStart? = nil) async -> (output: String, success: Bool) {
         // ── Argument parsing ─────────────────────────────────────────────
         let title = (args["tool_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let task = (args["task"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -335,9 +344,10 @@ extension AIChatViewModel {
         // built-in general one. The model no longer chooses a model tier: the
         // sub agent's own definition decides (pinned group, or inherit).
         let requestedAgentName = (args["agent"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let requestedMinutes = (args["max_minutes"] as? Int)
-            ?? (args["max_minutes"] as? Double).map(Int.init)
-            ?? Self.helperDefaultMinutes
+        let requestedMinutes = (args["max_minutes"] as? NSNumber).flatMap { number -> Int? in
+            guard CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+            return Int(exactly: number.doubleValue)
+        } ?? Self.helperDefaultMinutes
         let minutes = max(1, min(Self.helperMaxMinutes, requestedMinutes))
         // [T-p2-background-default] Background is the default;
         // wait=true is the opt-in for "the next
@@ -352,7 +362,7 @@ extension AIChatViewModel {
         func reject(_ reason: String, _ detail: String) -> (String, Bool) {
             let json = Self.jsonString(["ok": false, "status": "rejected", "reason": reason, "detail": detail])
             logger.warning("[delegate_task] REJECTED \(reason): \(detail)")
-            writeParentBlock(msgIdx: msgIdx, blockIdx: blockIdx, content: json)
+            writeParentBlock(toolUseId: toolUseId, content: json)
             return (json, false)
         }
 
@@ -374,7 +384,7 @@ extension AIChatViewModel {
         // per-turn allowance — it waited for a slot, which is what the
         // allowance exists to enforce. Re-applying the positional test would
         // send it straight back to the queue it just left.
-        let fromQueue = (args[Self.queuedReentryKey] as? Bool) == true
+        let fromQueue = slot != nil
         var overTurnAllowance = false
         if !fromQueue, msgIdx < messages.count {
             let delegateBlocks = messages[msgIdx].blocks.enumerated().filter {
@@ -392,16 +402,23 @@ extension AIChatViewModel {
         // sub agents that DID start could not report back either. The queued
         // one starts by itself when a slot frees and reports through the same
         // callback, so the model does not have to remember to re-delegate.
-        if overTurnAllowance || !registry.canStartChildJob {
+        if let slot {
+            guard slot.parent == parentSid, slot.tool == toolUseId, registry.holds(slot) else {
+                return reject("cancelled", "This queued start was cancelled.")
+            }
+        } else if registry.starting(parent: parentSid, tool: toolUseId) {
+            return (Self.jsonString(["ok": false, "status": "starting"]), false)
+        }
+        if overTurnAllowance || (slot == nil && !registry.hasSlot(parent: parentSid)) {
             let queued = registry.enqueueDelegation(
-                .init(parentSessionId: parentSid, args: args, toolUseId: toolUseId))
+                .init(parentSessionId: parentSid, args: args.filter { !$0.key.hasPrefix("__") }, toolUseId: toolUseId))
             guard queued else {
                 return reject("helper_limit",
                               "\(AgentJobRegistry.maxConcurrentChildJobs) sub agents are already running and the queue is full. Wait for some to finish, then delegate this task again — it was NOT queued.")
             }
             let json = Self.jsonString([
                 "ok": true, "status": "queued",
-                "queued_behind": registry.runningChildJobCount + registry.queuedCount(parent: parentSid) - 1,
+                "queued_behind": registry.runningCount(parent: parentSid) + registry.queuedCount(parent: parentSid) - 1,
                 "detail": overTurnAllowance
                     ? "More than \(Self.helperMaxPerAssistantTurn) delegations in one turn. This task is QUEUED and will start automatically as slots free; its result arrives as a new message like any other. Do not re-delegate it."
                     : "All \(AgentJobRegistry.maxConcurrentChildJobs) slots are busy. This task is QUEUED and will start automatically when one frees; its result arrives as a new message like any other. Do not re-delegate it.",
@@ -426,6 +443,10 @@ extension AIChatViewModel {
 
         // ── Child session ────────────────────────────────────────────────
         let displayTitle = title.isEmpty ? String(task.prefix(40)) : title
+        guard let start = slot ?? registry.reserve(parent: parentSid, tool: toolUseId) else {
+            return reject("cancelled", "This delegation is no longer available.")
+        }
+        defer { registry.release(start) }
         let session = await ChatStore.shared.createSession(
             modelId: resolution.entry.model.id,
             title: AgentJobRegistry.childSessionTitle(displayTitle, subAgentName: subAgent.isBuiltIn ? nil : subAgent.name),
@@ -434,6 +455,11 @@ extension AIChatViewModel {
             parentToolUseId: toolUseId
         )
         let childId = session.id
+        guard await ChatStore.shared.sessionExists(id: parentSid), registry.holds(start),
+              !Task.isCancelled, sessionId == parentSid, !delegationResultsAreMuted else {
+            await ChatStore.shared.deleteSession(childId)
+            return (Self.jsonString(["ok": false, "status": "cancelled"]), false)
+        }
         ProviderConfigStore.shared.setBinding(
             SessionModelBinding(sessionId: childId, primarySource: resolution.source), for: childId)
         let appliedThinking = Self.seedChildThinkingLevel(
@@ -460,7 +486,14 @@ extension AIChatViewModel {
         // cannot evict the conversations the user is actually working in.
         let (child, _) = ViewModelCache.shared.getOrCreate(for: childId, kind: .child)
         await child.loadSession()
+        guard registry.holds(start), job.state == .pending, !Task.isCancelled,
+              sessionId == parentSid, !delegationResultsAreMuted else {
+            registry.cancel(jobId: job.id, reason: "stoppedBeforeStart", silent: true)
+            await ChatStore.shared.deleteSession(childId)
+            return (Self.jsonString(["ok": false, "status": "cancelled"]), false)
+        }
         child.sessionSource = sessionSource
+        child.resetHelperBudgetState()
         child.helperConfig = HelperConfig(parentSessionId: parentSid, parentToolUseId: toolUseId,
                                           jobId: job.id, maxTurns: Self.helperMaxTurns,
                                           title: displayTitle, modelOrigin: resolution.origin,
@@ -498,6 +531,13 @@ extension AIChatViewModel {
             return reject("child_start_failed", "The helper session did not start (\(String(describing: outcome))).")
         }
         registry.markRunning(job.id, sessionId: childId)
+        registry.release(start)
+        guard registry.startBudget(jobId: job.id, minutes: minutes, startedAt: startedAt) else {
+            child.cancel(userInitiated: false)
+            job.then = .none
+            registry.finish(job.id, state: .failed, result: nil)
+            return reject("budget_start_failed", "The helper run clock could not start.")
+        }
         // [T-sub-agents-badge] Name the agent only now that it is confirmed
         // running. Before this point the card's badge stays the generic
         // "Agent": while a delegation is still starting there is nothing
@@ -512,7 +552,7 @@ extension AIChatViewModel {
             return startBackgroundHelper(job: job, child: child, childId: childId, toolUseId: toolUseId,
                                          resolution: resolution, modelOrigin: resolution.origin, minutes: minutes,
                                          title: displayTitle, startedAt: startedAt,
-                                         msgIdx: msgIdx, blockIdx: blockIdx, converted: false)
+                                         converted: false)
         }
 
         // ── Wait mode: poll until done / timeout / parent cancel / user follow-up ──
@@ -524,8 +564,6 @@ extension AIChatViewModel {
         // and the helper's result arrives later as its own message.
         var finalStatus = "completed"
         var tick = 0
-        var wrapUpAskedAt: Date? = nil
-        var wrapUpToolStopped = false
         while child.isProcessing {
             if Task.isCancelled {
                 if stopKeepsBackgroundWork {
@@ -534,42 +572,45 @@ extension AIChatViewModel {
                                                  toolUseId: toolUseId, resolution: resolution,
                                                  modelOrigin: resolution.origin, minutes: minutes,
                                                  title: displayTitle, startedAt: startedAt,
-                                                 msgIdx: msgIdx, blockIdx: blockIdx, converted: true)
+                                                 converted: true)
                 }
                 break
             }
-            if Date().timeIntervalSince(startedAt) >= TimeInterval(minutes * 60) {
-                // [T-agent-wrapup-turn] Budget over: first ask for the
-                // deliverable (one tool-less turn), cancel only if that does
-                // not land within the grace period.
-                if let asked = wrapUpAskedAt {
-                    let waited = Date().timeIntervalSince(asked)
-                    if waited >= Self.helperWrapUpGraceSeconds {
-                        finalStatus = "timeout"
-                        logger.warning("[delegate_task] TIMEOUT after \(minutes)m (+grace) — cancelling child \(childId.prefix(8))")
-                        child.cancel()
-                        break
-                    }
-                    if waited >= Self.helperWrapUpToolPatience, !wrapUpToolStopped {
-                        // Blocked inside one long tool call: stop the tool
-                        // (not the run) so the wrap-up turn can start.
-                        wrapUpToolStopped = true
-                        logger.warning("[delegate_task] child \(childId.prefix(8)) still inside a tool — stopping it for the wrap-up turn")
-                        child.stopCurrentCommand()
-                    }
-                } else {
-                    wrapUpAskedAt = Date()
-                    child.helperWrapUpRequested = true
-                    logger.warning("[delegate_task] budget over after \(minutes)m — asking child \(childId.prefix(8)) to wrap up")
+            let budgetAction = registry.tickBudget(jobId: job.id)
+            switch budgetAction {
+            case .none: break
+            case .warn:
+                job.then = .followUpParent(template: nil)
+                child.helperBudgetNotice = "Time is running short. Finish the deliverable or report what remains."
+                return startBackgroundHelper(job: job, child: child, childId: childId, toolUseId: toolUseId,
+                                             resolution: resolution, modelOrigin: resolution.origin, minutes: minutes,
+                                             title: displayTitle, startedAt: startedAt,
+                                             converted: true, expiring: true)
+            case .askWrapUp:
+                // A previous grant may not have reached the loop yet. This deadline supersedes it.
+                child.helperWrapUpRevoked = false
+                child.helperBudgetNotice = nil
+                child.helperWrapUpRequested = true
+                logger.warning("[delegate_task] budget expired job=\(job.id.prefix(8)) — requesting a deliverable")
+            case .stopTool:
+                if Self.patienceOver(job: job, child: child, childId: childId) {
+                    finalStatus = "timeout"
+                    break
+                }
+            case .cancel:
+                if Self.cutChildForBudget(job: job, child: child, childId: childId, why: "(+grace)") {
+                    finalStatus = "timeout"
+                    break
                 }
             }
+            if finalStatus == "timeout" { break }
             if promptQueue.contains(where: { !$0.deferUntilIdle }) {
                 logger.info("[delegate_task] user follow-up queued while waiting — converting job \(job.id.prefix(8)) to background")
                 job.then = .followUpParent(template: nil)
                 return startBackgroundHelper(job: job, child: child, childId: childId, toolUseId: toolUseId,
                                              resolution: resolution, modelOrigin: resolution.origin, minutes: minutes,
                                              title: displayTitle, startedAt: startedAt,
-                                             msgIdx: msgIdx, blockIdx: blockIdx, converted: true)
+                                             converted: true)
             }
             tick += 1
             if tick % 2 == 0 {
@@ -584,7 +625,8 @@ extension AIChatViewModel {
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
         if Task.isCancelled, child.isProcessing {
-            child.cancel()
+            if job.terminationReason == .unknown { job.terminationReason = .parentStopped }
+            child.cancel(userInitiated: false)
         }
         // Let the child's cancel path flip isProcessing before reading results.
         var settle = 0
@@ -616,10 +658,18 @@ extension AIChatViewModel {
         case "timeout": .timeout
         default: .failed
         }
+        if child.userDidCancel, job.terminationReason == .unknown { job.terminationReason = .userCancelled }
+        else if job.terminationReason == .unknown {
+            switch reportedStatus {
+            case "completed": job.terminationReason = .completed
+            case "timeout": job.terminationReason = .budgetExceeded
+            case "cancelled": job.terminationReason = .parentStopped
+            default: job.terminationReason = .failed
+            }
+        }
         registry.finish(job.id, state: jobState, result: resultText)
         // finish() merged the child's last served turn into the identity.
         syncHelperModel(job: job, child: child, toolUseId: toolUseId)
-
         var payload: [String: Any] = [
             "ok": reportedStatus == "completed",
             "status": reportedStatus,
@@ -642,6 +692,11 @@ extension AIChatViewModel {
             "elapsed_s": Int(elapsed),
             "child_session_id": childId,
             "job_id": job.id,
+            "termination_reason": job.terminationReason.rawValue,
+            "budget_initial_minutes": job.budgetClock?.initialMinutes ?? minutes,
+            "budget_total_minutes": job.budgetClock?.lifetimeMinutes ?? minutes,
+            "budget_extension_count": job.budgetClock?.extensions ?? 0,
+            "budget_deadline": job.budgetClock.map { $0.deadline.timeIntervalSince1970 as Any } ?? NSNull(),
             "summary": Self.runSummaryLine(child: child),
         ]
         if let identity = job.modelIdentity {
@@ -650,7 +705,7 @@ extension AIChatViewModel {
         let json = Self.jsonString(payload)
         logger.info("[delegate_task] END job=\(job.id.prefix(8)) status=\(finalStatus) turns=\(turns) elapsed=\(Int(elapsed))s result=\(resultText.count)ch")
         writeParentBlock(msgIdx: msgIdx, blockIdx: blockIdx, content: json)
-        return (json, finalStatus == "completed")
+        return (json, reportedStatus == "completed")
     }
 
     // MARK: - agent_status tool (T-p2-background-default)
@@ -667,7 +722,59 @@ extension AIChatViewModel {
         if let jid = jobIdArg, !jid.isEmpty {
             jobs = jobs.filter { $0.id == jid || $0.id.hasPrefix(jid) }
             if jobs.isEmpty {
+                if action == "status" {
+                    let saved = HelperRunLedger.shared.history(parent: sid, prefix: jid)
+                    if !saved.isEmpty {
+                        let entries = saved.prefix(20).map { $0.payload }
+                        return (Self.jsonString(["ok": true, "action": action, "count": entries.count,
+                                                 "agents": entries, "history_only": true]), true)
+                    }
+                }
                 return (Self.jsonString(["ok": false, "error": "job_not_found", "job_id": jid]), false)
+            }
+        }
+        if action == "extend" {
+            guard let jid = jobIdArg, !jid.isEmpty else {
+                return (Self.jsonString(["ok": false, "error": "job_id_required_for_extend"]), false)
+            }
+            guard let raw = args["minutes"],
+                  let amount = Int(String(describing: raw).trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                return (Self.jsonString(["ok": false, "error": "minutes_required_for_extend"]), false)
+            }
+            guard jobs.count == 1, let job = jobs.first, job.state == .running,
+                  let childId = job.runSessionId, let child = ViewModelCache.shared.get(for: childId),
+                  child.isProcessing, let clock = job.budgetClock else {
+                return (Self.jsonString(["ok": false, "error": "job_not_extendable"]), false)
+            }
+            guard !child.userDidCancel, !clock.isCut, !job.finishClaimed,
+                  child.helperConfig?.jobId == job.id, !child.helperWrapUpHasWrittenText,
+                  !child.helperWrapUpInjected || child.helperWrapUpForBudget else {
+                return (Self.jsonString(["ok": false, "error": "final_answer_already_started", "job_id": job.id]), false)
+            }
+            let wasWrappingUp = clock.isWrappingUp || child.helperWrapUpRequested
+            switch registry.extendBudget(jobId: job.id, minutes: amount) {
+            case .success(let deadline):
+                child.helperToolStopForBudget = false
+                if wasWrappingUp {
+                    child.helperWrapUpRevoked = true
+                    child.helperBudgetNotice = "The parent extended your time budget by \(amount) minutes (total \(job.budgetClock?.lifetimeMinutes ?? amount) minutes). Continue the original task. If a tool was already stopped, its result is still cancelled; do not assume it ran."
+                } else {
+                    child.helperBudgetNotice = "The parent extended your time budget by \(amount) minutes (total \(job.budgetClock?.lifetimeMinutes ?? amount) minutes). Continue the original task."
+                }
+                JobInsuranceNotification.schedule(
+                    jobId: job.id,
+                    at: deadline.addingTimeInterval(Self.helperWrapUpGraceSeconds + 60),
+                    title: AppLocalized("Minis agent"),
+                    body: String(format: AppLocalized("The agent \"%@\" may have finished or been interrupted. Open to check."), job.title),
+                    userInfo: ["sessionId": job.target.parentSessionId ?? "", "childSessionId": childId, "helperJobId": job.id])
+                logger.info("[subagent_task] EXTEND job=\(job.id.prefix(8)) minutes=\(amount) total=\(job.budgetClock?.lifetimeMinutes ?? 0)")
+                return (Self.jsonString(["ok": true, "status": "extended", "job_id": job.id,
+                    "minutes_added": amount, "total_minutes": job.budgetClock?.lifetimeMinutes ?? 0,
+                    "extensions": job.budgetClock?.extensions ?? 0,
+                    "deadline": deadline.timeIntervalSince1970]), true)
+            case .failure(let error):
+                return (Self.jsonString(["ok": false, "status": "rejected", "job_id": job.id,
+                    "reason": error.rawValue]), false)
             }
         }
         if action == "cancel" {
@@ -739,9 +846,19 @@ extension AIChatViewModel {
                 "elapsed_s": Int(job.elapsed ?? 0),
                 "child_session_id": job.runSessionId ?? NSNull(),
                 "delivery": job.then == .none ? "tool_result" : "new_message_when_done",
+                "termination_reason": job.terminationReason.rawValue,
+                "budget_initial_minutes": job.budgetClock.map { $0.initialMinutes as Any } ?? NSNull(),
+                "budget_total_minutes": job.budgetClock.map { $0.lifetimeMinutes as Any } ?? NSNull(),
+                "budget_extension_count": job.budgetClock?.extensions ?? 0,
+                "budget_deadline": job.budgetClock.map { $0.deadline.timeIntervalSince1970 as Any } ?? NSNull(),
             ]
             // [T-sub-agents-steer] Only present when something went unread, so
             // its absence is not a claim that a steer landed.
+            if let child = job.runSessionId,
+               let saved = HelperRunLedger.shared.record(child: child, parent: sid), saved.job == job.id {
+                d["delivery_state"] = saved.delivery
+                if saved.status != "running" { d["status"] = saved.status }
+            }
             if !job.missedSteers.isEmpty {
                 d["missed_steer"] = job.missedSteers
                 d["missed_steer_note"] = "The run ended before reading these — the result does not reflect them."
@@ -792,8 +909,8 @@ extension AIChatViewModel {
     private func startBackgroundHelper(job: AgentJob, child: AIChatViewModel, childId: String,
                                        toolUseId: String, resolution: HelperModelResolution,
                                        modelOrigin: HelperModelOrigin, minutes: Int, title: String,
-                                       startedAt: Date, msgIdx: Int, blockIdx: Int,
-                                       converted: Bool) -> (output: String, success: Bool) {
+                                       startedAt: Date,
+                                       converted: Bool, expiring: Bool = false) -> (output: String, success: Bool) {
         let registry = AgentJobRegistry.shared
 
         // Live mirror of the child's activity into the parent block, keyed by
@@ -809,6 +926,7 @@ extension AIChatViewModel {
                 self.syncHelperModel(job: job, child: child, toolUseId: toolUseId)
                 let info = SessionActivityTracker.shared.sessionToolInfo[childId]
                 job.summaryLine = Self.runSummaryLine(child: child)
+                if job.keepParentAnswer { continue }
                 self.writeParentBlock(toolUseId: toolUseId,
                                       content: Self.progressLine(title: title,
                                                                  tool: info?.toolName ?? "",
@@ -866,6 +984,11 @@ extension AIChatViewModel {
                 "elapsed_s": Int(finished.elapsed ?? 0),
                 "child_session_id": childId,
                 "job_id": finished.id,
+                "termination_reason": finished.terminationReason.rawValue,
+                "budget_initial_minutes": finished.budgetClock.map { $0.initialMinutes as Any } ?? NSNull(),
+                "budget_total_minutes": finished.budgetClock.map { $0.lifetimeMinutes as Any } ?? NSNull(),
+                "budget_extension_count": finished.budgetClock?.extensions ?? 0,
+                "budget_deadline": finished.budgetClock.map { $0.deadline.timeIntervalSince1970 as Any } ?? NSNull(),
                 "delivered_as": "new turn in this conversation",
                 "summary": finished.summaryLine ?? "",
             ]
@@ -878,14 +1001,18 @@ extension AIChatViewModel {
             case .timeout: .failed(message: AppLocalized("Timed out"))
             default: .failed(message: AppLocalized("Failed"))
             }
+            // A continuation's new answer goes to its own callback. Do not
+            // destroy an older answer when the follow-up fails or times out.
+            guard !finished.keepParentAnswer else { return }
             let finalJSON = Self.jsonString(payload)
             self.writeParentBlock(toolUseId: toolUseId, content: finalJSON, status: finalStatus)
             self.persistFinalDelegateResult(toolUseId: toolUseId, content: finalJSON, status: finalStatus)
             logger.info("[delegate_task] BACKGROUND END job=\(finished.id.prefix(8)) state=\(finished.state.rawValue)")
         }
 
-        // Budget + watcher. `job.task` is cancelled by markFinished, so the
-        // sleeper dies with the job.
+        // One shared budget ticker + one activity watcher. Both monitors are
+        // cancelled when the job finishes, when either monitor wins, or when
+        // the parent explicitly stops this job.
         job.task = Task { @MainActor in
             let watcher = Task { @MainActor in
                 // Current value first: the child can fail between `.sent` and
@@ -896,42 +1023,58 @@ extension AIChatViewModel {
                 for await processing in child.$isProcessing.values where !processing { break }
             }
             let budget = Task { @MainActor () -> Bool in
-                do { try await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000); return true }
-                catch { return false }
-            }
-            let timedOut: Bool = await withTaskGroup(of: Bool.self) { group -> Bool in
-                group.addTask { await watcher.value; return false }
-                group.addTask { await budget.value }
-                let first = await group.next() ?? false
-                budget.cancel(); watcher.cancel(); group.cancelAll()
-                return first
-            }
-            var cancelledForTimeout = false
-            if timedOut, child.isProcessing {
-                // [T-agent-wrapup-turn] Ask for the deliverable first; cancel
-                // only if the wrap-up turn does not finish within the grace.
-                logger.warning("[delegate_task] BACKGROUND budget over after \(minutes)m — asking child \(childId.prefix(8)) to wrap up")
-                if await !Self.awaitHelperWrapUp(child, childId: childId) {
-                    logger.warning("[delegate_task] BACKGROUND TIMEOUT (+grace) — cancelling child \(childId.prefix(8))")
-                    cancelledForTimeout = true
-                    child.cancel()
-                    // [T-sub-agents-busy] Bounded wait, NOT a bare
-                    // `for await …$isProcessing.values`: that waits for the
-                    // next PUBLISH, so if cancel() already settled the child
-                    // (or it finished on its own in the same instant) nothing
-                    // is ever emitted and this task hangs — leaving the job
-                    // pinned to `running` for the life of the process, which
-                    // now also pins the composer to Stop. awaitChildIdle
-                    // checks the current value first and gives up after the
-                    // grace period regardless.
-                    if await !Self.awaitChildIdle(child, seconds: Self.helperWrapUpGraceSeconds) {
-                        logger.warning("[delegate_task] child \(childId.prefix(8)) still processing after cancel — closing the job anyway")
+                while !Task.isCancelled, job.state == .running, child.isProcessing {
+                    switch registry.tickBudget(jobId: job.id) {
+                    case .none: break
+                    case .warn:
+                        child.helperBudgetNotice = "Time is running short. Finish the deliverable or report what remains."
+                        logger.info("[delegate_task] budget warning job=\(job.id.prefix(8))")
+                    case .askWrapUp:
+                        // A previous grant may not have reached the loop yet. This deadline supersedes it.
+                        child.helperWrapUpRevoked = false
+                        child.helperBudgetNotice = nil
+                        child.helperWrapUpRequested = true
+                        logger.warning("[delegate_task] background budget expired job=\(job.id.prefix(8)) — requesting a deliverable")
+                    case .stopTool:
+                        if Self.patienceOver(job: job, child: child, childId: childId) {
+                            return true
+                        }
+                    case .cancel:
+                        return Self.cutChildForBudget(job: job, child: child, childId: childId, why: "(+grace)")
                     }
+                    do { try await Task.sleep(nanoseconds: 500_000_000) }
+                    catch { return false }
+                }
+                return false
+            }
+            let timedOut: Bool = await withTaskCancellationHandler(operation: {
+                await withTaskGroup(of: Bool.self) { group -> Bool in
+                    group.addTask { await watcher.value; return false }
+                    group.addTask { await budget.value }
+                    let first = await group.next() ?? false
+                    budget.cancel(); watcher.cancel(); group.cancelAll()
+                    return first
+                }
+            }, onCancel: {
+                // These two short-lived monitors are unstructured Tasks; cancel
+                // them explicitly if the parent job itself is stopped.
+                budget.cancel()
+                watcher.cancel()
+            })
+            guard !Task.isCancelled, job.state == .running else { return }
+            let cancelledForTimeout = timedOut || job.budgetClock?.isCut == true
+            if cancelledForTimeout, child.isProcessing {
+                logger.warning("[delegate_task] budget and grace expired job=\(job.id.prefix(8)) — cancelling child")
+                // Keep the existing bounded settle. Cancellation may finish before
+                // the observer publishes the next isProcessing value.
+                if await !Self.awaitChildIdle(child, seconds: Self.helperWrapUpGraceSeconds) {
+                    logger.warning("[delegate_task] child \(childId.prefix(8)) still processing after budget cancellation")
                 }
             }
             // Idempotent with the registry's loop-end observer.
             let text = await AgentJobRegistry.lastAssistantText(sessionId: childId)
-            let state: AgentJobState = cancelledForTimeout ? .timeout : (child.userDidCancel ? .cancelled : .done)
+            guard !Task.isCancelled, job.state == .running else { return }
+            let state: AgentJobState = cancelledForTimeout ? .timeout : (child.userDidCancel ? .cancelled : (child.errorMessage == nil ? .done : .failed))
             registry.finish(job.id, state: state, result: text)
         }
 
@@ -939,7 +1082,7 @@ extension AIChatViewModel {
 
         JobInsuranceNotification.schedule(
             jobId: job.id,
-            at: startedAt.addingTimeInterval(TimeInterval(minutes * 60 + 60)),
+            at: (job.budgetClock?.deadline ?? startedAt.addingTimeInterval(TimeInterval(minutes * 60))).addingTimeInterval(Self.helperWrapUpGraceSeconds + 60),
             title: AppLocalized("Minis agent"),
             body: String(format: AppLocalized("The agent \"%@\" may have finished or been interrupted. Open to check."), title),
             userInfo: ["sessionId": job.target.parentSessionId ?? "", "childSessionId": childId, "helperJobId": job.id])
@@ -967,6 +1110,11 @@ extension AIChatViewModel {
                 ? "The user sent a new message while you were waiting, so this delegation was moved to the background. Answer the user now; the agent's result will arrive as a NEW MESSAGE in this conversation (prefixed [Background task finished …]) when it is done. Use agent_status if you need its current state."
                 : "The agent is running in the background. Its result will arrive as a NEW MESSAGE in this conversation (prefixed [Background task finished …]) when it is done — end this turn when you have nothing else to do. Use agent_status to check on it or cancel it; do not poll in a loop.",
         ]
+        if expiring {
+            payload["budget_expiring"] = true
+            payload["extendable_minutes"] = job.budgetClock?.extendableMinutes ?? 0
+            payload["note"] = "The time budget is nearly up. The child continues on its original clock. Extend only if needed using action=extend, job_id and minutes; otherwise wait for completion."
+        }
         // This JSON is what the parent persists as the tool_result, so a
         // block reloaded after a restart still knows tier + resolved model
         // (and whatever effective model was confirmed before the parent
@@ -976,8 +1124,11 @@ extension AIChatViewModel {
             payload.merge(identity.payload()) { _, new in new }
         }
         let json = Self.jsonString(payload)
-        writeParentBlock(msgIdx: msgIdx, blockIdx: blockIdx,
-                         content: Self.progressLine(title: title, tool: "", status: AppLocalized("running in background"), elapsed: 0))
+        if !job.keepParentAnswer {
+            writeParentBlock(toolUseId: toolUseId,
+                             content: Self.progressLine(title: title, tool: "", status: AppLocalized("running in background"), elapsed: 0),
+                             status: .running)
+        }
         logger.info("[delegate_task] BACKGROUND START job=\(job.id.prefix(8)) child=\(childId.prefix(8)) budget=\(minutes)m")
         return (json, true)
     }
@@ -1349,12 +1500,15 @@ extension AIChatViewModel {
     /// than the msg/block indices the original call had) is what makes this
     /// safe: those indices go stale while the delegation sits in the queue.
     @discardableResult
-    func executeDelegateTaskQueued(args: [String: Any], toolUseId: String) async -> Bool {
+    func executeDelegateTaskQueued(args: [String: Any], toolUseId: String,
+                                   slot: AgentJobRegistry.ChildStart) async -> Bool {
         // [T-sub-agents-resume] A queued RESUME is not a fresh delegation: it
         // has no `task`, and its child session already exists. Route it back to
         // the resume path instead of trying to spawn a new sub agent.
         if let childId = args["__resume_child"] as? String {
-            let failure = await resumeInterruptedHelper(childSessionId: childId)
+            let failure = await resumeInterruptedHelper(childSessionId: childId,
+                minutes: args["minutes"] as? Int, message: args["message"] as? String,
+                fromQueue: true, slot: slot, expectedJob: args["__resume_job"] as? String, onlyInterrupted: args["__interrupted_only"] as? Bool ?? true)
             if let failure {
                 logger.warning("[subagent_task] queued resume failed — \(failure)")
             }
@@ -1369,10 +1523,8 @@ extension AIChatViewModel {
         // positional (the Nth delegate block of the turn), and the block's
         // position never changes, so a task queued for being 4th of 5 is
         // still 4th of 5 every time a slot frees.
-        var args = args
-        args[Self.queuedReentryKey] = true
         let r = await executeDelegateTask(args: args, toolUseId: toolUseId,
-                                          msgIdx: msgIdx, blockIdx: blockIdx)
+                                          msgIdx: msgIdx, blockIdx: blockIdx, slot: slot)
         return r.success
     }
 
@@ -1423,11 +1575,38 @@ extension AIChatViewModel {
         guard let sid = sessionId else {
             return (Self.jsonString(["ok": false, "error": "no_session"]), false)
         }
+        var requested: Int?
+        if let value = args["minutes"] {
+            guard let amount = Self.validHelperBudget(value) else {
+                return (Self.jsonString(["ok": false, "error": "invalid_resume_minutes"]), false)
+            }
+            requested = amount
+        }
+        if args["message"] != nil && args["message"] as? String == nil {
+            return (Self.jsonString(["ok": false, "error": "invalid_resume_message"]), false)
+        }
+        let jobArg = (args["job_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var expectedJob: String?
         var targets: [String] = []
-        if let one = (args["child_session_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+        var onlyInterrupted = false
+        if !jobArg.isEmpty {
+            let matches = HelperRunLedger.shared.history(parent: sid, prefix: jobArg)
+            guard matches.count == 1, let row = matches.first else {
+                return (Self.jsonString(["ok": false, "error": "job_not_found_or_ambiguous"]), false)
+            }
+            if let other = args["child_session_id"] as? String, !other.isEmpty, other != row.child {
+                return (Self.jsonString(["ok": false, "error": "conflicting_resume_target"]), false)
+            }
+            targets = [row.child]
+            expectedJob = row.job
+        } else if let one = (args["child_session_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !one.isEmpty {
             targets = [one]
         } else {
+            guard args["child_session_id"] == nil, args["job_id"] == nil else {
+                return (Self.jsonString(["ok": false, "error": "invalid_resume_target"]), false)
+            }
+            onlyInterrupted = true
             targets = Self.interruptedChildIds(in: self)
         }
         guard !targets.isEmpty else {
@@ -1437,24 +1616,32 @@ extension AIChatViewModel {
             ]), true)
         }
         var ok: [String] = []
+        var waiting: [String] = []
         var failed: [[String: Any]] = []
         for childId in targets {
-            if let why = await resumeInterruptedHelper(childSessionId: childId) {
+            if let why = await resumeInterruptedHelper(childSessionId: childId, minutes: requested,
+                message: args["message"] as? String, expectedJob: expectedJob, onlyInterrupted: onlyInterrupted) {
                 failed.append(["child_session_id": childId, "reason": why])
             } else {
-                ok.append(childId)
+                if AgentJobRegistry.shared.queuedDelegations.contains(where: {
+                    $0.parentSessionId == sid && ($0.args["__resume_child"] as? String) == childId
+                }) { waiting.append(childId) } else { ok.append(childId) }
             }
         }
-        logger.info("[subagent_task] RESUME action requested=\(targets.count) started=\(ok.count) failed=\(failed.count)")
+        if ok.count == 1, targets.count == 1, let child = ok.first,
+           let job = AgentJobRegistry.shared.activeChildren(parent: sid).first(where: { $0.runSessionId == child && $0.isContinuation }),
+           let clock = job.budgetClock {
+            return (Self.jsonString(["ok": true, "status": "continued", "job_id": job.id,
+                                     "child_session_id": child, "child_session_ids": [child],
+                                     "budget_minutes": clock.totalMinutes,
+                                     "total_minutes_left": max(0, SubAgentBudgetClock.maxTotalMinutes - clock.lifetimeMinutes)]), true)
+        }
+        let accepted = !ok.isEmpty || !waiting.isEmpty
         return (Self.jsonString([
-            "ok": !ok.isEmpty,
-            "resumed": ok.count,
-            "child_session_ids": ok,
-            "failed": failed.isEmpty ? NSNull() : failed,
-            "detail": ok.isEmpty
-                ? "None could be resumed."
-                : "\(ok.count) sub agent(s) restarted; each reports back as a new message when it finishes. Do not re-delegate them.",
-        ]), !ok.isEmpty)
+            "ok": accepted, "resumed": ok.count, "queued": waiting.count,
+            "child_session_ids": ok, "queued_child_session_ids": waiting, "failed": failed,
+            "detail": accepted ? "\(ok.count) restarted, \(waiting.count) queued. Do not re-delegate them." : "None could be resumed."
+        ]), accepted)
     }
 
     /// Child session ids of this conversation's interrupted sub agents: their
@@ -1472,6 +1659,27 @@ extension AIChatViewModel {
         var lost = 0
         for msg in messages where msg.role == .assistant {
             for block in msg.blocks {
+                // Reconcile stale start receipts without re-sending the callback or
+                // rewriting the transcript. Keep legacy jobs on their old fallback.
+                if case .delegateTool = block.kind, let parent = sessionId,
+                   var receipt = Self.parseDelegateResult(block.content),
+                   receipt["status"] as? String == "running",
+                   let child = receipt["child_session_id"] as? String,
+                   let saved = HelperRunLedger.shared.record(child: child, parent: parent),
+                   (receipt["job_id"] as? String) == saved.job, saved.status != "running",
+                   !registry.activeChildren(parent: parent).contains(where: { $0.runSessionId == child }) {
+                    receipt.merge(saved.payload) { _, new in new }
+                    receipt["ok"] = saved.status == "completed"
+                    receipt.removeValue(forKey: "note")
+                    block.content = Self.jsonString(receipt)
+                    switch saved.status {
+                    case "completed": block.toolStatus = .success
+                    case "cancelled", "interrupted": block.toolStatus = .cancelled
+                    case "timeout": block.toolStatus = .failed(message: AppLocalized("Timed out"))
+                    default: block.toolStatus = .failed(message: AppLocalized("Failed"))
+                    }
+                    continue
+                }
                 // [T-subagent-control-not-lost] Skip control calls. `queued`
                 // means two unrelated things on two unrelated queues:
                 //
@@ -1499,7 +1707,8 @@ extension AIChatViewModel {
                       let obj = AIChatViewModel.parseDelegateResult(block.content),
                       (obj["status"] as? String) == "queued",
                       let tid = block.toolUseId,
-                      !registry.isQueued(toolUseId: tid) else { continue }
+                      !registry.isQueued(toolUseId: tid, parent: sessionId),
+                      !registry.starting(parent: sessionId ?? "", tool: tid) else { continue }
                 block.helperQueueLost = true
                 lost += 1
             }
@@ -1513,23 +1722,84 @@ extension AIChatViewModel {
         var out: [String] = []
         for msg in vm.messages {
             for b in msg.blocks {
-                guard case .delegateTool = b.kind,
+                guard case .delegateTool = b.kind, !HelperBlockInfo.isControlOnly(b),
+                      let parent = vm.sessionId, let tid = b.toolUseId,
+                      !AgentJobRegistry.shared.isQueued(toolUseId: tid, parent: parent),
                       let obj = AIChatViewModel.parseDelegateResult(b.content),
-                      (obj["status"] as? String) == "running",
                       let child = obj["child_session_id"] as? String else { continue }
+                let saved = HelperRunLedger.shared.record(child: child, parent: parent)
+                let status = saved?.status ?? (obj["status"] as? String)
+                guard status == "interrupted" || (saved == nil && status == "running") else { continue }
                 let alive = AgentJobRegistry.shared.list().contains {
                     $0.runSessionId == child && ($0.state == .running || $0.state == .pending)
                 }
-                if !alive, !out.contains(child) { out.append(child) }
+                if !alive, !out.contains(child) {
+                    out.append(child)
+                }
             }
         }
         return out
     }
 
+    // Only called from the visible local view, never from loadSession (which
+    // also serves background sync and the child transcript sheet). The legacy
+    // callback contract uses a progress envelope, not a successful final result.
+    func notifyInterruptedSubAgents(parent: String, visible: () -> Bool) async {
+        let ledger = HelperRunLedger.shared
+        let registry = AgentJobRegistry.shared
+        let lock = SessionLockStore.shared
+        func permitted() -> Bool {
+            !Task.isCancelled && visible() && AppLifecycle.isActive && !isHelper && remoteDeviceId == nil
+                && sessionId == parent && Self.activeSessionId == parent && !isLoadingSession && !isProcessing
+                && !isCompacting && !delegationResultsAreMuted && !lock.appIsLocked && !lock.showPrivacyScreen
+                && !lock.isLocked(parent) && !lock.isVisuallyLocked(parent)
+        }
+        guard permitted() else { return }
+        for child in Self.interruptedChildIds(in: self) {
+            guard permitted() else { return }
+            guard let row = ledger.record(child: child, parent: parent), row.status == "interrupted",
+                  row.delivery == "not_sent", !lock.isLocked(child), !ledger.isStarting(child),
+                  let session = await ChatStore.shared.getSession(child), session.parentSessionId == parent,
+                  let tid = session.parentToolUseId, await ChatStore.shared.sessionExists(id: parent),
+                  permitted(), !lock.isLocked(child), !ledger.isStarting(child), !registry.isQueued(toolUseId: tid, parent: parent), !registry.starting(parent: parent, tool: tid),
+                  !registry.activeChildren(parent: parent).contains(where: { $0.runSessionId == child }),
+                  let (m, b) = blockIndices(forToolUseId: tid),
+                  let receipt = Self.parseDelegateResult(messages[m].blocks[b].content),
+                  receipt["child_session_id"] as? String == child else { continue }
+            let callback = AgentCallback(kind: .progress, jobId: row.job, childSessionId: child,
+                title: messages[m].blocks[b].toolSummary ?? AppLocalized("Agent"), status: "interrupted",
+                tier: nil, elapsed: nil, tool: nil, activity: nil, turn: nil, summary: nil,
+                body: "The app exited during this run. It did not finish and has NOT restarted. If the work is still needed, use subagent_task action=resume with this child_session_id to continue its existing context. Otherwise leave it interrupted. Do not report this as a completed result.")
+            guard ledger.claimNotice(row) else { continue }
+            let outcome = submitProgrammaticPrompt(callback.xml, origin: .job(jobId: row.job), silent: true)
+            switch outcome {
+            case .sent, .queued: ledger.finishNotice(row, delivered: true)
+            case .rejected: ledger.finishNotice(row, delivered: false)
+            }
+            // A new processing cycle re-arms the view only after the turn ends.
+            return
+        }
+    }
+
+    private static func validHelperBudget(_ raw: Any) -> Int? {
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let value = Int(exactly: number.doubleValue), (1...helperMaxMinutes).contains(value) else { return nil }
+        return value
+    }
+
     @discardableResult
-    func resumeInterruptedHelper(childSessionId childId: String) async -> String? {
-        guard !isHelper else { return "a sub agent cannot resume another" }
+    func resumeInterruptedHelper(childSessionId childId: String, minutes asked: Int? = nil,
+                                 message: String? = nil, fromQueue: Bool = false,
+                                 slot: AgentJobRegistry.ChildStart? = nil, expectedJob: String? = nil,
+                                 onlyInterrupted: Bool = true) async -> String? {
+        guard !isHelper, remoteDeviceId == nil else { return "only a local parent can resume an agent" }
         guard let parentSid = sessionId else { return "no session" }
+        let ledger = HelperRunLedger.shared
+        let lock = SessionLockStore.shared
+        guard !lock.appIsLocked, !lock.showPrivacyScreen, !lock.isLocked(parentSid), !lock.isLocked(childId),
+              ledger.canReadHistory() else { return "unlock the conversation before resuming" }
+        guard ledger.claimResume(childId) else { return "that agent is already restarting" }
+        defer { ledger.releaseResume(childId) }
         guard await ChatStore.shared.sessionExists(id: childId) else {
             return "that sub agent's session no longer exists"
         }
@@ -1537,7 +1807,7 @@ extension AIChatViewModel {
         // Already running (double tap, or it was resumed from another surface).
         if registry.list().contains(where: { $0.runSessionId == childId
             && ($0.state == .running || $0.state == .pending) }) {
-            return nil
+            return "that sub agent is already running"
         }
 
         // ── Rebuild the identity from persisted state ────────────────────
@@ -1546,6 +1816,10 @@ extension AIChatViewModel {
               childSession.parentSessionId == parentSid else {
             return "that sub agent is not part of this conversation"
         }
+        guard !registry.isQueued(toolUseId: toolUseId, parent: parentSid), slot != nil || !registry.starting(parent: parentSid, tool: toolUseId)
+        else { return "that agent is already queued" }
+        let previous = ledger.record(child: childId, parent: parentSid)
+        if let expectedJob, expectedJob != previous?.job { return "that run is no longer current" }
         // Split into statements on purpose: as one chained expression this
         // defeats the type checker (it reported "failed to produce diagnostic").
         var parentBlock: AssistantBlock?
@@ -1559,6 +1833,66 @@ extension AIChatViewModel {
         if let parentBlock {
             payload = AIChatViewModel.parseDelegateResult(parentBlock.content)
         }
+        guard let block = parentBlock, case .delegateTool = block.kind, !HelperBlockInfo.isControlOnly(block),
+              (payload?["child_session_id"] as? String ?? block.helperChildSessionId) == childId else {
+            return "the original delegation is missing or no longer matches this child"
+        }
+        let originalStatus = payload?["status"] as? String
+        if previous == nil, let totalValue = payload?["budget_total_minutes"], !(totalValue is NSNull),
+           Self.validHelperBudget(totalValue) == nil { return "invalid total budget" }
+        let status = previous?.status ?? originalStatus ?? ""
+        let followUp = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let continuing = status == "timeout" || status == "completed"
+        if continuing {
+            guard !onlyInterrupted else { return "that agent has already ended" }
+            guard status != "completed" || !followUp.isEmpty else { return "it already answered; specify the next step in message" }
+        } else if let previous {
+            guard previous.status == "interrupted" else { return "that sub agent is not interrupted" }
+        } else {
+            // A legacy 'running' card is a hint, not a command. Ignore a
+            // trailing answer, a manual stop marker and any earlier tool use.
+            guard status == "running" || status == "interrupted",
+                  let tail = await ChatStore.shared.loadMessages(sessionId: childId).last,
+                  ChatStore.isInterruptedTail(role: tail.role, parts: tail.parts),
+                  tail.role != .user || tail.parts.allSatisfy({ if case .toolResult = $0 { return true }; return false })
+            else { return "the old transcript does not end in an interrupted tool turn" }
+        }
+        var original: Int?
+        if let previous {
+            let prior = previous.prior ?? 0
+            guard (0...59).contains(prior), (1...60).contains(previous.total), previous.total > prior else {
+                return "invalid stored budget"
+            }
+            original = previous.total - prior
+        } else {
+            let input = block.toolInputArgs.flatMap { $0.data(using: .utf8) }
+            let args = input.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            if let value = args?["max_minutes"] ?? payload?["budget_minutes"] ?? payload?["budget_initial_minutes"] {
+                guard let parsed = Self.validHelperBudget(value) else { return "invalid original budget" }
+                original = parsed
+            }
+        }
+        var priorMinutes = previous?.prior ?? 0
+        if continuing {
+            if let row = previous {
+                if status == "completed", let end = row.ended {
+                    let elapsed = min(3600.0, max(0.0, end.timeIntervalSince(row.started)))
+                    priorMinutes += max(1, Int((elapsed / 60).rounded(.up)))
+                } else { priorMinutes = row.total }
+            } else if let total = payload?["budget_total_minutes"] as? Int {
+                priorMinutes = total
+            } else if status == "timeout", let original {
+                priorMinutes = original
+            } else if let raw = payload?["elapsed_s"] as? NSNumber, CFGetTypeID(raw) != CFBooleanGetTypeID(),
+                      let elapsed = Int(exactly: raw.doubleValue), elapsed >= 0 {
+                priorMinutes = max(1, (min(3600, elapsed) + 59) / 60)
+            } else { priorMinutes = original ?? Self.helperDefaultMinutes }
+        }
+        let left = SubAgentBudgetClock.maxTotalMinutes - priorMinutes
+        guard left > 0 else { return "the 60 min budget has been used up" }
+        if let asked, !(1...left).contains(asked) { return "only \(left) min of the total budget remain" }
+        let minutes = min(asked ?? original ?? Self.helperDefaultMinutes, left)
+        let preserve = ["completed", "timeout", "no_deliverable"].contains(originalStatus ?? "")
         var title = AppLocalized("Agent")
         if let t = payload?["title"] as? String, !t.isEmpty {
             title = t
@@ -1599,22 +1933,38 @@ extension AIChatViewModel {
         }
 
         // ── Slot / queue, exactly as a fresh delegation ──────────────────
-        guard registry.canStartChildJob else {
-            let args: [String: Any] = ["__resume_child": childId, "tool_title": title]
-            _ = registry.enqueueDelegation(.init(parentSessionId: parentSid, args: args, toolUseId: toolUseId))
-            writeParentBlock(toolUseId: toolUseId,
-                             content: Self.jsonString([
-                                "ok": true, "status": "queued",
-                                "detail": "All slots are busy; this resume is queued and starts when one frees.",
-                             ]),
-                             status: .running)
+        // Load before the final capacity check: actor hops can yield the slot.
+        // Keep the original receipt intact while waiting so re-entry can still
+        // recover its identity, its previous answer and its original budget.
+        guard !Task.isCancelled, sessionId == parentSid, !lock.appIsLocked, !lock.showPrivacyScreen,
+              !lock.isLocked(parentSid), !lock.isLocked(childId) else { return "session no longer available" }
+        let (child, fresh) = ViewModelCache.shared.getOrCreate(for: childId, kind: .child)
+        guard !child.isProcessing, !child.isLoadingSession else { return "it is still busy; try again shortly" }
+        if fresh || child.messages.isEmpty { await child.loadSession() }
+        guard await ChatStore.shared.sessionExists(id: parentSid),
+              let liveSession = await ChatStore.shared.getSession(childId),
+              liveSession.parentSessionId == parentSid, liveSession.parentToolUseId == toolUseId,
+              !child.isProcessing, !child.isLoadingSession, !child.messages.isEmpty, child.sessionId == childId,
+              !Task.isCancelled, sessionId == parentSid, remoteDeviceId == nil,
+              (!fromQueue || !delegationResultsAreMuted),
+              !lock.appIsLocked, !lock.showPrivacyScreen, !lock.isLocked(parentSid), !lock.isLocked(childId),
+              ledger.record(child: childId, parent: parentSid)?.job == previous?.job,
+              !registry.isQueued(toolUseId: toolUseId, parent: parentSid),
+              !registry.activeChildren(parent: parentSid).contains(where: { $0.runSessionId == childId })
+        else { return "the delegation changed while restarting" }
+        if let slot {
+            guard slot.parent == parentSid, slot.tool == toolUseId, registry.holds(slot) else {
+                return "this queued restart was cancelled"
+            }
+        } else if registry.starting(parent: parentSid, tool: toolUseId) { return "already starting" }
+        guard slot != nil || registry.hasSlot(parent: parentSid) else {
+            var args: [String: Any] = ["__resume_child": childId, "tool_title": title,
+                                       "__interrupted_only": onlyInterrupted, "minutes": minutes, "message": followUp]
+            if let previous { args["__resume_job"] = previous.job }
+            guard registry.enqueueDelegation(.init(parentSessionId: parentSid, args: args, toolUseId: toolUseId))
+            else { return "the queue is full; this agent was not restarted" }
             return nil
         }
-
-        // ── Child VM ─────────────────────────────────────────────────────
-        // [T-vmcache-pools] Resume path — same child pool as the start path.
-        let (child, fresh) = ViewModelCache.shared.getOrCreate(for: childId, kind: .child)
-        if fresh || child.messages.isEmpty { await child.loadSession() }
         child.sessionSource = sessionSource
         child.memoryEnabled = false
         child.suppressGeneralCompletionNotification = true
@@ -1628,7 +1978,10 @@ extension AIChatViewModel {
         job.subAgentName = subAgent.name
         job.modelIdentity = HelperModelIdentity.make(resolution: resolution)
         job.wasResumed = true
+        job.isContinuation = continuing
+        job.keepParentAnswer = preserve
 
+        child.resetHelperBudgetState()
         child.helperConfig = HelperConfig(parentSessionId: parentSid,
                                           parentToolUseId: toolUseId,
                                           jobId: job.id,
@@ -1666,7 +2019,11 @@ extension AIChatViewModel {
         // ── Continue the run ─────────────────────────────────────────────
         // The notice goes in as a normal programmatic prompt, so the child
         // reads it at the top of its next turn like any other injected text.
-        let outcome = child.submitProgrammaticPrompt(Self.helperResumeNotice,
+        var notice = continuing
+            ? "[Continue this same task for up to \(minutes) min. The prior result stands. Do not repeat completed work.]"
+            : Self.helperResumeNotice
+        if !followUp.isEmpty { notice += "\n" + followUp }
+        let outcome = child.submitProgrammaticPrompt(notice,
                                                      origin: .job(jobId: job.id), silent: true)
         guard outcome == .sent else {
             job.then = AgentJobThen.none
@@ -1674,6 +2031,12 @@ extension AIChatViewModel {
             return "the sub agent session did not restart (\(String(describing: outcome)))"
         }
         registry.markRunning(job.id, sessionId: childId)
+        let restartedAt = Date()
+        guard registry.startBudget(jobId: job.id, minutes: minutes, startedAt: restartedAt, priorMinutes: priorMinutes) else {
+            child.cancel(userInitiated: false)
+            registry.finish(job.id, state: .failed, result: nil)
+            return "the resumed sub agent could not start its run clock"
+        }
         // [T-sub-agents-badge] Same rule on resume: named once it is running.
         for msg in messages where msg.role == .assistant {
             if let block = msg.blocks.first(where: { $0.toolUseId == toolUseId }) {
@@ -1697,8 +2060,8 @@ extension AIChatViewModel {
         _ = startBackgroundHelper(job: job, child: child, childId: childId,
                                   toolUseId: toolUseId, resolution: resolution,
                                   modelOrigin: resolution.origin,
-                                  minutes: Self.helperDefaultMinutes, title: title,
-                                  startedAt: Date(), msgIdx: 0, blockIdx: 0, converted: false)
+                                  minutes: minutes, title: title,
+                                  startedAt: restartedAt, converted: false)
         return nil
     }
 }

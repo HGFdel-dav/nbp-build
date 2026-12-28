@@ -97,7 +97,11 @@ need('deliver(generation: publishGeneration' in store, 'publish uses real runtim
 
 # Tool images must decode/JPEG off MainActor (the 29.9s IPS stack).
 tools = read(ROOT / 'Agent/Chat/AIChatViewModel+ConcurrentTools.swift')
-need('await AttachmentImageCodec.resizedJPEG' in tools, 'tool screenshot resize is off-main')
+codec = read(ROOT / 'Agent/Chat/AttachmentProcessing.swift')
+for name in ['modelImage', 'analyzeForRead']:
+    part = codec.split('static func ' + name + '(', 1)[1].split('\n    }', 1)[0]
+    need('await AttachmentImageCodec.' + name in tools and 'DispatchQueue.global(qos: .userInitiated).async' in part and
+         part.index('DispatchQueue.global') < part.index('ModelImageGate.prepare('), name + ' must decode on a worker')
 need('await AttachmentImageCodec.analyzeForRead' in tools, 'read_image decode is off-main')
 need('toolImageData = Self.resizedImageData' not in tools, 'no sync tool image resize remains')
 policy = read(ROOT / 'Views/Settings/PluginDevView.swift')

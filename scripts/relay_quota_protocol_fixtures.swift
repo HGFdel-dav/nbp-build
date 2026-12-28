@@ -113,4 +113,23 @@ check(changedFamily.readings.contains { $0.source == .newAPIAccount && $0.refres
 let oldWallet = Q.Snapshot(owner: "owner-a", readings: wallet, attempts: [])
 let switched = Q.Snapshot(owner: "owner-a", readings: plan, attempts: changedFamily.attempts).merging(previous: oldWallet)
 check(switched.readings.count == 1 && switched.readings[0].scope == .subscription, "wallet-to-plan replacement")
+// 1.16 origin and amount isolation: synthetic data only, no transport.
+check(Q.vendorSources(host: "api.deepseek.com.relay.invalid") == nil, "suffix not vendor")
+check(Q.vendorSources(host: "api.x.ai") == [], "no upstream API, not a relay")
+check(Q.vendorSources(host: "api.xiaomimimo.com") == [], "MiMo unsupported")
+let dsBalances = try Q.parseVendor(data(#"{"balance_infos":[{"currency":"CNY","total_balance":"9.50"},{"currency":"USD","total_balance":0}]}"#), source: .deepSeek, host: "api.deepseek.com", now: now)
+check(dsBalances.count == 2 && dsBalances[0].id != dsBalances[1].id, "different currency pools")
+check(dsBalances[0].remaining == 9.5 && !dsBalances[0].unit.isUSD && dsBalances[1].remaining == 0, "zero is not missing")
+let cnWallet = try Q.parseVendor(data(#"{"data":{"available_balance":1}}"#), source: .moonshot, host: "api.moonshot.cn", now: now)
+check(cnWallet.first?.unit == .currency("CNY"), "site controls denomination")
+let sfWallet = try Q.parseVendor(data(#"{"data":{"totalBalance":"5.30"}}"#), source: .siliconFlow, host: "api.siliconflow.com", now: now)
+check(sfWallet.first?.unit == .currency("USD") && sfWallet.first?.remaining == 5.30, "SiliconFlow international")
+let orCredits = try Q.parseVendor(data(#"{"data":{"total_credits":6,"total_usage":2}}"#), source: .routerCredits, host: "openrouter.ai", now: now)
+check(orCredits.first?.remaining == 4, "OpenRouter credit wallet")
+let orBudget = try Q.parseVendor(data(#"{"data":{"limit":5,"usage":50,"limit_reset":"daily"}}"#), source: .routerLimit, host: "openrouter.ai", now: now)
+check(orBudget[0].remaining == nil && orBudget[0].total == 5, "periodic limit cannot subtract lifetime usage")
+let noCap = try Q.parseVendor(data(#"{"data":{"limit":null}}"#), source: .routerLimit, host: "openrouter.ai", now: now)
+check(noCap.isEmpty, "no budget is not a balance")
+rejects("boolean cannot become a balance") { _ = try Q.parseVendor(data(#"{"data":{"available_balance":true}}"#), source: .moonshot, host: "api.moonshot.ai", now: now) }
+rejects("wrong family") { _ = try Q.parseVendor(data(#"{"data":{"totalBalance":3}}"#), source: .siliconFlow, host: "api.moonshot.ai", now: now) }
 print("RelayQuotaProtocol Foundation fixtures PASS: \(count)")

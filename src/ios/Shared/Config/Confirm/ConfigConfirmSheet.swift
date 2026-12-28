@@ -125,6 +125,14 @@ private struct ConfigConfirmRow: View {
             }
             .font(.system(.footnote, design: .monospaced))
 
+            if let summary = item.readableSummary, !summary.isEmpty {
+                Text(summary)
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(Text(summary))
+            }
+
             if item.risk == .destructive {
                 Label("This may affect later tool calls.", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption2)

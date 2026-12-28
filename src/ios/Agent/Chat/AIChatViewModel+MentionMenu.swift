@@ -219,9 +219,13 @@ extension AIChatViewModel {
     /// Insert `entry.linuxPath` into the input, replacing the active `@<token>`.
     /// Leaves a trailing space so the user can keep typing.
     func selectMention(_ entry: FileMentionEntry) {
-        guard mentionAnchor >= 0 else { return }
         let nsText = inputText as NSString
-        let anchor = min(mentionAnchor, nsText.length)
+        let anchor = mentionAnchor
+        guard anchor >= 0, anchor < nsText.length,
+              nsText.character(at: anchor) == UInt16(UnicodeScalar("@").value) else {
+            dismissMentionMenu()
+            return
+        }
         // Replacement span: from `@` up to the next whitespace (or end).
         var endOffset = anchor + 1
         while endOffset < nsText.length {

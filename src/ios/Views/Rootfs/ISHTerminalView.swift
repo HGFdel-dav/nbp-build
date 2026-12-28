@@ -283,6 +283,7 @@ class ISHTerminalViewModel: ObservableObject {
         setupOutputCallback()
 
         guard !isShellStarted else { return }
+        emulator.previewSessionID = sessionId
         isShellStarted = true
 
         let totalStart = CFAbsoluteTimeGetCurrent()

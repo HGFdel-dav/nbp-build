@@ -1333,7 +1333,22 @@ final class CostLedger {
     private var entries: [Entry] = []
     private var totals: [String: Double] = [:]
 
-    private init() { load() }
+    // Disk state lives exclusively on queue. The UI only reads the small
+    // locked totals map. New charges can arrive before the first read finishes.
+    private var diskLoaded = false
+    private var pendingSave = false
+    private init() {
+        queue.async { [weak self] in self?.loadAndFlush() }
+    }
+
+    func whenLoaded(_ completion: @escaping @MainActor @Sendable () -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.loadAndFlush()
+            guard self.diskLoaded else { return }
+            Task { @MainActor in completion() }
+        }
+    }
 
     private var fileURL: URL? {
         guard let base = FileManager.default.urls(for: .applicationSupportDirectory,
@@ -1343,13 +1358,39 @@ final class CostLedger {
         return dir.appendingPathComponent("cost-ledger.json")
     }
 
-    private func load() {
-        guard let url = fileURL, let data = try? Data(contentsOf: url) else { return }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let decoded = try? decoder.decode([Entry].self, from: data) else { return }
-        entries = decoded
-        for e in decoded { totals[e.sessionId, default: 0] += e.usd }
+    // Serial queue only. Do not replace an unreadable file with a partial ledger.
+    private func loadAndFlush() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let url = fileURL else { return }
+        if !diskLoaded {
+            let previous: [Entry]
+            do {
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                previous = try decoder.decode([Entry].self, from: Data(contentsOf: url))
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                previous = []
+            } catch { return }
+            var merged = [String: Double]()
+            for e in previous { merged[e.sessionId, default: 0] += e.usd }
+            lock.lock()
+            // Charges arriving during decoding were recorded in memory once.
+            for (id, amount) in totals { merged[id, default: 0] += amount }
+            totals = merged
+            entries = Array((previous + entries).suffix(20_000))
+            lock.unlock()
+            diskLoaded = true
+        }
+        guard pendingSave else { return }
+        lock.lock()
+        let snapshot = entries
+        lock.unlock()
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        do {
+            try encoder.encode(snapshot).write(to: url, options: .atomic)
+            pendingSave = false
+        } catch { /* retry on the next record or load */ }
     }
 
     func record(sessionId: String, messageId: String, modelId: String,
@@ -1366,9 +1407,12 @@ final class CostLedger {
         entries.append(entry)
         if entries.count > 20_000 { entries.removeFirst(entries.count - 20_000) }
         totals[sessionId, default: 0] += usd
-        let snapshot = entries
         lock.unlock()
-        queue.async { [weak self] in self?.write(snapshot) }
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.pendingSave = true
+            self.loadAndFlush()
+        }
     }
 
     func total(for sessionId: String) -> Double {
@@ -1381,13 +1425,7 @@ final class CostLedger {
         return (totals[sessionId] ?? 0) > 0
     }
 
-    private func write(_ snapshot: [Entry]) {
-        guard let url = fileURL else { return }
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(snapshot) else { return }
-        try? data.write(to: url, options: .atomic)
-    }
+
 }
 
 /// [T-turn-cost-ledger] Read-only breakdown. The composer line deliberately

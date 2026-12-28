@@ -224,6 +224,7 @@
 		E5AIO0001 /* MemoryMonthlyAIIO.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AIO0011 /* MemoryMonthlyAIIO.swift */; };
 		E5AIS0001 /* MemoryMonthlySummarizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AIS0011 /* MemoryMonthlySummarizer.swift */; };
 		E5AJR0001 /* AgentJobRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AJR0011 /* AgentJobRegistry.swift */; };
+		E5AJR0005 /* SubAgentBudgetClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AJR0015 /* SubAgentBudgetClock.swift */; };
 		E5AJR0002 /* HelperRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AJR0012 /* HelperRunner.swift */; };
 		E5AJR0003 /* ModelTierResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AJR0013 /* ModelTierResolver.swift */; };
 		E5AJR0004 /* HelperSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5AJR0014 /* HelperSheet.swift */; };
@@ -460,9 +461,18 @@
 		E5QA0003 /* QuickActionWorkflow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QA0103 /* QuickActionWorkflow.swift */; };
 		E5QCARD01 /* QuestionCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QCARD01R /* QuestionCardView.swift */; };
 		E5QEXPT01 /* ChatExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QEXPT01R /* ChatExportView.swift */; };
+		A43800000000000000000001 /* VoiceSendGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A43800000000000000000002 /* VoiceSendGate.swift */; };
 		F1A000000000000000000030 /* ChatShareModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000033 /* ChatShareModel.swift */; };
 		F1A000000000000000000031 /* ChatShareSelectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000034 /* ChatShareSelectionView.swift */; };
 		F1A000000000000000000032 /* ChatExportRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000035 /* ChatExportRenderer.swift */; };
+		F6A000000000000000000011 /* QuotaModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6A000000000000000000001 /* QuotaModels.swift */; };
+		F6A000000000000000000012 /* QuotaRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6A000000000000000000002 /* QuotaRules.swift */; };
+		F6A000000000000000000013 /* SubscriptionParsers.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6A000000000000000000003 /* SubscriptionParsers.swift */; };
+		F6A000000000000000000014 /* SubscriptionUsage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6A000000000000000000004 /* SubscriptionUsage.swift */; };
+		FAE000000000000000000011 /* SubscriptionQuotaArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAE000000000000000000001 /* SubscriptionQuotaArchive.swift */; };
+		FAE000000000000000000012 /* ChatFloatingHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAE000000000000000000002 /* ChatFloatingHost.swift */; };
+		FAE000000000000000000013 /* FloatingWindowLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAE000000000000000000003 /* FloatingWindowLayout.swift */; };
+		FAE000000000000000000014 /* FloatingWindowRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAE000000000000000000004 /* FloatingWindowRegistry.swift */; };
 		E5QQUOT01 /* ProviderQuotaService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QQUOT01R /* ProviderQuotaService.swift */; };
 		E5QREL01 /* RelayQuotaProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QREL01R /* RelayQuotaProtocol.swift */; };
 		E5QSRCH01 /* ChatSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QSRCH01R /* ChatSearchView.swift */; };
@@ -482,6 +492,9 @@
 		E5SCH0002 /* ScheduledOffload.m in Sources */ = {isa = PBXBuildFile; fileRef = E5SCH0012 /* ScheduledOffload.m */; };
 		E5SCH0003 /* ScheduledOffloadBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SCH0013 /* ScheduledOffloadBridge.swift */; };
 		E5SCH0004 /* HelperSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SCH0014 /* HelperSettingsView.swift */; };
+		E5SCH0005 /* ScheduledPresetToolCall.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SCH0015 /* ScheduledPresetToolCall.swift */; };
+		E5STD0002 /* ScheduledTaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5STD0012 /* ScheduledTaskDetailView.swift */; };
+		E5STD0003 /* ScheduledTaskModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5STD0013 /* ScheduledTaskModels.swift */; };
 		E5SCHED01 /* ScheduledTasksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SCHED01R /* ScheduledTasksView.swift */; };
 		E5SCHK01 /* SubscriptionCheckinCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SCHK01R /* SubscriptionCheckinCoordinator.swift */; };
 		E5SD00009 /* ShortcutRunTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5SD00019 /* ShortcutRunTracker.swift */; };
@@ -568,6 +581,7 @@
 		E5VMC0004 /* AIChatViewModel+SSEStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMC0014 /* AIChatViewModel+SSEStream.swift */; };
 		E5VMC0005 /* AIChatViewModel+Persistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMC0015 /* AIChatViewModel+Persistence.swift */; };
 		E5VMC0006 /* AIChatViewModel+BackgroundTask.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMC0016 /* AIChatViewModel+BackgroundTask.swift */; };
+		E5VMC0008 /* BackgroundTaskNotificationOutcome.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMC0018 /* BackgroundTaskNotificationOutcome.swift */; };
 		E5VMC0007 /* AIChatViewModel+ConcurrentTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMC0017 /* AIChatViewModel+ConcurrentTools.swift */; };
 		E5VMD0001 /* MinisURLPathDecoding.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMD0011 /* MinisURLPathDecoding.swift */; };
 		E5VTS1001 /* VoiceTextSanitizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7656F4130247E4002A3AC0C /* VoiceTextSanitizer.swift */; };
@@ -777,6 +791,7 @@
 		24A46ABE8E0073E8B63D2163 /* MiniSightDialoguePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSightDialoguePage.swift; sourceTree = "<group>"; };
 		28E23EA0E199D6D50EBC76F2 /* VoiceLog.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceLog.swift; sourceTree = "<group>"; };
 		2BB45FC87D39AE9AB4495BE9 /* VoiceProvider+Vendors.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "VoiceProvider+Vendors.swift"; sourceTree = "<group>"; };
+		VOICEFZ0011 /* VoiceProvider+FishZhipu.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "VoiceProvider+FishZhipu.swift"; sourceTree = "<group>"; };
 		424510790AF3FB2452D3CCE3 /* VoiceOutputPlayer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceOutputPlayer.swift; sourceTree = "<group>"; };
 		463EB6CE46FA86ADD929FB40 /* ContentDirection.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ContentDirection.swift; sourceTree = "<group>"; };
 		4D1A2B7331C508B0D3E77D28 /* InlineVoiceInputView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = InlineVoiceInputView.swift; sourceTree = "<group>"; };
@@ -1046,6 +1061,7 @@
 		E5AIO0011 /* MemoryMonthlyAIIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryMonthlyAIIO.swift; sourceTree = "<group>"; };
 		E5AIS0011 /* MemoryMonthlySummarizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryMonthlySummarizer.swift; sourceTree = "<group>"; };
 		E5AJR0011 /* AgentJobRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentJobRegistry.swift; sourceTree = "<group>"; };
+		E5AJR0015 /* SubAgentBudgetClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubAgentBudgetClock.swift; sourceTree = "<group>"; };
 		E5AJR0012 /* HelperRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperRunner.swift; sourceTree = "<group>"; };
 		E5AJR0013 /* ModelTierResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelTierResolver.swift; sourceTree = "<group>"; };
 		E5AJR0014 /* HelperSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperSheet.swift; sourceTree = "<group>"; };
@@ -1320,11 +1336,20 @@
 		E5QA0103 /* QuickActionWorkflow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickActionWorkflow.swift; sourceTree = "<group>"; };
 		E5QCARD01R /* QuestionCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = QuestionCardView.swift; path = Views/Chat/QuestionCardView.swift; sourceTree = SOURCE_ROOT; };
 		E5QEXPT01R /* ChatExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatExportView.swift; path = Views/Chat/ChatExportView.swift; sourceTree = SOURCE_ROOT; };
+		A43800000000000000000002 /* VoiceSendGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = VoiceSendGate.swift; path = Views/Chat/VoiceSendGate.swift; sourceTree = SOURCE_ROOT; };
 		F1A000000000000000000033 /* ChatShareModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatShareModel.swift; path = Views/Chat/ChatShareModel.swift; sourceTree = SOURCE_ROOT; };
 		F1A000000000000000000034 /* ChatShareSelectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatShareSelectionView.swift; path = Views/Chat/ChatShareSelectionView.swift; sourceTree = SOURCE_ROOT; };
 		F1A000000000000000000035 /* ChatExportRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatExportRenderer.swift; path = Views/Chat/ChatExportRenderer.swift; sourceTree = SOURCE_ROOT; };
 		E5QQUOT01R /* ProviderQuotaService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ProviderQuotaService.swift; path = Providers/ProviderQuotaService.swift; sourceTree = SOURCE_ROOT; };
 		E5QREL01R /* RelayQuotaProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RelayQuotaProtocol.swift; path = Providers/RelayQuotaProtocol.swift; sourceTree = SOURCE_ROOT; };
+		F6A000000000000000000001 /* QuotaModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = QuotaModels.swift; path = Providers/Quota/QuotaModels.swift; sourceTree = SOURCE_ROOT; };
+		F6A000000000000000000002 /* QuotaRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = QuotaRules.swift; path = Providers/Quota/QuotaRules.swift; sourceTree = SOURCE_ROOT; };
+		F6A000000000000000000003 /* SubscriptionParsers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionParsers.swift; path = Providers/Quota/SubscriptionParsers.swift; sourceTree = SOURCE_ROOT; };
+		F6A000000000000000000004 /* SubscriptionUsage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionUsage.swift; path = Providers/Quota/SubscriptionUsage.swift; sourceTree = SOURCE_ROOT; };
+		FAE000000000000000000001 /* SubscriptionQuotaArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionQuotaArchive.swift; path = Providers/Quota/SubscriptionQuotaArchive.swift; sourceTree = SOURCE_ROOT; };
+		FAE000000000000000000002 /* ChatFloatingHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatFloatingHost.swift; path = Views/Chat/Floating/ChatFloatingHost.swift; sourceTree = SOURCE_ROOT; };
+		FAE000000000000000000003 /* FloatingWindowLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FloatingWindowLayout.swift; path = Views/Chat/Floating/FloatingWindowLayout.swift; sourceTree = SOURCE_ROOT; };
+		FAE000000000000000000004 /* FloatingWindowRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FloatingWindowRegistry.swift; path = Views/Chat/Floating/FloatingWindowRegistry.swift; sourceTree = SOURCE_ROOT; };
 		E5QSRCH01R /* ChatSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatSearchView.swift; path = Views/Chat/ChatSearchView.swift; sourceTree = SOURCE_ROOT; };
 		E5QT00011 /* ModelQuickTestSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelQuickTestSheet.swift; sourceTree = "<group>"; };
 		E5R000011 /* ICloudBackupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICloudBackupManager.swift; sourceTree = "<group>"; };
@@ -1343,6 +1368,9 @@
 		E5SCH0012 /* ScheduledOffload.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ScheduledOffload.m; sourceTree = "<group>"; };
 		E5SCH0013 /* ScheduledOffloadBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledOffloadBridge.swift; sourceTree = "<group>"; };
 		E5SCH0014 /* HelperSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperSettingsView.swift; sourceTree = "<group>"; };
+		E5SCH0015 /* ScheduledPresetToolCall.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledPresetToolCall.swift; sourceTree = "<group>"; };
+		E5STD0012 /* ScheduledTaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScheduledTaskDetailView.swift; path = Views/Chat/ScheduledTaskDetailView.swift; sourceTree = SOURCE_ROOT; };
+		E5STD0013 /* ScheduledTaskModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledTaskModels.swift; sourceTree = "<group>"; };
 		E5SCHED01R /* ScheduledTasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScheduledTasksView.swift; path = Views/Settings/ScheduledTasksView.swift; sourceTree = SOURCE_ROOT; };
 		E5SCHK01R /* SubscriptionCheckinCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SubscriptionCheckinCoordinator.swift; path = Providers/Subscription/SubscriptionCheckinCoordinator.swift; sourceTree = SOURCE_ROOT; };
 		E5SD00019 /* ShortcutRunTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutRunTracker.swift; sourceTree = "<group>"; };
@@ -1419,6 +1447,7 @@
 		E5VMC0014 /* AIChatViewModel+SSEStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+SSEStream.swift"; sourceTree = "<group>"; };
 		E5VMC0015 /* AIChatViewModel+Persistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+Persistence.swift"; sourceTree = "<group>"; };
 		E5VMC0016 /* AIChatViewModel+BackgroundTask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+BackgroundTask.swift"; sourceTree = "<group>"; };
+		E5VMC0018 /* BackgroundTaskNotificationOutcome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTaskNotificationOutcome.swift; sourceTree = "<group>"; };
 		E5VMC0017 /* AIChatViewModel+ConcurrentTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+ConcurrentTools.swift"; sourceTree = "<group>"; };
 		E5VMD0011 /* MinisURLPathDecoding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MinisURLPathDecoding.swift; sourceTree = "<group>"; };
 		E5W000011 /* PortableRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortableRecord.swift; sourceTree = "<group>"; };
@@ -1963,6 +1992,14 @@
 				D13AB000000000000000105 /* TraeOAuth.swift */,
 				D13AB000000000000000108 /* SubscriptionCredit.swift */,
 				E5QREL01R /* RelayQuotaProtocol.swift */,
+				F6A000000000000000000001 /* QuotaModels.swift */,
+				F6A000000000000000000002 /* QuotaRules.swift */,
+				F6A000000000000000000003 /* SubscriptionParsers.swift */,
+				F6A000000000000000000004 /* SubscriptionUsage.swift */,
+				FAE000000000000000000001 /* SubscriptionQuotaArchive.swift */,
+				FAE000000000000000000002 /* ChatFloatingHost.swift */,
+				FAE000000000000000000003 /* FloatingWindowLayout.swift */,
+				FAE000000000000000000004 /* FloatingWindowRegistry.swift */,
 				E5SACC01R /* SubscriptionAccounts.swift */,
 				E5SCHK01R /* SubscriptionCheckinCoordinator.swift */,
 				D13AB000000000000000106 /* TraeProvider.swift */,
@@ -2133,11 +2170,14 @@
 			isa = PBXGroup;
 			children = (
 				E5AJR0011 /* AgentJobRegistry.swift */,
+				E5AJR0015 /* SubAgentBudgetClock.swift */,
 				E5AJR0012 /* HelperRunner.swift */,
 				E5ACB0011 /* AgentCallback.swift */,
 				E5AMI0011 /* HelperModelIdentity.swift */,
 				E5AJR0013 /* ModelTierResolver.swift */,
 				E5SCH0011 /* ScheduledJobRunner.swift */,
+				E5SCH0015 /* ScheduledPresetToolCall.swift */,
+				E5STD0013 /* ScheduledTaskModels.swift */,
 			);
 			path = Jobs;
 			sourceTree = "<group>";
@@ -2551,6 +2591,7 @@
 				E5VMC0014 /* AIChatViewModel+SSEStream.swift */,
 				E5VMC0015 /* AIChatViewModel+Persistence.swift */,
 				E5VMC0016 /* AIChatViewModel+BackgroundTask.swift */,
+				E5VMC0018 /* BackgroundTaskNotificationOutcome.swift */,
 				E5VMC0017 /* AIChatViewModel+ConcurrentTools.swift */,
 				ALWAYS0011 /* AlwaysOnController.swift */,
 				ALWAYS0031 /* UserActivityMonitor.swift */,
@@ -2746,6 +2787,8 @@
 				E5AJR0014 /* HelperSheet.swift */,
 				E5HBV0011 /* HelperBlockView.swift */,
 				E5ACB0012 /* AgentCallbackCellView.swift */,
+				E5STD0012 /* ScheduledTaskDetailView.swift */,
+				A43800000000000000000002 /* VoiceSendGate.swift */,
 				E53000015 /* UsageStatsView.swift */,
 				F1W00012 /* WebPreviewSheet.swift */,
 				A11Y0002 /* ChatAccessibilityAnnouncer.swift */,
@@ -3266,10 +3309,19 @@
 				E5SCHED01 /* ScheduledTasksView.swift in Sources */,
 				E5QCARD01 /* QuestionCardView.swift in Sources */,
 				E5QEXPT01 /* ChatExportView.swift in Sources */,
+				A43800000000000000000001 /* VoiceSendGate.swift in Sources */,
 				F1A000000000000000000030 /* ChatShareModel.swift in Sources */,
 				F1A000000000000000000031 /* ChatShareSelectionView.swift in Sources */,
 				F1A000000000000000000032 /* ChatExportRenderer.swift in Sources */,
 				E5QREL01 /* RelayQuotaProtocol.swift in Sources */,
+				F6A000000000000000000011 /* QuotaModels.swift in Sources */,
+				F6A000000000000000000012 /* QuotaRules.swift in Sources */,
+				F6A000000000000000000013 /* SubscriptionParsers.swift in Sources */,
+				F6A000000000000000000014 /* SubscriptionUsage.swift in Sources */,
+				FAE000000000000000000011 /* SubscriptionQuotaArchive.swift in Sources */,
+				FAE000000000000000000012 /* ChatFloatingHost.swift in Sources */,
+				FAE000000000000000000013 /* FloatingWindowLayout.swift in Sources */,
+				FAE000000000000000000014 /* FloatingWindowRegistry.swift in Sources */,
 				E5SACC01 /* SubscriptionAccounts.swift in Sources */,
 				E5SCHK01 /* SubscriptionCheckinCoordinator.swift in Sources */,
 				E5QQUOT01 /* ProviderQuotaService.swift in Sources */,
@@ -3367,6 +3419,7 @@
 				E5VMB0001 /* AIChatViewModel+Compaction.swift in Sources */,
 				E5PPR0001 /* AIChatViewModel+ProgrammaticPrompt.swift in Sources */,
 				E5AJR0001 /* AgentJobRegistry.swift in Sources */,
+				E5AJR0005 /* SubAgentBudgetClock.swift in Sources */,
 				E5AJR0002 /* HelperRunner.swift in Sources */,
 				E5AJR0003 /* ModelTierResolver.swift in Sources */,
 				E5SUB0002 /* SubAgentDefinition.swift in Sources */,
@@ -3377,6 +3430,9 @@
 				E5AMI0001 /* HelperModelIdentity.swift in Sources */,
 				E5ACB0002 /* AgentCallbackCellView.swift in Sources */,
 				E5SCH0001 /* ScheduledJobRunner.swift in Sources */,
+				E5SCH0005 /* ScheduledPresetToolCall.swift in Sources */,
+				E5STD0002 /* ScheduledTaskDetailView.swift in Sources */,
+				E5STD0003 /* ScheduledTaskModels.swift in Sources */,
 				E5SCH0002 /* ScheduledOffload.m in Sources */,
 				E5SCH0003 /* ScheduledOffloadBridge.swift in Sources */,
 				E5SCH0004 /* HelperSettingsView.swift in Sources */,
@@ -3394,6 +3450,7 @@
 				E5VMC0004 /* AIChatViewModel+SSEStream.swift in Sources */,
 				E5VMC0005 /* AIChatViewModel+Persistence.swift in Sources */,
 				E5VMC0006 /* AIChatViewModel+BackgroundTask.swift in Sources */,
+				E5VMC0008 /* BackgroundTaskNotificationOutcome.swift in Sources */,
 				E5VMC0007 /* AIChatViewModel+ConcurrentTools.swift in Sources */,
 				E5LD00001 /* ToolLoopDetector.swift in Sources */,
 				E53000002 /* AIChatView.swift in Sources */,

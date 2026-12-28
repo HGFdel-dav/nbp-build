@@ -241,6 +241,37 @@ JIT_STEP_438 = '''      - name: Apply bounded iSH hostname copy fix and runtime 
           python3 scripts/test_ish_runtime_jit_patch.py
           python3 -B scripts/test_aojit_workload_patches.py
 '''
+# Exact current source checks shared with the fake-executor order tests. These
+# commands must stay contiguous, once, ahead of the mode split in build438.
+PARITY_GATES_438 = (
+    'V64R_REQUIRE_SWIFT=1 python3 scripts/test_container_dns_20261225.py',
+    'python3 scripts/test_backup_secrets_tolerant_20261225.py',
+    'python3 scripts/test_backup_restore_parity_20261225.py',
+    'python3 scripts/test_upload_policy_soul_envitems_20261225.py',
+    'python3 scripts/test_cloud_sync_unlock_reload_20261225.py',
+    'python3 scripts/test_envvar_protected_data_gate_20261225.py',
+    'python3 scripts/test_envvar_deeplink_edit_20261225.py',
+    'python3 scripts/test_minis_config_permission_gate_20261226.py',
+    'python3 checks/test_scheduled_preset_contract.py',
+    'python3 scripts/test_scheduled_preset_runtime_wiring_20261226.py',
+    'V64R_REQUIRE_SWIFT=1 python3 scripts/test_scheduled_preset_native_20261226.py',
+    'python3 scripts/test_scheduled_task_detail_contract_20261226.py',
+    'python3 scripts/test_browser_ua_alias_readback_20261226.py',
+    'python3 scripts/test_browser_read_guard_20261226.py',
+    'python3 scripts/test_offload_permission_labels_20261226.py',
+    'node scripts/test_browser_headless_ui_20261226.js',
+    'python3 scripts/test_voice_send_wait_wiring_20261225.py',
+    'V64R_REQUIRE_SWIFT=1 python3 scripts/test_background_task_notification_outcome_20261226.py',
+    'V64R_REQUIRE_SWIFT=1 python3 scripts/test_subagent_budget_clock_20261226.py',
+    'V64R_REQUIRE_SWIFT=1 python3 scripts/test_config_readable_summary_20261226.py',
+    'swift src/ios/MinisTests/Standalone/VoiceSendGateTests.swift',
+    'swift src/ios/MinisTests/Standalone/ScheduledJobPersistTests.swift',
+    'swift src/ios/MinisTests/Standalone/SyncApplyIdempotentTests.swift',
+    'swift src/ios/MinisTests/Standalone/CloudSyncReloadScopeTests.swift',
+    'python3 scripts/test_faceid_timeout_localization_20261226.py',
+    'python3 scripts/test_font_settings_first_unlock_20261226.py',
+)
+
 def reviewed435_workflow(raw):
     # Only undo this exact build438 JIT delta, then pass the original strict
     # 437 workflow inverse; every unreviewed change is still rejected by hash.
@@ -256,6 +287,11 @@ def reviewed435_workflow(raw):
           python3 scripts/test_ordinary_resume_20261225.py
           python3 scripts/test_error_preservation432_ordinary_projection_20261225.py
 '''
+    parity = b''.join(('          ' + command + '\n').encode() for command in PARITY_GATES_438)
+    if hashlib.sha256(parity).hexdigest() != '59203e2b882e13efeb726f441fb452409c1155d24d7c8616e4a31305f6fb781d':
+        raise ValueError('unreviewed build438 parity gate list')
+    first, rest = integrated_gate.split(b'\n', 1)
+    integrated_gate = first + b'\n' + parity + rest
     if raw.count(integrated_gate) != 1:
         raise ValueError('build438 integrated source gate missing/duplicate')
     raw = raw.replace(integrated_gate, b'', 1)

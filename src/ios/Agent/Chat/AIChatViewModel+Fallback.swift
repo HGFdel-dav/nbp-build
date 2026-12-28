@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 private let logger = AppLogger(category: "AIChatVM")
 
@@ -76,7 +77,7 @@ final class OrdinaryModelAttempt: @unchecked Sendable {
 }
 
 enum OrdinaryRetryCause: String {
-    case network, service, throttled, interrupted, empty
+    case network, service, throttled, interrupted, empty, imageSize
 
     static func failure(_ error: Error, observed: Bool) -> Self? {
         var cause = error
@@ -134,6 +135,7 @@ enum OrdinaryRetryCause: String {
             return AppLocalizedFormat("Service temporarily unavailable: %@", code)
         case .throttled: return AppLocalized("Rate limited")
         case .empty: return AppLocalized("Empty response")
+        case .imageSize: return AppLocalized("Request too large")
         case .interrupted: return AppLocalized("Interrupted")
         }
     }
@@ -145,7 +147,15 @@ extension AIChatViewModel {
 
     // MARK: - Boundaries for one ordinary model step
 
+    /// Just one model step, never persisted, shared across its attempts only.
+    final class ImageSubmission {
+        var firstSent: [AgentMessage]?
+        var refusedAttempt: OrdinaryModelAttempt?
+    }
+
     struct OrdinaryStep {
+        let images = ImageSubmission()
+        let imageFocus: UInt64?
         let session: String
         let entryID: String
         let authRevision: UInt
@@ -160,7 +170,7 @@ extension AIChatViewModel {
     func ordinaryStep(group: String?, entryID: String?, message: ChatMessage) -> OrdinaryStep? {
         guard group == nil, helperConfig == nil, remoteDeviceId == nil,
               let sid = sessionId, let entryID else { return nil }
-        return OrdinaryStep(session: sid, entryID: entryID,
+        return OrdinaryStep(imageFocus: Self.imageFocus(for: sid), session: sid, entryID: entryID,
                             authRevision: ProviderConfigStore.shared.authRevision,
                             epoch: compactionContinuationEpoch, marker: cachedLatestMarker?.id,
                             scope: compactionExecutionScope(), message: message,
@@ -221,6 +231,32 @@ extension AIChatViewModel {
         }
     }
 
+    /// Unlike an interrupted text draft, a size refusal must precede EVERY
+    /// event, including a model name or buffered, unexposed prelude.
+    private func imageWindowOpen(_ step: OrdinaryStep, attempt: OrdinaryModelAttempt,
+                                 run: ProviderTurnRun) -> Bool {
+        let receipt = attempt.snapshot()
+        return !receipt.received && !receipt.unsafe && !receipt.ended && !run.hasStreamEvents() &&
+            !attempt.endpoint.didCorrectEndpoint && !run.hasCorrectedToolTail() &&
+            !run.hasSpentRecovery() && !run.isRewritingStream() && !commandCancelledByUser &&
+            step.imageFocus != nil && step.imageFocus == Self.imageFocus(for: step.session) &&
+            ordinaryOwner(step, run: run)
+    }
+
+    func imageRetryCurrent(_ step: OrdinaryStep, attempt: OrdinaryModelAttempt,
+                           run: ProviderTurnRun, committed: Int) -> Bool {
+        guard imageWindowOpen(step, attempt: attempt, run: run), step.message.error == nil,
+              let start = step.history.lastIndex(where: { Self.isUserBubbleEntry($0) }),
+              let fingerprint = ordinaryFingerprint(step, start: start) else { return false }
+        return ordinaryBoundary(step, run: run, committed: committed, start: start, fingerprint: fingerprint)
+    }
+
+    static func imageRefusal(_ error: Error?) -> ContextSizeMeter.RequestTooLargeKind? {
+        // Never unwrap no-replay, delivery, capacity, or pooled transport failures.
+        guard let llm = error as? LLMError, case .providerError(let text) = llm else { return nil }
+        return ContextSizeMeter.requestTooLargeKind(text)
+    }
+
     /// The previous worker has already unwound. Only an uncommitted, reversible
     /// draft can be replaced. No synthetic button press or new agent task.
     func waitForOrdinaryStep(_ step: OrdinaryStep, attempt: OrdinaryModelAttempt,
@@ -237,9 +273,14 @@ extension AIChatViewModel {
               let fingerprint = ordinaryFingerprint(step, start: start),
               ordinaryBoundary(step, run: run, committed: committed, start: start, fingerprint: fingerprint)
         else { return false }
+        if cause == .imageSize {
+            guard !run.taskBudget.hasOrdinaryRetries, step.images.refusedAttempt == nil,
+                  imageWindowOpen(step, attempt: attempt, run: run) else { return false }
+        }
         let serverWait = attempt.hints.waitSeconds
         if cause == .throttled, let serverWait, serverWait > 30 { return false }
-        guard let number = run.taskBudget.takeOrdinaryRetry(limit: Self.retryDelays.count),
+        let limit = cause == .imageSize ? 1 : Self.retryDelays.count
+        guard let number = run.taskBudget.takeOrdinaryRetry(limit: limit),
               let seconds = cause.delay(at: number, ladder: Self.retryDelays, serverWait: serverWait) else {
             logger.info("[OrdinaryRetry] exhausted sid=\(step.session.prefix(8)) kind=\(cause.rawValue)")
             return false
@@ -254,8 +295,13 @@ extension AIChatViewModel {
         autoRetryIsNetwork = cause == .network
         autoRetryCountdown = seconds
         autoRetryAttempt = number
+        let logKind: RetryLogEvent.Kind = cause == .empty ? .emptyResponse
+            : (cause == .interrupted ? .streamInterrupted : .autoRetry)
+        noteRetry(run, kind: logKind, reason: notice, entry: resolveCurrentEntry()?.id,
+                  attempt: number, limit: limit, delay: seconds)
+        retryMarkerVisible = true
         message.error = notice
-        logger.info("[OrdinaryRetry] wait sid=\(step.session.prefix(8)) attempt=\(number)/\(Self.retryDelays.count) seconds=\(seconds) kind=\(cause.rawValue)")
+        logger.info("[OrdinaryRetry] wait sid=\(step.session.prefix(8)) attempt=\(number)/\(limit) seconds=\(seconds) kind=\(cause.rawValue)")
         defer {
             if activeTurnRecoveryRun === run {
                 if message.error == notice { message.error = nil }
@@ -270,6 +316,9 @@ extension AIChatViewModel {
             try await Task.sleep(nanoseconds: 1_000_000_000)
             try checkTurnRetry(run)
             guard ordinaryOwner(step, run: run), message.error == notice else { throw CancellationError() }
+            if cause == .imageSize, !imageWindowOpen(step, attempt: attempt, run: run) {
+                throw CancellationError()
+            }
             // As in 437, a real network handover can skip a network backoff.
             // A provider's Retry-After cannot be short-circuited by a handover.
             if cause == .network {
@@ -357,6 +406,12 @@ extension AIChatViewModel {
             try checkTurnRetry(turnRun)
             if attempt > 0 {
                 let delay = retryDelays[attempt - 1]
+                let failure = lastError as? LLMError
+                let category = failure?.isNetworkError == true ? AppLocalized("Network line failed")
+                    : ((failure?.httpStatusCode).map { "HTTP \($0)" } ?? "暂时无法连接服务商")
+                noteRetry(turnRun, kind: .autoRetry, reason: category, entry: retryEntryId,
+                          attempt: attempt, limit: retryDelays.count, delay: delay)
+                self.retryMarkerVisible = true
                 self.autoRetryAttempt = attempt
                 self.autoRetryIsNetwork = (lastError as? LLMError)?.isNetworkError == true
                 if self.autoRetryIsNetwork {
@@ -504,6 +559,18 @@ extension AIChatViewModel {
 
     // MARK: - Group-Level Fallback
 
+    // The selection can advance inside the retry loop, before the outer VM
+    // sees it. Compute a candidate-only estimate; do not overwrite the last
+    // accepted dispatch, touch the binding, or change the user's token limit.
+    private func fallbackInputEstimate(provider: any AgentProvider, model: LLMModel,
+                                       history: [AgentMessage], prompt: String?,
+                                       tools: [AgentToolDefinition], level: ThinkingLevel) -> Int {
+        let fixed = ContextSizeMeter.estimateFixedTokens(systemPrompt: prompt ?? "", tools: tools)
+        let size = ContextSizeMeter.estimateTokens(history,
+            includeReasoning: provider.echoesReasoningContent(thinkingLevel: level))
+        return ContextSizeMeter.calibrated(size + fixed, ratio: contextCalibrationRatio(for: model.id))
+    }
+
     /// Resolve the entry and open a stream. This is the entry point for EVERY
     /// LLM request in the agent loop — it tries the current entry first and
     /// returns its stream on success. The `🔀ROUTE start → success with original
@@ -518,6 +585,7 @@ extension AIChatViewModel {
     /// model in the group.
     func streamWithGroupFallback(
         turnRun: ProviderTurnRun,
+        imageStep: OrdinaryStep? = nil,
         provider initialProvider: any AgentProvider,
         messages: [AgentMessage],
         baseSystemPrompt: String,
@@ -531,6 +599,7 @@ extension AIChatViewModel {
     ) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
         var currentProvider = initialProvider
         var currentSystemPrompt = initialSystemPrompt
+        var candidateInputTokens = lastContextTokens
         var currentEntryId = activeEntryId
         var triedEntries: Set<String> = []
         if let eid = currentEntryId { triedEntries.insert(eid) }
@@ -548,7 +617,6 @@ extension AIChatViewModel {
                 // First attempt: call provider directly (no auto-retry) so we can
                 // distinguish fallbackable errors from network errors.
                 let currentModel = currentEntryId.flatMap { ProviderConfigStore.shared.entry(for: $0)?.model } ?? model
-                let maxTok = dynamicMaxTokens(provider: currentProvider, model: currentModel, lastContextTokens: lastContextTokens)
                 var thinkLvl = sessionId.flatMap { ProviderConfigStore.shared.inferenceConfig(for: $0)?.thinkingLevel } ?? .off
                 // [T-fallback-thinking-preclamp] When falling back (e.g. a
                 // Responses-API primary at xhigh → a Chat-API seed model that
@@ -562,7 +630,22 @@ extension AIChatViewModel {
                     thinkLvl = min(thinkLvl, entry.effectiveMaxThinkingLevel)
                 }
                 let requestMessages = Self.limitedMessages(messages, entryId: currentEntryId)
+                if currentEntryId != activeEntryId {
+                    candidateInputTokens = fallbackInputEstimate(provider: currentProvider, model: currentModel,
+                        history: requestMessages, prompt: currentSystemPrompt, tools: tools, level: thinkLvl)
+                }
+                let maxTok = dynamicMaxTokens(provider: currentProvider, model: currentModel, lastContextTokens: candidateInputTokens)
                 let requestPath = NetworkMonitor.shared.pathSnapshot()
+                if let step = imageStep, let original = step.images.refusedAttempt {
+                    // Check the OLD receipt just before beginStream resets the event flag.
+                    guard activeGroupId == nil, currentEntryId == step.entryID, chatMessage === step.message,
+                          imageRetryCurrent(step, attempt: original, run: turnRun, committed: step.prefix.count)
+                    else { throw CancellationError() }
+                } else if let step = imageStep, activeGroupId == nil, currentEntryId == step.entryID,
+                          step.imageFocus != nil, step.imageFocus == Self.imageFocus(for: step.session),
+                          !turnRun.taskBudget.hasOrdinaryRetries {
+                    step.images.firstSent = requestMessages
+                }
                 try checkTurnOwner(turnRun)
                 turnRun.beginStream()
                 let stream = try await ProviderTurnRun.$current.withValue(turnRun) {
@@ -650,7 +733,9 @@ extension AIChatViewModel {
 
                 logger.info("🔀ROUTE advancing: \(currentEid) → \(nextEntryId) (model=\(nextEntry.model.id) instance=\(nextEntry.providerInstanceId))")
                 triedEntries.insert(nextEntryId)
-                currentEntryId = nextEntryId
+                noteRetry(turnRun, kind: .modelSwitch, reason: "当前模型请求失败，按组规则切换",
+                              entry: currentEid, to: nextEntryId)
+                    currentEntryId = nextEntryId
                 currentProvider = await makeAgentProvider(for: nextEntry)
                 // Rebuild system prompt for the new model's capabilities
                 var rebuiltPrompt = baseSystemPrompt
@@ -706,6 +791,8 @@ extension AIChatViewModel {
 
                     logger.info("🔀ROUTE always-strategy advancing: \(currentEid) → \(nextEntryId) (model=\(nextEntry.model.id) instance=\(nextEntry.providerInstanceId))")
                     triedEntries.insert(nextEntryId)
+                    noteRetry(turnRun, kind: .modelSwitch, reason: "当前模型请求失败，按组规则切换",
+                              entry: currentEid, to: nextEntryId)
                     currentEntryId = nextEntryId
                     currentProvider = await makeAgentProvider(for: nextEntry)
                     var rebuiltPrompt = baseSystemPrompt
@@ -747,7 +834,7 @@ extension AIChatViewModel {
                         messages: messages,
                         systemPrompt: currentSystemPrompt,
                         tools: tools,
-                        maxTokens: dynamicMaxTokens(provider: currentProvider, model: retryModel, lastContextTokens: lastContextTokens),
+                        maxTokens: dynamicMaxTokens(provider: currentProvider, model: retryModel, lastContextTokens: candidateInputTokens),
                         chatMessage: chatMessage,
                         delays: retryDelaysFor(error: error, hasGroup: hasFallbackTarget),
                         networkEntryId: currentEntryId
@@ -812,6 +899,8 @@ extension AIChatViewModel {
 
                     logger.info("🔀ROUTE after retry exhaustion, advancing: \(currentEid) → \(nextEntryId) (model=\(nextEntry.model.id) instance=\(nextEntry.providerInstanceId))")
                     triedEntries.insert(nextEntryId)
+                    noteRetry(turnRun, kind: .modelSwitch, reason: "当前模型请求失败，按组规则切换",
+                              entry: currentEid, to: nextEntryId)
                     currentEntryId = nextEntryId
                     currentProvider = await makeAgentProvider(for: nextEntry)
                     var rebuiltPrompt = baseSystemPrompt
@@ -854,6 +943,7 @@ extension AIChatViewModel {
         var nextProvider = provider
         var nextPrompt = systemPrompt
         var nextModel = model
+        var nextInputTokens = lastContextTokens
 
         while true {
             try checkTurnRetry(turnRun)
@@ -865,7 +955,7 @@ extension AIChatViewModel {
                 systemPrompt: nextPrompt,
                 tools: tools,
                 model: nextModel,
-                lastContextTokens: lastContextTokens,
+                lastContextTokens: nextInputTokens,
                 chatMessage: chatMessage,
                 activeGroupId: &activeGroupId,
                 activeEntryId: &activeEntryId
@@ -963,7 +1053,13 @@ extension AIChatViewModel {
                         nextPrompt = baseSystemPrompt + Self.modelPromptFragments(nextModel)
                             + String(previous.dropFirst(oldPrefix.count))
                     }
+                    let retryLevel = sessionId.flatMap { ProviderConfigStore.shared.inferenceConfig(for: $0)?.thinkingLevel } ?? .off
+                    nextInputTokens = fallbackInputEstimate(provider: nextProvider, model: nextModel,
+                        history: Self.limitedMessages(messages, entryId: nextEid), prompt: nextPrompt,
+                        tools: tools, level: min(retryLevel, nextEntry.effectiveMaxThinkingLevel))
                     logger.info("🔀ROUTE-CONTENT manually advancing: \(currentEid) → \(nextEid)")
+                    noteRetry(turnRun, kind: .modelSwitch, reason: "模型未返回内容，尝试组内下一个模型",
+                              entry: currentEid, to: nextEid)
                     activeEntryId = nextEid
                     // [T-ios-switch-model-fallback-clobber] A pending user switch owns
                     // the binding; this path has the widest window (the whole empty
@@ -988,4 +1084,77 @@ extension AIChatViewModel {
         }
     }
 
+}
+
+
+struct RetryLogEvent: Identifiable, Equatable {
+    enum Kind: Equatable {
+        /// A countdown before re-sending a request that failed to open.
+        case autoRetry
+        /// The stream broke off mid-reply; the turn is re-requested.
+        case streamInterrupted
+        /// The model group switched to another member.
+        case modelSwitch
+        /// An empty reply after a tool result; re-asked once with a reminder.
+        case emptyResponse
+    }
+    enum Outcome: Equatable {
+        case pending, succeeded, failed
+        /// The run ended (stopped, or failed elsewhere) before this resolved.
+        case unfinished
+    }
+
+    let id = UUID()
+    let time = Date()
+    let kind: Kind
+    var attempt: Int? = nil
+    var maxAttempts: Int? = nil
+    var delaySeconds: Int? = nil
+    var reason: String
+    var model: String
+    var switchedTo: String? = nil
+    var outcome: Outcome = .pending
+}
+
+/// The VM owns only the active run. An already-open sheet keeps its original
+/// run alive, never another turn (or another chat using the same model).
+@MainActor final class ChatRetryTrace: ObservableObject, Identifiable {
+    let id = UUID()
+    @Published private(set) var events: [RetryLogEvent] = []
+    @Published private(set) var ended = false
+
+    func append(_ event: RetryLogEvent) {
+        guard !ended else { return }
+        resolve(.failed)
+        events.append(event)
+    }
+    func resolve(_ outcome: RetryLogEvent.Outcome) {
+        guard !ended, let i = events.indices.last, events[i].outcome == .pending else { return }
+        events[i].outcome = outcome
+    }
+    func finish(cancelled: Bool) {
+        resolve(cancelled ? .unfinished : .failed)
+        ended = true
+    }
+}
+
+extension AIChatViewModel {
+    private func retryDisplayName(_ entryId: String?) -> String {
+        guard let entryId, let entry = ProviderConfigStore.shared.entry(for: entryId) else {
+            return AppLocalized("Unknown model")
+        }
+        let name = ProviderConfigStore.shared.instance(for: entry.providerInstanceId)?.label ?? entry.model.provider
+        return "\(entry.model.displayName) (\(name))"
+    }
+    // The reason is a local category or a numeric status only. In particular,
+    // never copy a URL, raw error response, prompt or headers to this sheet.
+    func noteRetry(_ run: ProviderTurnRun, kind: RetryLogEvent.Kind, reason: String,
+                   entry: String?, to: String? = nil, attempt: Int? = nil,
+                   limit: Int? = nil, delay: Int? = nil) {
+        guard !Task.isCancelled, run.ownsTurn(), let trace = retryTrace, !trace.ended else { return }
+        trace.append(RetryLogEvent(kind: kind, attempt: attempt, maxAttempts: limit,
+                                   delaySeconds: delay, reason: reason, model: retryDisplayName(entry),
+                                   switchedTo: to.map { retryDisplayName($0) }))
+        retryMarkerVisible = true
+    }
 }

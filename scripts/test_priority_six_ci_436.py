@@ -49,6 +49,17 @@ class Wiring(unittest.TestCase):
                 with self.subTest(kind='missing-or-duplicate'),self.assertRaises(ValueError):inverse.reviewed435_workflow(raw)
         for old,new in [(b'contents: read',b'contents: write'),(b'macos-15',b'macos-14'),(b'cancel-in-progress: false',b'cancel-in-progress: true')]:
             with self.subTest(kind=old),self.assertRaises(ValueError):inverse.reviewed435_workflow(self.raw.replace(old,new,1))
+    def test_parity_checks_are_mandatory_once_and_in_order(self):
+        rows = [('          ' + c + '\n').encode() for c in inverse.PARITY_GATES_438]
+        for i, row in enumerate(rows):
+            self.assertEqual(self.raw.count(row), 1)
+            for replacement in (b'', row + row):
+                with self.subTest(index=i, kind='duplicate' if replacement else 'missing'), self.assertRaises(ValueError):
+                    inverse.reviewed435_workflow(self.raw.replace(row, replacement, 1))
+        for a, b in zip(rows, rows[1:]):
+            with self.subTest(kind='moved', first=a), self.assertRaises(ValueError):
+                inverse.reviewed435_workflow(self.raw.replace(a + b, b + a, 1))
+
     def test_mandatory_native_gate_runs_before_source_and_package(self):
         names=[s.get('name') for s in self.steps];self.assertEqual(names.count(NAME),1)
         gate=self.steps[names.index(NAME)]

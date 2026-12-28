@@ -130,7 +130,8 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
         guard symbolic || compatibleInvalidRequest else { return nil }
         // The symbolic code permits recovery; the compatibility path also
         // stores a numeric limit when the message exposes one, but never
-        // invents a universal default such as 100 when the server omitted it.        var limit: Int?
+        // invents a universal default such as 100 when the server omitted it.
+        var limit: Int?
         if let number = error["limit"] as? Int, (2...1_000_000).contains(number) { limit = number }
         if limit == nil {
             let patterns = [#"(?i)(?:replied|responded)\s+(\d{1,6})\s+turns"#,

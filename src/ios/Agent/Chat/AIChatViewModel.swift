@@ -426,8 +426,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
 
         syncChangeObserver = NotificationCenter.default.addObserver(
             forName: .cloudSyncDidFetchChanges, object: nil, queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
             guard let self, let sid = self.sessionId else { return }
+            // Batches that only touched providers/files, or another session's
+            // messages, must not reload this conversation.
+            if !CloudSyncChangeScope.shouldReload(sessionId: sid, userInfo: note.userInfo) { return }
             // Only the foreground-visible VM reacts. ViewModelCache holds
             // every session the user has ever opened in this launch, and
             // each instance is a notification subscriber — without this
@@ -823,6 +826,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// messages were dropped to fit. Decided once, then reused, so the request
     /// prefix stays stable across turns (see trimWarmUpToFit).
     var warmUpDropByMarker: [String: Int] = [:]
+    var contextMeterModelId: String?
+    var contextEchoesReasoning = false
     var contextFixedTokens = 0
     var lastDispatchEstimate = 0
     /// [T-ctx-overflow-attribute-dispatch] Model id and window of the request
@@ -859,8 +864,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 processingStartedAt = nil
             }
             if isProcessing && !oldValue {
+                // A new work item cannot inherit a prior manual-stop label.
+                // Do not clear system expiry here while this VM is resuming the
+                // same suspended run: that path never crosses this transition.
+                backgroundNotificationUserStopped = false
+                if !backgroundSuspended { backgroundTaskExpiredWithoutBacking = false }
                 // Agent loop starting — defer iCloud sync sends until completion.
-                // [T-p0-sync-defer-refcount] Owner-keyed: two sessions can run
                 // loops concurrently (ViewModelCache + SessionConcurrencyManager),
                 // and a plain bool let the first loop to finish un-defer sync
                 // under the one still streaming. The deferral for this vm is
@@ -1171,6 +1180,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     @Published var transientNotice: String?
 
     @Published var autoRetryAttempt: Int = 0
+    /// Remains true from the first retry wait through the retried request, so
+    /// the chat can distinguish ordinary thinking from an in-flight recovery.
+    @Published var retryMarkerVisible: Bool = false
+    var retryTrace: ChatRetryTrace?
+    let retryDetailsRequested = PassthroughSubject<ChatRetryTrace, Never>()
     @Published var autoRetryCountdown: Int = 0
     /// [T-network-line-copy] Drives the retry capsule's wording. A transport
     /// failure should tell the user to change network, not imply the model died.
@@ -1969,6 +1983,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     // MARK: - Prompt Queue
     /// Prompts queued by the user while the agent loop is running.
     @Published var promptQueue: [QueuedPrompt] = []
+    /// One preset first-step call per scheduled job id. A preset is consumed
+    /// only when the matching scheduled envelope reaches the next request.
+    var pendingPresetToolCalls: [String: ScheduledPresetToolCallRequest] = [:]
 
     // MARK: - Speech
 
@@ -2023,9 +2040,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// capsule via VoiceOutputPlayer.setVolume; this hook keeps the System path
     /// consistent.
     func applySpeechVolume(_ volume: Float) {
-        let clamped = min(max(volume, 0), 1)
+        let clamped = ReadAloudVolume.clamp(volume)
         VoiceOutputPreferences.volume = clamped
-        SystemVoicePreferences.volume = clamped
+        VoiceOutputPlayer.shared.setVolume(clamped)
         VoiceLog.log(String(format: "[tTS] volume → %.2f (next utterance)", clamped))
     }
 
@@ -2391,7 +2408,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate,
                              max(AVSpeechUtteranceMinimumSpeechRate, mgr.speechRate * mult))
         utterance.pitchMultiplier = SystemVoicePreferences.pitch
-        utterance.volume = SystemVoicePreferences.volume
+        utterance.volume = ReadAloudVolume.playerVolume(SystemVoicePreferences.volume)
         return utterance
     }
 
@@ -2823,11 +2840,34 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     var suppressGeneralCompletionNotification: Bool = false
 
     /// Model group to bind when creating a new session (from long-press FAB).
+    var ensureSessionInFlight: Task<String, Never>?
+    var draftModelSource: SessionModelSource?
     var initialGroupId: String?
 
     /// Currently active session ID — accessible from anywhere for minis:// URL resolution.
     /// Updated whenever a session is loaded.
-    nonisolated(unsafe) static var activeSessionId: String?
+    // Track transitions, not just the final ID. Leaving and returning between
+    // two countdown ticks must still revoke the old image retry.
+    nonisolated private static let sessionFocusLock = NSLock()
+    nonisolated(unsafe) private static var focusedSession: String?
+    nonisolated(unsafe) private static var focusGeneration: UInt64 = 0
+    nonisolated static var activeSessionId: String? {
+        get {
+            sessionFocusLock.lock(); defer { sessionFocusLock.unlock() }
+            return focusedSession
+        }
+        set {
+            sessionFocusLock.lock(); defer { sessionFocusLock.unlock() }
+            if focusedSession != newValue {
+                focusGeneration &+= 1
+                focusedSession = newValue
+            }
+        }
+    }
+    nonisolated static func imageFocus(for session: String) -> UInt64? {
+        sessionFocusLock.lock(); defer { sessionFocusLock.unlock() }
+        return focusedSession == session ? focusGeneration : nil
+    }
     /// REPRO-DIAG(2026-05-16): global round counter — each runAgentLoop
     /// invocation bumps this. Use `ROUND \d+` to slice the log by attempt.
     nonisolated(unsafe) private static var diagRoundCounter: Int = 0
@@ -2932,8 +2972,17 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         /// Debug JSON-RPC (DEBUG builds only).
         case debugRPC
     }
-    var compactOrigin: CompactOrigin?
     var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    /// Latched only when iOS expires this run's finite grant without an
+    /// independently verified background-survival leg; consumed at run end.
+    var backgroundTaskExpiredWithoutBacking = false
+    /// The finite grant also expires under a verified audio survival leg. The
+    /// run continues, but its later terminal state still owes one notification.
+    var backgroundTaskExpiredWithBacking = false
+    /// Set only by an explicit UI Stop / Stop & New Chat action. `userDidCancel`
+    /// also covers model switches and helper cleanup, so it is too broad for
+    /// the user-facing notification outcome.
+    var backgroundNotificationUserStopped = false
 
     /// [T-ios-bgkeepalive-diag] Process-wide count of LIVE
     /// `beginBackgroundTask` grants, so crash diagnostics can report whether a
@@ -2991,6 +3040,15 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// helper's wall-clock budget runs out: the loop then gives the child ONE
     /// more turn without tools to write its deliverable (see runAgentLoop).
     var helperWrapUpRequested = false
+    /// A deadline extension can withdraw only a budget wrap-up before the run is cut.
+    var helperWrapUpRevoked = false
+    var helperWrapUpInjected = false
+    var helperWrapUpForBudget = false
+    var helperToolStopForBudget = false
+    var helperAwaitingModel = false
+    var helperWrapUpHasWrittenText = false
+    var helperStoppedForTimeout = false
+    var helperBudgetNotice: String?
     /// [T-sub-agents-steer] Course corrections the parent queued for a running
     /// sub agent, delivered at the top of its next loop turn.
     ///
@@ -3016,6 +3074,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// atomic and spans the `await runAgentLoop()` suspension where the second
     /// drainer would otherwise slip in. [T-ios-concurrent-stop-double-request]
     private var isDrainingQueue = false
+    private var drainRequestedWhileBusy = false
     /// A failed batch preparation requeues prompts and pauses automatic drains
     /// until new input arrives; re-draining a permanently unreadable file in a
     /// tight loop would otherwise burn CPU forever.
@@ -3396,7 +3455,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     ///   means "take the draft", and is the only case that clears it. Passing
     ///   the text here keeps a background turn from reading, overwriting, or
     ///   emptying whatever the user is typing at that moment.
-    func send(overrideText: String? = nil) {
+    func send(overrideText: String? = nil, overrideAttachments: [InputAttachment] = []) {
         // Read-only mode — cannot send messages
         guard remoteDeviceId == nil else { return }
         // Every `inputText = ""` below is guarded by this: the composer is
@@ -3412,7 +3471,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // A loading chip blocks earlier via canSend; a genuinely failed import
         // stays visible and the send is refused with an explanation so the
         // user can retry/remove it instead of losing the attachment quietly.
-        if let notReady = attachments.first(where: { $0.loadState != .ready }) {
+        var pendingAttachments = usingComposer ? attachments : overrideAttachments
+        if let notReady = pendingAttachments.first(where: { $0.loadState != .ready }) {
             let name = notReady.fileName.isEmpty ? "附件" : notReady.fileName
             errorMessage = "\(name) 尚未加载完成，已保留在输入栏，请稍后重试或移除。"
             logger.warning("🔑DRAFT send() BLOCKED — non-ready attachment \(name)")
@@ -3425,7 +3485,6 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // uploads copy (or the pre-upgrade Caches location), otherwise drop that
         // chip and keep sending — instead of failing the whole message with
         // "file not found" (2026-11-08 15:43).
-        var pendingAttachments = attachments
         let readyMissing = pendingAttachments.filter {
             $0.loadState == .ready && !FileManager.default.fileExists(atPath: $0.cacheURL.path)
         }
@@ -3455,7 +3514,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 }
             }
             pendingAttachments = kept
-            attachments = kept
+            if usingComposer { attachments = kept }
             if dropped > 0 {
                 errorMessage = AppLocalizedFormat("%lld 个附件的文件已失效，已移除；请重新添加后发送。", dropped)
             }
@@ -3473,7 +3532,6 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // and 1M-char paste-preview watchdog kills. The model still sees the
         // text inline at the same position; only the local storage differs.
         let text = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
-        pendingAttachments = attachments
         #if DEBUG
         logger.info("🔑DRAFT [vm=\(self.vmInstanceId)] send() text=\(text.count)ch attachments=\(pendingAttachments.count) isProcessing=\(self.isProcessing) sessionId=\(self.sessionId ?? "nil") draftId=\(self.draftId ?? "nil") inputText='\(String(self.inputText.prefix(30)))'")
         #else
@@ -3521,7 +3579,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // send with no voice session records "text". Attachment-only sends say
         // nothing about typing. (text is also written eagerly on switch-to-text
         // in the composer; saveInputModePreference no-ops when unchanged.)
-        if !text.isEmpty {
+        if usingComposer, !text.isEmpty {
             SpeechRecognitionManager.saveInputModePreference(voiceUsedInComposition ? "voice" : "text")
         }
 
@@ -3555,16 +3613,14 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     pendingSendText = text
                     pendingSendAttachments = pendingAttachments
                     pendingSendIsFromComposer = usingComposer
-                    if usingComposer { inputText = "" }
-                    attachments = []
+                    if usingComposer { inputText = ""; attachments = [] }
                     compactAndSend()
                     return
                 }
                 pendingSendText = text
                 pendingSendAttachments = pendingAttachments
                 pendingSendIsFromComposer = usingComposer
-                if usingComposer { inputText = "" }
-                attachments = []
+                if usingComposer { inputText = ""; attachments = [] }
                 showCompactBeforeSendPrompt = true
                 logger.info("[Context] Near capacity — prompting user to compact before send")
                 return
@@ -3580,8 +3636,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 pendingSendText = text
                 pendingSendAttachments = pendingAttachments
                 pendingSendIsFromComposer = usingComposer
-                if usingComposer { inputText = "" }
-                attachments = []
+                if usingComposer { inputText = ""; attachments = [] }
                 showContextExhaustedPrompt = true
                 logger.info("[Context] Exhausted — prompting user to start new session or clear chat")
                 return
@@ -3605,7 +3660,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         if usingComposer { inputText = "" }
 
         // If editing a previous message, truncate conversation from that point first
-        if let editIdx = editingMessageIndex {
+        if usingComposer, let editIdx = editingMessageIndex {
             editingMessageIndex = nil
             // Remove the edited message and everything after it from UI
             if editIdx < messages.count {
@@ -3706,7 +3761,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         messages.append(userMsg)
 
         // Snapshot and clear attachments synchronously so the UI clears immediately
-        clearAttachments()
+        if usingComposer { clearAttachments() }
         scrollToBottomSignal.send()
         let transferID = UUID()
         attachmentSendToken = transferID
@@ -5510,7 +5565,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         return s
     }
 
-    func cancel(scope: StopScope = .everything) {
+    func cancel(scope: StopScope = .everything, userInitiated: Bool = true) {
+        // This is narrower than userDidCancel, which is also used for model
+        // switches and child cleanup. Only an explicit UI Stop gets this label.
+        backgroundNotificationUserStopped = userInitiated
+        if userInitiated { backgroundTaskExpiredWithoutBacking = false }
         // [T-user-ask] Stop ends any pending question wait now (also via the
         // wait's task-cancellation handler; both paths are idempotent).
         cancelPendingUserAsk()
@@ -5565,6 +5624,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             foregroundObserver = nil
         }
         userDidCancel = true
+        dropPresetsOfStoppedTurn()
         // A retry still preparing attachments has no currentTask yet; drop its
         // token so the post-await guard abandons it and restores idle state.
         retryPrepareToken = nil
@@ -5736,11 +5796,20 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     func drainQueuedPrompts() async {
         guard !isQueueBlockedByCompaction, !isCompacting else { return }
         guard !self.isDrainingQueue else {
-            logger.info("📨[DRAIN] Already draining in another task — skipping duplicate drain")
+            // The cancelled owner may still be unwinding while a new turn asks to drain.
+            self.drainRequestedWhileBusy = true
             return
         }
         self.isDrainingQueue = true
-        defer { self.isDrainingQueue = false }
+        defer {
+            self.isDrainingQueue = false
+            if self.drainRequestedWhileBusy {
+                self.drainRequestedWhileBusy = false
+                if !self.promptQueue.isEmpty, !self.userDidCancel {
+                    self.startDrainIfIdle(reason: "drain-handover")
+                }
+            }
+        }
         await drainQueuedPromptsInner()
     }
 
@@ -6704,10 +6773,25 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // by attempt. A "round" = one runAgentLoop invocation, which is
         // triggered by a new user message send or a retry.
         let _diagRound = Self.bumpDiagRound()
+        // A resumed system-suspended loop continues through the same invocation,
+        // so this reset runs only for a fresh turn. Preserve expiry while that
+        // invocation is parked; clear it after an explicit user cancellation.
+        backgroundNotificationUserStopped = false
+        if !backgroundSuspended { backgroundTaskExpiredWithoutBacking = false }
+        let roundTrace = ChatRetryTrace()
+        retryTrace = roundTrace
+        retryMarkerVisible = false
         AppLogger(category: "RoundMarker").warning("══════════════ ROUND BEGIN \(_diagRound) ══════════════ vm=\(self.vmInstanceId) session=\(self.sessionId ?? "nil") history=\(self.agentHistory.count) resuming=\(existingMsgIdx != nil)")
         defer { AppLogger(category: "RoundMarker").warning("══════════════ ROUND END \(_diagRound) ════════════════ vm=\(self.vmInstanceId) session=\(self.sessionId ?? "nil") history=\(self.agentHistory.count) estimated ~\(self.estimateContextTokens()) tokens") }
         logger.info("🔄SESSION [vm=\(self.vmInstanceId)] runAgentLoop START session=\(self.sessionId ?? "nil") history=\(self.agentHistory.count) resuming=\(existingMsgIdx != nil)")
-        defer { logger.info("🔄SESSION [vm=\(self.vmInstanceId)] runAgentLoop END session=\(self.sessionId ?? "nil") history=\(self.agentHistory.count) estimated ~\(self.estimateContextTokens()) tokens") }
+        defer {
+            roundTrace.finish(cancelled: Task.isCancelled || userDidCancel || backgroundSuspended)
+            if retryTrace === roundTrace {
+                retryMarkerVisible = false
+                retryTrace = nil
+            }
+            logger.info("🔄SESSION [vm=\(self.vmInstanceId)] runAgentLoop END session=\(self.sessionId ?? "nil") history=\(self.agentHistory.count) estimated ~\(self.estimateContextTokens()) tokens")
+        }
 
         let loopSetupStart = CFAbsoluteTimeGetCurrent()
         try await refreshFolderRuntimeContext()
@@ -6782,14 +6866,19 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             }
         }
         var tools = makeAgentTools()
-        var helperWrapUpInjected = false
-        // [T-subagent-turn-countdown] Fired once, a few rounds before the cliff.
+        helperWrapUpInjected = false
+        helperWrapUpForBudget = false
+        helperWrapUpRevoked = false
+        helperWrapUpHasWrittenText = false
+        helperAwaitingModel = false
         var helperTurnWarningInjected = false
 
         var userSystemPrompt = baseSystemPrompt
         // `var` for [T-ios-switch-model-next-request]: a mid-turn model switch
         // replaces it so the next request carries the new model's limits.
         var activeModel = ProviderConfigStore.shared.entry(for: entry.id)?.model ?? selectedModel
+        contextMeterModelId = activeModel.id
+        contextEchoesReasoning = provider.echoesReasoningContent(thinkingLevel: currentThinkingLevel)
         if let capFragment = activeModel.capabilityPromptFragment {
             userSystemPrompt += "\n\n" + capFragment
         }
@@ -7107,7 +7196,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             let markerBefore = self.cachedLatestMarker?.id
             let beforeHistory = self.effectiveAgentHistory()
             let before = ProviderTurnRun.count(beforeHistory)
-            let beforeTokens = ContextSizeMeter.estimateTokens(beforeHistory)
+            let compareReasoning = self.contextMeterModelId == self.currentContextModelId() && self.contextEchoesReasoning
+            let beforeTokens = ContextSizeMeter.estimateTokens(beforeHistory, includeReasoning: compareReasoning)
             let beforeMeasurement = self.contextMeasurement()
             // The summary must not absorb/rewrite the active task or its completed
             // tools. Check contents, execution settings and ownership before commit,
@@ -7152,7 +7242,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 recoveryRun?.noteCompactionFailure(.scopeChanged); return nil
             }
             let history = self.effectiveAgentHistory()
-            let afterTokens = ContextSizeMeter.estimateTokens(history)
+            let afterTokens = ContextSizeMeter.estimateTokens(history, includeReasoning: compareReasoning)
             // Hold the ratio/fixed costs constant: a different calibration/model
             // is not evidence that the effective summary made the input smaller.
             let measuredAfter = ContextSizeMeter.calibrated(afterTokens + beforeMeasurement.fixed, ratio: beforeMeasurement.ratio)
@@ -7216,6 +7306,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     activeCompactionCredentialSnapshot = switchedCredentials
                     activeEntryId = newEntry.id
                     activeModel = newEntry.model
+                    contextMeterModelId = activeModel.id
+                    contextEchoesReasoning = provider.echoesReasoningContent(thinkingLevel: currentThinkingLevel)
                     // Swap only the model-specific fragments. They always sit
                     // right after the base prompt (both the setup code and the
                     // fallback rebuild add them first), so replacing that
@@ -7238,6 +7330,18 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 }
                 turnExpectedBinding = switchedBinding
             }
+            // If extra time arrives before a budget wrap-up is irrevocable,
+            // revoke that deadline marker. A turn-limit wrap-up is not revocable.
+            if helperConfig != nil, helperWrapUpRevoked {
+                helperWrapUpRevoked = false
+                helperWrapUpRequested = false
+                if helperWrapUpInjected && helperWrapUpForBudget {
+                    helperWrapUpInjected = false
+                    helperWrapUpForBudget = false
+                    tools = makeAgentTools()
+                }
+                logger.info("[delegate_task] budget extension revoked pending wrap-up")
+            }
             // [T-agent-wrapup-turn] A helper that reaches its last permitted
             // round (or whose budget the parent has called time on) must not
             // end on a tool call: the parent only ever receives the child's
@@ -7248,6 +7352,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             if helperConfig != nil, !helperWrapUpInjected,
                helperWrapUpRequested || turnCount == turnCap - 1 {
                 helperWrapUpInjected = true
+                helperWrapUpForBudget = helperWrapUpRequested
                 tools = []
                 let note = Self.helperWrapUpPrompt(reason: helperWrapUpRequested ? .budget : .turns)
                 if let lastIdx = agentHistory.indices.last, agentHistory[lastIdx].role == .user {
@@ -7284,6 +7389,14 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         agentHistory.append(AgentMessage(role: .user, parts: [.text(note)]))
                     }
                     logger.info("[subagent_task] turn budget warning injected remaining=\(remaining) turn=\(turnCount + 1)/\(turnCap)")
+                }
+            }
+            if helperConfig != nil, let notice = helperBudgetNotice {
+                helperBudgetNotice = nil
+                if !helperWrapUpInjected {
+                    if let idx = agentHistory.indices.last, agentHistory[idx].role == .user {
+                        agentHistory[idx].parts.append(.text(notice))
+                    } else { agentHistory.append(AgentMessage(role: .user, parts: [.text(notice)])) }
                 }
             }
             // [T-sub-agents-steer] Deliver any course corrections the parent
@@ -7399,6 +7512,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             // can change mid-loop, e.g. the helper wrap-up path) so the guards
             // below and the calibration pair see the real fixed share.
             contextFixedTokens = ContextSizeMeter.estimateFixedTokens(systemPrompt: userSystemPrompt, tools: tools)
+            contextMeterModelId = activeModel.id
+            contextEchoesReasoning = provider.echoesReasoningContent(thinkingLevel: currentThinkingLevel)
 
             // Context window management: offload old tool content if approaching limit
             let activeModelForOffload = ProviderConfigStore.shared.entry(for: activeEntryId ?? "")?.model ?? selectedModel
@@ -7693,7 +7808,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             // provider's count for it can calibrate the meter, and size
             // `max_tokens` from it. Taken before the image budget, like every
             // other measurement, so estimate and calibration stay comparable.
-            let dispatchInputTokens = recordContextDispatch(history: contextHistory, model: activeModel)
+            var dispatchInputTokens = recordContextDispatch(history: contextHistory, model: activeModel)
             logger.info("[CtxMeter] dispatch model=\(activeModel.id) estimate=\(self.lastDispatchEstimate) ratio=\(String(format: "%.3f", self.lastDispatchRatio)) predicted=\(dispatchInputTokens) maxTokens=\(self.dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens))")
             contextHistory = applyRequestImageBudget(contextHistory)
             // [T-msgidx-oob] Re-resync before subscripting. The loop-top resync
@@ -7735,19 +7850,44 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 }
             }
             requestAttempts: while true {
+            if helperConfig != nil { helperAwaitingModel = !helperWrapUpInjected }
+            defer { if helperConfig != nil { helperAwaitingModel = false } }
             let ordinary = step.map { _ in OrdinaryModelAttempt() }
             // Complete the wait before removing a draft. No await between the
             // final scope check and re-anchoring the same assistant row.
             func recoverOrdinary(error: Error? = nil, incomplete: OrdinaryRetryCause? = nil) async throws -> Bool {
-                guard let step, let ordinary,
-                      try await waitForOrdinaryStep(step, attempt: ordinary, run: learnedRun,
-                                                    committed: committedBlockCount, error: error, incomplete: incomplete)
+                guard let step, let ordinary, step.images.refusedAttempt == nil else { return false }
+                var reduction: ContextSizeMeter.RequestImageLimits?
+                if let kind = Self.imageRefusal(error) {
+                    guard incomplete == nil, ordinaryResends == 0, !taskBudget.hasOrdinaryRetries,
+                          activeGroupId == nil, activeEntryId == step.entryID, step.message.id == runMsgId,
+                          imageRetryCurrent(step, attempt: ordinary, run: learnedRun, committed: committedBlockCount),
+                          let sent = step.images.firstSent,
+                          let smaller = ContextSizeMeter.nextImageLimits(.standard, kind: kind,
+                              sent: Self.sentImageStats(sent)) else { return false }
+                    reduction = smaller
+                }
+                guard try await waitForOrdinaryStep(step, attempt: ordinary, run: learnedRun,
+                                                    committed: committedBlockCount, error: error,
+                                                    incomplete: reduction == nil ? incomplete : .imageSize)
                 else { return false }
                 try Task.checkCancellation()
                 guard ordinaryRunIsCurrent(learnedRun),
                       !pendingModelSwitch, sessionId == step.session, activeGroupId == nil,
                       activeEntryId == step.entryID, step.message.id == runMsgId,
                       let liveIndex = messages.firstIndex(where: { $0 === step.message }) else { throw CancellationError() }
+                if let reduction {
+                    guard let sent = step.images.firstSent,
+                          imageRetryCurrent(step, attempt: ordinary, run: learnedRun, committed: committedBlockCount)
+                    else { return false }
+                    let smaller = applyRequestImageBudget(sent, maxBytes: reduction.totalBytes,
+                                                          perImageMaxBytes: reduction.perImageBytes)
+                    guard Self.sentImageStats(smaller).bytes < Self.sentImageStats(sent).bytes else { return false }
+                    step.images.refusedAttempt = ordinary
+                    step.images.firstSent = nil
+                    contextHistory = smaller
+                    dispatchInputTokens = recordContextDispatch(history: smaller, model: activeModel)
+                }
                 msgIdx = liveIndex
                 flushDeferredStreamingTextUpdateIfNeeded()
                 let draft = step.message.blocks.dropFirst(committedBlockCount)
@@ -7760,6 +7900,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             let stream: AsyncThrowingStream<AgentStreamEvent, Error>
             do {
                 stream = try await OrdinaryModelAttempt.open(ordinary, run: learnedRun) {
+                    // A scheduled preset only replaces the model request for
+                    // the matching job envelope; all tool execution remains in
+                    // the normal stream event processor below.
+                    if ordinaryResends == 0, let preset = self.takePresetToolStream(tools: tools) {
+                        return preset
+                    }
                     if ordinaryResends > 0 {
                         guard let step, ordinaryRunIsCurrent(learnedRun), !pendingModelSwitch,
                               messages.indices.contains(msgIdx), messages[msgIdx] === step.message,
@@ -7770,6 +7916,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     }
                     let upstream = try await streamWithGroupFallback(
                         turnRun: learnedRun,
+                        imageStep: step,
                         provider: provider,
                         messages: contextHistory,
                         baseSystemPrompt: baseSystemPrompt,
@@ -7791,6 +7938,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     return upstream
                 }
             } catch let rejection as ProviderContextCapacityRejection {
+                if helperConfig != nil { helperAwaitingModel = false }
+                guard step?.images.refusedAttempt == nil else { throw rejection }
                 await learnContextCapacityLimit(rejection, entryId: activeEntryId)
                 try await recoverContextCapacity(rejection, before: budgetProtectedRawId,
                     taskBudget: taskBudget, run: learnedRun)
@@ -7830,6 +7979,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                       sessionId == learnedSession, compactionResumeToolsArePaired() else { throw error }
                 // Explicit new model selection is applied at the top of this
                 // loop, never by reusing the captured old-model provider.
+                if step?.images.refusedAttempt != nil { throw error }
+                if pendingModelSwitch, step != nil, Self.imageRefusal(error) != nil { throw error }
                 if pendingModelSwitch { turnCount -= 1; continue loopLabel }
                 if ordinary != nil {
                     if try await recoverOrdinary(error: error) { continue requestAttempts }
@@ -7868,6 +8019,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 }
                 logger.info("🔀AGENT_LOOP provider updated after fallback: \(prevEntryId ?? "nil") → \(newEntryId)")
                 provider = await makeAgentProvider(for: newEntry)
+                activeModel = newEntry.model
+                contextMeterModelId = activeModel.id
+                contextEchoesReasoning = provider.echoesReasoningContent(thinkingLevel: currentThinkingLevel)
                 userSystemPrompt = baseSystemPrompt
                 if let capFragment = newEntry.model.capabilityPromptFragment {
                     userSystemPrompt += "\n\n" + capFragment
@@ -7896,6 +8050,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     userSystemPrompt += "\n\n" + fragment
                 }
                 userSystemPrompt += memoryStatusFragment + folderMemoryStatusFragment
+                // Inner retries can bypass the top of the turn loop. Re-measure
+                // for the serving entry, never re-send or rebuild history here.
+                contextFixedTokens = ContextSizeMeter.estimateFixedTokens(systemPrompt: userSystemPrompt, tools: tools)
+                dispatchInputTokens = recordContextDispatch(history: contextHistory, model: activeModel)
                 fallbackTrigger += 1
                 if !fallbackReasons.isEmpty {
                     // Resync the assistant message index by its stable id before
@@ -8011,6 +8169,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     provider: provider,
                     ordinaryAttempt: ordinary
                 )
+                if helperConfig != nil { helperAwaitingModel = false }
                 // An EOF without a terminal event can be a dropped, partial
                 // answer. Do this *before* appending the assistant or any tools.
                 if ordinary != nil, result.stopReason == nil, result.toolEntries.isEmpty,
@@ -8089,6 +8248,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         logger.warning("🔁STREAM empty-reminder: msgIdx resynced → \(resynced) (count=\(messages.count))")
                         msgIdx = resynced
                     }
+                    helperAwaitingModel = helperConfig != nil && !helperWrapUpInjected
+                    noteRetry(learnedRun, kind: .emptyResponse, reason: "未收到答复，补充提醒后重试", entry: activeEntryId)
                     let reminderStream = try await streamWithAutoRetry(
                         turnRun: learnedRun,
                         provider: provider,
@@ -8117,6 +8278,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     streamResult = result
                 }
             } catch let rejection as ProviderContextCapacityRejection {
+                if helperConfig != nil { helperAwaitingModel = false }
+                guard step?.images.refusedAttempt == nil else { throw rejection }
                 // Defensive route for providers/wrappers not primed above.
                 // Never summarize or replay after thinking/usage/tool output.
                 guard !learnedRun.hasStreamEvents() else { throw rejection }
@@ -8141,6 +8304,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 turnCount -= 1
                 continue loopLabel
             } catch let failure where ordinary != nil && !learnedRun.isRewritingStream() && !learnedRun.hasSpentRecovery() {
+                if helperConfig != nil { helperAwaitingModel = false }
                 // Keep protocol/key/capacity retries closed. Only this exact
                 // consumer can prove the failed step has no irreversible effect.
                 try Task.checkCancellation()
@@ -8155,6 +8319,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 }
                 throw failure
             } catch let streamError as LLMError where streamError.isRetryable || streamError.isFallbackable {
+                guard step?.images.refusedAttempt == nil else { throw streamError }
+                if helperConfig != nil { helperAwaitingModel = false }
                 try Task.checkCancellation()
                 guard !learnedRun.hasStreamEvents(), compactionResumeToolsArePaired() else {
                     ProviderRequestFailure.trace(streamError, veto: "events_or_unpaired_tools", events: learnedRun.hasStreamEvents())
@@ -8205,6 +8371,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     guard msgIdx < messages.count else { return }
                     Self.clearUncommittedStreamTail(messages[msgIdx], committedBlockCount: committedBlockCount)
                     messages[msgIdx].streamInterruptCount += 1
+                    noteRetry(learnedRun, kind: .streamInterrupted, reason: "回复流中断", entry: activeEntryId)
                 }
                 // If group uses "always" fallback strategy, skip auto-retry and go straight
                 // to group fallback for mid-stream errors too.
@@ -8230,6 +8397,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         throw streamError
                     }
                     msgIdx = resynced
+                    helperAwaitingModel = helperConfig != nil && !helperWrapUpInjected
                     streamResult = try await streamWithGroupFallbackUntilContent(
                         turnRun: learnedRun,
                         provider: provider,
@@ -8254,6 +8422,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     }
                     msgIdx = resynced
                     do {
+                        helperAwaitingModel = helperConfig != nil && !helperWrapUpInjected
                         let retryStream = try await streamWithAutoRetry(
                             turnRun: learnedRun,
                             provider: provider,
@@ -8309,6 +8478,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                             // blocks, clear only the failed in-flight tail.
                             Self.clearUncommittedStreamTail(messages[msgIdx], committedBlockCount: committedBlockCount)
                             messages[msgIdx].streamInterruptCount += 1
+                    noteRetry(learnedRun, kind: .streamInterrupted, reason: "回复流中断", entry: activeEntryId)
                         }
                         // Re-resync after MainActor.run before the messages[msgIdx]
                         // read below — see outer catch for rationale.
@@ -8319,6 +8489,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         msgIdx = resynced2
                         // Use streamWithGroupFallbackUntilContent to keep cycling through
                         // group entries until one returns non-empty content.
+                        helperAwaitingModel = helperConfig != nil && !helperWrapUpInjected
                         streamResult = try await streamWithGroupFallbackUntilContent(
                             turnRun: learnedRun,
                             provider: provider,
@@ -8376,6 +8547,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     }
                 }
             }
+            if retryTrace === roundTrace, !Task.isCancelled, !streamResult.isStreamInterrupted,
+               !assistantText.isEmpty || !toolEntries.isEmpty {
+                roundTrace.resolve(.succeeded)
+                if retryMarkerVisible { retryMarkerVisible = false }
+            }
             let stopReason = streamResult.stopReason
             turnUsage = streamResult.turnUsage
             noteToolFoldRequestEnded(messageId: runMsgId, startBlockIds: foldRequestStartBlockIds)
@@ -8403,6 +8579,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     turnUsage.estimatedRequestTokens = lastDispatchEstimate
                     turnUsage.estimatedFixedTokens = contextFixedTokens
                     turnUsage.calibrationModelId = servedModelId
+                    turnUsage.estimatorVersion = ContextSizeMeter.estimatorVersion
                 }
                 lastInLoopCompactionMadeNoProgress = false
                 // [T-ctx-valve-rearm] An accepted request is fresh evidence, so

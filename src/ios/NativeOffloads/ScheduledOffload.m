@@ -43,6 +43,8 @@ static NSString *const HELP_TEXT =
      "                         [--of <jobId>]                         # on-completion\n"
      "                         [--session <id>] [--message <id>] [--model <entry_id>] [--disabled]\n"
      "                         [--thinking off|low|medium|high|xhigh]\n"
+     "                         [--command \"<shell>\" [--command-timeout 2m]]  # fixed first-step shell preset\n"
+     "                         # Also supports --tool shell_execute --tool-args '{\"command\":\"date\"}'.\n"
      "  minis-scheduled delete  --id <jobId|label>\n"
      "  minis-scheduled enable  --id <jobId|label>\n"
      "  minis-scheduled disable --id <jobId|label>\n"
@@ -78,6 +80,12 @@ static NSString *arg(int argc, char **argv, const char *name) {
     return (v && v.length > 0) ? v : nil;
 }
 
+// Preserve an explicitly empty value so Swift can reject --command "" rather
+// than treating it as if no preset flag had been supplied.
+static NSString *raw_arg(int argc, char **argv, const char *name) {
+    return noff_find_arg(argc, argv, name);
+}
+
 static void put(NSMutableDictionary *d, NSString *key, NSString *v) {
     if (v) d[key] = v;
 }
@@ -102,6 +110,11 @@ static int cmd_create(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL 
     put(args, @"model",    arg(argc, argv, "--model")    ?: arg(argc, argv, "-m"));
     // [T-scheduled-thinking-level] Optional; absent leaves the level alone.
     put(args, @"thinking", arg(argc, argv, "--thinking"));
+    put(args, @"command", raw_arg(argc, argv, "--command") ?: raw_arg(argc, argv, "--shell"));
+    put(args, @"command_timeout", raw_arg(argc, argv, "--command-timeout") ?: raw_arg(argc, argv, "--shell-timeout"));
+    put(args, @"tool", raw_arg(argc, argv, "--tool"));
+    put(args, @"tool_args", raw_arg(argc, argv, "--tool-args"));
+    args[@"preset_api_present"] = @(noff_has_flag(argc, argv, "--tool") || noff_has_flag(argc, argv, "--tool-args"));
     args[@"disabled"] = @(noff_has_flag(argc, argv, "--disabled"));
 
     NSDictionary *data = [ScheduledOffloadBridge createWithArgs:args];

@@ -1937,6 +1937,8 @@ final class CellStateBridgeV2: ObservableObject {
     @Published var onDeleteFrom: (() -> Void)?
     @Published var onWithdraw: (() -> Void)?
     @Published var autoRetryAttempt: Int = 0
+    var openRetryDetails: (() -> Void)?
+    @Published var retryMarkerVisible: Bool = false
     @Published var autoRetryCountdown: Int = 0
     @Published var autoRetryIsNetwork: Bool = false
     @Published var autoRetryNetworkHint: String = ""

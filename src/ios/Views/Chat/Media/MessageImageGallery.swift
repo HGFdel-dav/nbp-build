@@ -54,7 +54,9 @@ struct MessageImageGallery: View {
 
     private enum SaveStatus { case idle, saving, saved, failed }
 
-    init(items: [GalleryItem], startIndex: Int) {
+    private let floatSession: String?
+    init(items: [GalleryItem], startIndex: Int, floatSession: String? = nil) {
+        self.floatSession = floatSession
         self.items = items
         self.startIndex = startIndex
         // Clamp in case the caller passes a stale/out-of-range index.
@@ -151,6 +153,9 @@ struct MessageImageGallery: View {
         HStack(alignment: .center) {
             Button { dismiss() } label: {
                 chromeIcon("xmark")
+            }
+            if let item = currentItem {
+                ChatFloatButton(session: floatSession, source: .gallery(item)) { dismiss() }
             }
 
             Spacer()

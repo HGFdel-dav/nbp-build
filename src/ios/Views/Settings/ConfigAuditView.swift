@@ -88,6 +88,13 @@ struct ConfigAuditView: View {
             }
             Text(entry.key)
                 .font(.system(.subheadline, design: .monospaced))
+            if let summary = ConfigReadable.auditSummary(path: entry.key,
+                                                        oldJSON: entry.oldValueJSON,
+                                                        newJSON: entry.newValueJSON) {
+                Text(summary)
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(alignment: .top, spacing: 6) {
                 Text(displayJSON(entry.oldValueJSON))
                     .lineLimit(1)

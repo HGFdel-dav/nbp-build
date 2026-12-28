@@ -77,7 +77,8 @@ class Wiring(unittest.TestCase):
     def test_new_group_is_filed_before_first_turn(self):
         persistence=read('Agent/Chat/AIChatViewModel+Persistence.swift')
         create=persistence.split('func ensureSessionReturningId()',1)[1].split('func ensureSessionBindingFromDefaults',1)[0]
-        self.assertLess(create.index('setFolderIfUnfiled'),create.index('mountMinis(for:'))
+        self.assertLess(create.index('setInitialFolderIfUnfiled'),create.index('mountMinis(for:'))
+        self.assertNotIn('shared.setFolderIfUnfiled(', create)
         self.assertIn('initialFolderId',create)
         self.assertIn('for _ in 0..<16', STORE)
     def test_no_migration_or_global_writes_by_group(self):

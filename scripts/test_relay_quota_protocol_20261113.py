@@ -151,6 +151,34 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('foreign.readings.isEmpty', text)
         self.assertIn('management token retained', text)
 
+    def test_vendor_and_panel_isolation(self):
+        ctx = declaration(SOURCE, 'private static func context(')
+        vendor = ctx.split('if let vendor {')[1].split('} else {')[0]
+        self.assertIn('c.scheme == "https"', vendor)
+        self.assertIn('token = nil; uid = nil; cookie = nil', vendor)
+        self.assertNotIn('resolvedQuotaAccessToken', vendor)
+        self.assertIn('guard vendor?.isEmpty != true', ctx)
+        dispatch = declaration(SOURCE, 'private static func collect(').split('// User-saved')[0]
+        for field in ('request.url?.absoluteString == endpoint', 'vendorSources(host: host) == vendor',
+                      'parseVendor(data', 'accountToken: nil, userID: nil', 'return .init(owner: ctx.owner'):
+            self.assertIn(field, dispatch)
+        self.assertNotIn('probeOrder', dispatch)
+        self.assertNotIn('info?.displayText', declaration(SOURCE, 'static func logRefresh('))
+        self.assertIn('secondaryText: value.secondaryText', SOURCE)
+
+    def test_vendor_currency_and_limits(self):
+        vendor = declaration(PROTOCOL,'static func parseVendor(')
+        for name in ('totalBalance','total_balance','available_balance','total_credits','total_usage',
+                     'limit_remaining','limit_reset','periodic || remaining != nil','seen.insert(code).inserted'):
+            self.assertIn(name,vendor)
+        self.assertIn('source == .deepSeek ? base + ":" + unit.label', PROTOCOL)
+        self.assertIn('primary.unit == .quota', SOURCE)
+        detail = (ROOT / 'src/ios/Views/Providers/ProviderInstanceDetailView.swift').read_text()
+        self.assertIn('quotaSection(instance, vendor: true)',detail)
+        self.assertIn('route.isEmpty',detail)
+        self.assertIn('if !vendor {',detail)
+        self.assertIn('instance.isOpenCodeChannel',SOURCE)
+
     def test_foundation_behavior(self):
         swiftc = shutil.which('swiftc')
         required = os.getenv('V64R_REQUIRE_SWIFT') == '1' or sys.platform == 'darwin'

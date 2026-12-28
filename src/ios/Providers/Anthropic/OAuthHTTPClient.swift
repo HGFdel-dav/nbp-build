@@ -72,8 +72,8 @@ final class OAuthHTTPClient: HTTPClient {
     private let underlying: URLSessionHTTPClientAdapter
     private let registryId: String
 
-    init(tokenProvider: @escaping @Sendable () async throws -> String) {
-        let box = TokenBox()
+    init(tokenProvider: @escaping @Sendable () async throws -> String, quotaObservation: SubscriptionObservation? = nil) {
+        let box = TokenBox(quotaObservation: quotaObservation)
         box.set(tokenProvider)
         let rid = UUID().uuidString
         self.registryId = rid
@@ -521,6 +521,8 @@ final class LastAPIRequestBody: @unchecked Sendable {
 // MARK: - Thread-safe token provider container
 
 private final class TokenBox: @unchecked Sendable {
+    let quotaObservation: SubscriptionObservation?
+    init(quotaObservation: SubscriptionObservation? = nil) { self.quotaObservation = quotaObservation }
     private let lock = NSLock()
     private var _provider: (@Sendable () async throws -> String)?
 
@@ -591,6 +593,7 @@ private final class TokenBoxRegistry: @unchecked Sendable {
 /// Streams response data incrementally so both `data(for:)` and
 /// `bytes(for:)` on URLSession work correctly.
 private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
+    private var quotaObservation: SubscriptionObservation?
 
     private lazy var innerSession: URLSession = {
         URLSession(configuration: .default, delegate: self, delegateQueue: nil)
@@ -638,6 +641,7 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
             return
         }
 
+        quotaObservation = tokenBox.quotaObservation
         // Remove API key
         mutable.setValue(nil, forHTTPHeaderField: "x-api-key")
 
@@ -862,6 +866,7 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         if let http = response as? HTTPURLResponse {
+            quotaObservation?.receive(http)
             logger.info("[URLProtocol] Response status: \(http.statusCode)")
             #if DEBUG
             AgentRequestTrace.shared.step("urlprotocol.response", detail: "status=\(http.statusCode)")

@@ -319,6 +319,18 @@ extension AIChatViewModel {
             currency: ProviderPricingService.shared.displayCurrency(
                 instanceId: resolveCurrentEntry()?.id ?? ""))
 
+        // A first disk read may still be in flight. Re-read the live total
+        // on delivery so a concurrent charge cannot be replaced by an old value.
+        CostLedger.shared.whenLoaded { [weak self] in
+            guard let self, self.sessionId == sessionId else { return }
+            let usd = CostLedger.shared.total(for: sessionId)
+            guard self.costSnapshot.sessionUSD != usd || self.costSnapshot.sessionHasLedger != (usd > 0) else { return }
+            var updated = self.costSnapshot
+            updated.sessionUSD = usd
+            updated.sessionHasLedger = usd > 0
+            self.costSnapshot = updated
+        }
+
         let sinceAppear = (CFAbsoluteTimeGetCurrent() - Self.onAppearTimestamp) * 1000
         logger.info("[SessionLoad] loadSession START T+\(String(format: "%.0f", sinceAppear))ms session=\(sessionId) msgs=\(self.messages.count)")
 
@@ -1091,7 +1103,9 @@ extension AIChatViewModel {
         // the measurement too; rows written before the pair existed keep the
         // stamped report until the next response, rather than showing an
         // uncalibrated number.
-        if seedContextCalibration() {
+        // A pre-compaction usage stamp describes the wrong history. Without
+        // current calibration, measure a restored compacted session as well.
+        if seedContextCalibration() || cachedLatestMarker != nil {
             publishMeasuredContextUsage()
         }
         // [T-ios-context-usage-realtime-crossing] Adopt the loaded tier as the
@@ -1303,23 +1317,56 @@ extension AIChatViewModel {
     }
 
     /// Lazily create a session on first message send (draft mode).
-    func ensureSession() async {
-        guard sessionId == nil else { return }
-        await ensureSessionReturningId()
+    func chooseModelForDraft(_ source: SessionModelSource) {
+        objectWillChange.send()
+        switch source {
+        case .group(let groupId, let entryId) where entryId.isEmpty:
+            initialGroupId = groupId
+            draftModelSource = nil
+        case .group(let groupId, _):
+            initialGroupId = groupId
+            draftModelSource = source
+        case .directEntry:
+            initialGroupId = nil
+            draftModelSource = source
+        }
     }
 
-    /// Creates a session if needed and returns its ID.
+    /// The specific model picked on this draft, if any (title bar display).
+    var draftEntryId: String? {
+        switch draftModelSource {
+        case .directEntry(let eid, _): return eid
+        case .group(_, let eid): return eid.isEmpty ? nil : eid
+        case nil: return nil
+        }
+    }
+
+    func existingOrPendingSessionId() async -> String? {
+        if let task = ensureSessionInFlight { return await task.value }
+        return sessionId
+    }
+
+    func ensureSession() async {
+        _ = await ensureSessionReturningId()
+    }
+
     @discardableResult
     func ensureSessionReturningId() async -> String {
-        if let sid = sessionId {
-            logger.info("🔑DRAFT [vm=\(self.vmInstanceId)] ensureSession already has sessionId=\(sid)")
-            return sid
-        }
-        let model = selectedModel
+        if let task = ensureSessionInFlight { return await task.value }
+        if let sid = sessionId { return sid }
+        let task = Task { @MainActor in await self.createDraftSession() }
+        ensureSessionInFlight = task
+        defer { ensureSessionInFlight = nil }
+        return await task.value
+    }
+
+    private func createDraftSession() async -> String {
+        if let sid = sessionId { return sid }
+        let model = draftEntryId.flatMap { ProviderConfigStore.shared.entry(for: $0)?.model } ?? selectedModel
         let session = await ChatStore.shared.createSession(modelId: model.id, source: sessionSource)
         sessionId = session.id
         if let folderId = initialFolderId {
-            _ = await ChatStore.shared.setFolderIfUnfiled(folderId, forSession: session.id)
+            _ = await ChatStore.shared.setInitialFolderIfUnfiled(folderId, forSession: session.id)
             initialFolderId = nil
         }
         // [T-minisurl-wrong-active-session] No Self.activeSessionId write:
@@ -1485,6 +1532,24 @@ extension AIChatViewModel {
         let store = ProviderConfigStore.shared
 
         // Tier 0 — explicit group from long-press FAB.
+        // An explicit entry beats group rotation, last-used and provider defaults.
+        if let picked = draftModelSource, let eid = draftEntryId,
+           let entry = store.entry(for: eid) {
+            var subSource: SessionModelSource?
+            if let gid = store.defaultSubGroupId, let group = store.group(for: gid),
+               let subID = ModelGroupRouter.resolve(group: group, sessionId: sessionId, store: store) {
+                subSource = .group(groupId: gid, resolvedEntryId: subID)
+            }
+            let binding = SessionModelBinding(sessionId: sessionId, primarySource: picked, subModelSource: subSource)
+            store.setBinding(binding, for: sessionId)
+            if case .group(let gid, _) = picked, let group = store.group(for: gid) {
+                applyGroupSessionDefaults(group: group, sessionId: sessionId, preserveThinkingLevel: preserveThinkingLevel)
+            }
+            draftModelSource = nil
+            await ChatStore.shared.updateSessionModelId(sessionId, modelId: entry.model.id)
+            return
+        }
+        draftModelSource = nil
         let overrideGroupId = initialGroupId
         // Tier 1 — default group (current behaviour).
         if let groupId = overrideGroupId ?? store.defaultPrimaryGroupId,
@@ -1747,7 +1812,8 @@ extension AIChatViewModel {
                 latestContextTokens: $0.latestContextTokens,
                 estimatedRequestTokens: $0.estimatedRequestTokens > 0 ? $0.estimatedRequestTokens : nil,
                 estimatedFixedTokens: $0.estimatedFixedTokens > 0 ? $0.estimatedFixedTokens : nil,
-                calibrationModelId: $0.estimatedRequestTokens > 0 ? $0.calibrationModelId : nil
+                calibrationModelId: $0.estimatedRequestTokens > 0 ? $0.calibrationModelId : nil,
+                estimatorVersion: $0.estimatedRequestTokens > 0 ? $0.estimatorVersion : nil
             )
         }
 

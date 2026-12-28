@@ -408,6 +408,12 @@ final class OpenAIProvider: LLMProvider {
     /// menu toggle affects the very next request of an ongoing session.
     static let fastModeDefaultsKey = "codexFastModeEnabled"
 
+    static func applyCodexRoutingHint(to request: inout URLRequest, body: [String: Any]) {
+        guard let hint = SpeedTierSettings.codexRoutingHint(
+            model: body["model"] as? String, serviceTier: body["service_tier"] as? String) else { return }
+        request.setValue(hint, forHTTPHeaderField: SpeedTierSettings.routingHintHeaderField)
+    }
+
     let name = "OpenAI"
     var model: LLMModel
 
@@ -419,6 +425,7 @@ final class OpenAIProvider: LLMProvider {
     let authMode: AuthMode
     /// Codex account ID for OAuth mode (set by provider factory).
     var codexAccountId: String?
+    var quotaObservation: SubscriptionObservation?
 
     /// Responses item IDs belong to a credential/account/project resource.
     /// Return nil when that resource is unknown: never treat unknown OAuth
@@ -732,8 +739,7 @@ final class OpenAIProvider: LLMProvider {
 
     /// Whether this provider points at Alibaba DashScope (supports Qwen cache_control).
     var isDashScope: Bool {
-        guard let base = customBaseURL?.lowercased() else { return false }
-        return base.contains("dashscope")
+        ProviderEndpointTraits.isDashScope(baseURL: customBaseURL)
     }
 
     /// [T-ios-cerebras-reasoning-400] Whether this is Cerebras' inference API
@@ -1094,6 +1100,7 @@ final class OpenAIProvider: LLMProvider {
             throw ProviderChatAPIError.requestScopeChanged
         }
         let (data, response) = try await URLSession.shared.data(for: request)
+        if isCodexOAuthBackend, let http = response as? HTTPURLResponse { quotaObservation?.receive(http) }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         guard (200..<300).contains(statusCode) else {
@@ -1775,6 +1782,7 @@ final class OpenAIProvider: LLMProvider {
             diagnoseFailure(.transport, error: error)
             throw error
         }
+        if isCodexOAuth, let http = response as? HTTPURLResponse { quotaObservation?.receive(http) }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
         // The negotiated stream may exist before headers. Only a real response sets HTTP.
         turnAttempt?.step((200..<300).contains(statusCode) ? "receive" : "http_read", http: statusCode)
@@ -2176,7 +2184,7 @@ final class OpenAIProvider: LLMProvider {
 
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
         if isCodexOAuth {
-            applyCodexRoutingHint(to: &request, body: body)
+            Self.applyCodexRoutingHint(to: &request, body: body)
         }
 
         #if DEBUG

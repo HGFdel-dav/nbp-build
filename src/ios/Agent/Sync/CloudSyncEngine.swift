@@ -237,6 +237,15 @@ final class CloudSyncEngine: ObservableObject {
 
     private var syncEngine: CKSyncEngine?
     private var stateSerialization: CKSyncEngine.State.Serialization?
+    /// The first launch may occur before protected user data is readable. In
+    /// that case settings and CKSyncEngine state are provisional only; the
+    /// app-level protected-data notification calls `start()` again, where we
+    /// reload them before creating the engine.
+    private var protectedDataWaitingForUnlock = false
+    private var reloadingSettingsAfterUnlock = false
+    /// A present state file that remains unreadable must not be replaced by a
+    /// fresh CKSyncEngine serialization. Keep sync stopped until recovery.
+    private var stateSerializationUnavailable = false
     private let stateURL: URL
     /// Directory for per-session record etag caches.
     private let sessionCacheDir: URL
@@ -331,7 +340,7 @@ final class CloudSyncEngine: ObservableObject {
                 // permanently suppress the zone this engine needs, and sync
                 // would come back half-dead with no way to fix it from the UI.
                 Self.clearZonePurgeTombstones()
-                Task { await start() }
+                if !reloadingSettingsAfterUnlock { Task { await start() } }
             } else {
                 syncEngine = nil
                 syncStatus = .disabled
@@ -430,27 +439,36 @@ final class CloudSyncEngine: ObservableObject {
         self.globalEtagCacheURL = library.appendingPathComponent("MinisChat/sync_etag_global.plist")
         try? FileManager.default.createDirectory(at: sessionCacheDir, withIntermediateDirectories: true)
         self.isEnabled = UserDefaults.standard.bool(forKey: "cloudSync.enabled")
-
         let ud = UserDefaults.standard
-        // Default all categories to true if never set
-        if ud.object(forKey: "cloudSync.syncSessions") == nil { ud.set(true, forKey: "cloudSync.syncSessions") }
-        if ud.object(forKey: "cloudSync.syncFiles") == nil { ud.set(true, forKey: "cloudSync.syncFiles") }
 
-        if ud.object(forKey: "cloudSync.syncSkills") == nil { ud.set(true, forKey: "cloudSync.syncSkills") }
-        if ud.object(forKey: "cloudSync.syncProviders") == nil { ud.set(true, forKey: "cloudSync.syncProviders") }
-        if ud.object(forKey: "cloudSync.syncEnvironments") == nil { ud.set(true, forKey: "cloudSync.syncEnvironments") }
+        // Device-protected preferences are not authoritative before first
+        // unlock. Do not seed defaults over the user's values in that window.
+        if EnvVarStore.protectedDataAvailable() {
+            Self.seedCategoryDefaults(ud)
+        } else {
+            protectedDataWaitingForUnlock = true
+        }
         self.syncSessions = ud.bool(forKey: "cloudSync.syncSessions")
         self.syncFiles = ud.bool(forKey: "cloudSync.syncFiles")
-
         self.syncSkills = ud.bool(forKey: "cloudSync.syncSkills")
         self.syncProviders = ud.bool(forKey: "cloudSync.syncProviders")
         self.syncEnvironments = ud.bool(forKey: "cloudSync.syncEnvironments")
-        if ud.object(forKey: "cloudSync.maxSyncFileSize") == nil { ud.set(1_048_576, forKey: "cloudSync.maxSyncFileSize") }
-        self.maxSyncFileSize = ud.integer(forKey: "cloudSync.maxSyncFileSize")
+        self.maxSyncFileSize = ud.object(forKey: "cloudSync.maxSyncFileSize") == nil
+            ? 1_048_576 : ud.integer(forKey: "cloudSync.maxSyncFileSize")
 
-        // Load persisted state
-        if let data = try? Data(contentsOf: stateURL) {
-            self.stateSerialization = try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: data)
+        // Keep prior CKSyncEngine serialization when the file is temporarily
+        // unreadable; never treat a locked read as an empty new state.
+        do {
+            self.stateSerialization = try JSONDecoder().decode(
+                CKSyncEngine.State.Serialization.self, from: Data(contentsOf: stateURL))
+        } catch {
+            if !FileManager.default.isProtectedDataAvailable {
+                protectedDataWaitingForUnlock = true
+                logger.warning("[CloudSync] protected state unreadable before first unlock; waiting to reload")
+            } else if FileManager.default.fileExists(atPath: stateURL.path) {
+                stateSerializationUnavailable = true
+                logger.warning("[CloudSync] protected state is unreadable or corrupt after unlock; preserving the file")
+            }
         }
 
         // Migration: remove legacy disk cache (replaced by in-memory-only cache).
@@ -472,6 +490,60 @@ final class CloudSyncEngine: ObservableObject {
             try? FileManager.default.removeItem(at: legacyCacheURL)
             logger.info("[CloudSync] Removed legacy sync_record_cache.bin")
         }
+    }
+
+    /// Reload preferences and CKSyncEngine state after the first unlock. This
+    /// is called before the provisional `isEnabled` value is consulted or the
+    /// sync engine is constructed. User-facing switches keep their existing
+    /// keys; the newer UploadPolicy categories continue to use their own store.
+    private static func seedCategoryDefaults(_ ud: UserDefaults) {
+        for key in ["cloudSync.syncSessions", "cloudSync.syncFiles", "cloudSync.syncSkills",
+                    "cloudSync.syncProviders", "cloudSync.syncEnvironments"] where ud.object(forKey: key) == nil {
+            ud.set(true, forKey: key)
+        }
+        if ud.object(forKey: "cloudSync.maxSyncFileSize") == nil {
+            ud.set(1_048_576, forKey: "cloudSync.maxSyncFileSize")
+        }
+    }
+
+    private func reloadSettingsAfterUnlock() {
+        guard protectedDataWaitingForUnlock, EnvVarStore.protectedDataAvailable() else { return }
+        reloadingSettingsAfterUnlock = true
+        defer {
+            reloadingSettingsAfterUnlock = false
+            protectedDataWaitingForUnlock = false
+        }
+        let ud = UserDefaults.standard
+        Self.seedCategoryDefaults(ud)
+        let sessions = ud.bool(forKey: "cloudSync.syncSessions")
+        let files = ud.bool(forKey: "cloudSync.syncFiles")
+        let skills = ud.bool(forKey: "cloudSync.syncSkills")
+        let providers = ud.bool(forKey: "cloudSync.syncProviders")
+        let environments = ud.bool(forKey: "cloudSync.syncEnvironments")
+        let maxSize = ud.integer(forKey: "cloudSync.maxSyncFileSize")
+        if syncSessions != sessions { syncSessions = sessions }
+        if syncFiles != files { syncFiles = files }
+        if syncSkills != skills { syncSkills = skills }
+        if syncProviders != providers { syncProviders = providers }
+        if syncEnvironments != environments { syncEnvironments = environments }
+        if maxSyncFileSize != maxSize { maxSyncFileSize = maxSize }
+        if isEnabled != ud.bool(forKey: "cloudSync.enabled") { isEnabled = ud.bool(forKey: "cloudSync.enabled") }
+        if FileManager.default.fileExists(atPath: stateURL.path) {
+            do {
+                stateSerialization = try JSONDecoder().decode(
+                    CKSyncEngine.State.Serialization.self, from: Data(contentsOf: stateURL))
+                stateSerializationUnavailable = false
+            } catch {
+                // Preserve the unreadable file and never let a fresh engine
+                // overwrite it; otherwise remote-backfill/duplicate risk is hidden.
+                stateSerializationUnavailable = true
+                logger.warning("[CloudSync] saved engine state could not be decoded after unlock; preserving it and keeping sync stopped")
+            }
+        } else {
+            stateSerialization = nil
+            stateSerializationUnavailable = false
+        }
+        logger.info("[CloudSync] settings and engine state reloaded after protected data became available")
     }
 
     // MARK: - Start / Stop
@@ -540,6 +612,19 @@ final class CloudSyncEngine: ObservableObject {
     }
 
     func start() async {
+        guard EnvVarStore.protectedDataAvailable() else {
+            protectedDataWaitingForUnlock = true
+            logger.info("[CloudSync] start deferred until protected data is available")
+            return
+        }
+        if protectedDataWaitingForUnlock {
+            reloadSettingsAfterUnlock()
+        }
+        guard !stateSerializationUnavailable else {
+            syncStatus = .error("Saved iCloud sync state is unreadable; it was preserved and syncing remains stopped.")
+            logger.error("[CloudSync] start refused to replace unreadable saved state")
+            return
+        }
         guard isEnabled else {
             syncStatus = .disabled
             return

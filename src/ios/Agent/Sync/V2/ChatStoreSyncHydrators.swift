@@ -47,7 +47,7 @@ enum ChatStoreSyncHydrators {
         h.register(
             recordType: "SessionFileV2",
             builder: { id in await buildSessionFile(id: id) },
-            merger: { record in await mergeSessionFile(record: record) }
+            reportingMerger: { record in await mergeSessionFile(record: record) }
         )
         h.register(
             recordType: "SkillV2",
@@ -81,7 +81,7 @@ enum ChatStoreSyncHydrators {
         h.register(
             recordType: "ProviderModelEntryV3",
             builder: { id in await buildProviderModelEntryV3(id: id) },
-            merger: { record in await mergeProviderModelEntryV3(record: record) },
+            reportingMerger: { record in await mergeProviderModelEntryV3(record: record) },
             deletionApplier: { id in await deleteProviderModelEntryV3(id: id) }
         )
         h.register(
@@ -181,6 +181,8 @@ enum ChatStoreSyncHydrators {
         // doesn't know the field exists — only the former may clear local.
         let folderFieldPresent = record.fields["folderId"] != nil
         let folderId = optionalStringField(record, "folderId")
+        let folderSourcePresent = record.fields["folderSource"] != nil
+        let folderSource = optionalStringField(record, "folderSource")
         // [T-p1-delegate-task] Same presence idiom for the child linkage.
         let parentFieldPresent = record.fields["parentSessionId"] != nil
         let parentSessionId = optionalStringField(record, "parentSessionId")
@@ -200,6 +202,8 @@ enum ChatStoreSyncHydrators {
             remotePinnedAtRaw: pinnedAt,
             remoteFolderId: folderId,
             remoteHasFolderField: folderFieldPresent,
+            remoteFolderSource: folderSource,
+            remoteHasFolderSourceField: folderSourcePresent,
             remoteParentSessionId: parentSessionId,
             remoteParentToolUseId: parentToolUseId,
             remoteHasParentField: parentFieldPresent
@@ -426,12 +430,12 @@ enum ChatStoreSyncHydrators {
         return portable
     }
 
-    private static func mergeSessionFile(record: PortableRecord) async {
+    private static func mergeSessionFile(record: PortableRecord) async -> SyncMergeOutcome {
         guard let sessionId = stringField(record, "sessionId"),
               let relativePath = stringField(record, "relativePath"),
               let asset = record.assets["asset"] else {
             logger.warning("[SyncCore] mergeSessionFile: missing asset for id=\(record.id.id.prefix(16))")
-            return
+            return .unchanged
         }
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
         let destURL = library.appendingPathComponent("MinisChat/minis/\(sessionId)/\(relativePath)")
@@ -446,7 +450,7 @@ enum ChatStoreSyncHydrators {
         // files so a deleted session's content doesn't reappear on disk.)
         if await ChatStore.shared.isResurrectionOfDeleted(sessionId, remoteUpdatedAt: remoteFileUpdatedAt) {
             logger.info("[SyncCore] mergeSessionFile SKIP (session recently deleted — resurrection blocked): \(sessionId.prefix(8))/\(relativePath)")
-            return
+            return .unchanged
         }
         // [T-icloud-cloud-overwrites-local-edits] Local-newer guard. The
         // inbound record carries `updatedAt` (= sender's file mtime), and
@@ -463,7 +467,7 @@ enum ChatStoreSyncHydrators {
             let slack: TimeInterval = 5
             if localMtime.timeIntervalSince(remoteFileUpdatedAt) > slack {
                 logger.info("[SyncCore] mergeSessionFile SKIP (local newer): \(sessionId.prefix(8))/\(relativePath) localMtime=\(localMtime) remoteUpdatedAt=\(remoteFileUpdatedAt)")
-                return
+                return .unchanged
             }
         }
         do {
@@ -473,8 +477,10 @@ enum ChatStoreSyncHydrators {
             // [T-ios-log-noise-reduction] INFO→DEBUG: per-file apply trace,
             // high-volume during batch sync; not actionable in production.
             logger.debug("[SyncCore] applied SessionFileV2: \(sessionId.prefix(8))/\(relativePath) size=\(asset.size)")
+            return .applied
         } catch {
             logger.error("[SyncCore] mergeSessionFile failed \(sessionId)/\(relativePath): \(error.localizedDescription)")
+            return .unchanged
         }
     }
 
@@ -1348,10 +1354,10 @@ enum ChatStoreSyncHydrators {
             .buildPortable(synced)
     }
 
-    private static func mergeProviderModelEntryV3(record: PortableRecord) async {
+    private static func mergeProviderModelEntryV3(record: PortableRecord) async -> SyncMergeOutcome {
         guard let db = ProviderConfigStore.shared.db else {
             logger.warning("[v3] mergeProviderModelEntryV3 DROPPED (DB not open yet) id=\(record.id.id.prefix(8)) — will re-pull")
-            return
+            return .unchanged
         }
         let rawId = record.id.id
         let entryUpdatedAt = dateField(record, "updatedAt") ?? Date()
@@ -1415,7 +1421,7 @@ enum ChatStoreSyncHydrators {
             // ("inbound from iCloud: applied=… skipped=… blocked=…") still
             // reports the aggregate at INFO either way.
             logger.debug("[v3] mergeProviderModelEntryV3 SKIP (recently deleted locally): id=\(id.prefix(16))")
-            return
+            return .unchanged
         }
         let applied = await db.upsertEntryFromInbound(
             id: id,
@@ -1452,6 +1458,7 @@ enum ChatStoreSyncHydrators {
                 await MainActor.run { ProviderConfigStore.shared.learnLegacyUuids(pairs) }
             }
         }
+        return applied ? .applied : .unchanged
     }
 
     private static func deleteProviderModelEntryV3(id: String) async {

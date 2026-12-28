@@ -296,28 +296,70 @@ enum ContextSizeMeter {
             }
         }
         let tokens = Double(letters) / 4.5 + Double(digits) / 2.0
-            + Double(asciiOther) * 0.35 + Double(nonASCII) * 1.5
+            + Double(asciiOther) * 0.35 + Double(nonASCII)
         return Int(tokens.rounded(.up))
     }
 
-    /// Per-message framing (role markers, separators). Matches the structural
-    /// overhead BPETokenizer.countPartTokens adds per tool part.
-    static let perMessageOverhead = 4
-    static let perToolPartOverhead = 4
+    // MARK: Wire framing [T-ctx-count-wire-framing]
+    //
+    // A message is not only its text. On the wire every tool call carries its
+    // id (twice: on the call and on the result), its arguments as a JSON
+    // string INSIDE the JSON body (so every quote and backslash is escaped
+    // again), and the keys and punctuation that frame the message.
+    //
+    // On-device run 2026-10-07 (DeepSeek, session 38D5C536, the request after
+    // the first trim: 235 messages, 130 tool calls): the provider counted
+    // 70,277; this estimator over the raw body as sent gives 71,208; the
+    // structured estimate was 60,980. The 9.3K it left out: call ids 2,660
+    // (20.5 per call), argument escaping 1,557 (12 per call), text escaping
+    // 758, framing 3,849 beyond the old 4 + 4 constants. Because that share
+    // grows with the number of messages, not with their size, the calibration
+    // ratio drifted 1.009 -> 1.194 as the run went on, and jumped at every trim
+    // (the trim removes text and leaves the framing).
+    //
+    // The constants are the estimator applied to the compact Chat Completions
+    // framing; Anthropic's tool_use / tool_result blocks are about the same
+    // size, and what differs per provider stays with the calibration ratio.
+
+    /// `{"role":"user","content":""}`
+    static let perMessageOverhead = 8
+    /// `"tool_calls":[{"id":"","type":"function","function":{"name":"","arguments":""}}]`
+    static let perToolUseOverhead = 22
+    /// What a tool message adds to a plain one: `"tool_call_id":""`.
+    static let perToolResultOverhead = 6
+    /// `"reasoning_content":""` on an assistant turn, sent even when empty.
+    static let reasoningFieldOverhead = 6
+
+    /// Extra tokens a string costs once it is a JSON string value: each quote,
+    /// backslash and control character gains a backslash.
+    static func wireEscapeTokens(_ text: String) -> Int {
+        var escaped = 0
+        var copy = text
+        copy.withUTF8 { bytes in
+            for b in bytes where b == 0x22 || b == 0x5C || b == 0x0A || b == 0x0D || b == 0x09 { escaped += 1 }
+        }
+        return Int((Double(escaped) * 0.35).rounded(.up))
+    }
+
+    /// A string as it is sent: its tokens plus its escaping.
+    static func estimateWireTokens(_ text: String) -> Int {
+        text.isEmpty ? 0 : estimateTokens(text) + wireEscapeTokens(text)
+    }
 
     static func estimateTokens(_ part: AgentContentPart) -> Int {
         switch part {
         case .text(let text):
-            return estimateTokens(text)
-        case .toolUse(_, let name, let input, _):
-            var total = estimateTokens(name) + perToolPartOverhead
+            return estimateWireTokens(text)
+        case .toolUse(let id, let name, let input, _):
+            var total = estimateTokens(name) + estimateTokens(id) + perToolUseOverhead
             if let data = try? JSONSerialization.data(withJSONObject: input),
                let json = String(data: data, encoding: .utf8) {
-                total += estimateTokens(json)
+                total += estimateWireTokens(json)
             }
             return total
-        case .toolResult(_, let name, let content, _, let imageData, _, _, _, _):
-            var total = estimateTokens(name) + estimateTokens(content) + perToolPartOverhead
+        case .toolResult(let id, _, let content, _, let imageData, _, _, _, _):
+            // The tool's name is not repeated on the result.
+            var total = estimateWireTokens(content) + estimateTokens(id) + perToolResultOverhead
             if let imageData { total += imageTokens(imageData) }
             return total
         case .imageData(let data, _, _):
@@ -325,8 +367,24 @@ enum ContextSizeMeter {
         }
     }
 
-    static func estimateTokens(_ messages: [AgentMessage]) -> Int {
-        messages.reduce(0) { $0 + estimateTokens(message: $1) }
+    /// [T-ctx-count-reasoning] Bumped whenever the estimate starts counting
+    /// something it did not before. A calibration pair is only valid against
+    /// the estimator that produced its `estimated` side: a ratio learned while
+    /// reasoning was NOT counted (3-7x on DeepSeek) multiplied onto an estimate
+    /// that now includes it reads a 22K request as 229K. Pairs stamped with an
+    /// older version are skipped on replay (see `replayCalibration`).
+    ///   1 = message parts only.   2 = plus echoed reasoning.
+    ///   3 = plus wire framing: call ids, JSON-string escaping, per-message
+    ///       and per-tool-call keys ([T-ctx-count-wire-framing]).
+    static let estimatorVersion = 3
+
+    /// `includeReasoning`: also count each assistant turn's `reasoningContent`,
+    /// which Chat Completions (and the Anthropic compat-proxy path) send back
+    /// on EVERY past turn. Pass what the live provider's
+    /// `echoesReasoningContent` says, so the meter counts it exactly when it
+    /// is on the wire.
+    static func estimateTokens(_ messages: [AgentMessage], includeReasoning: Bool = false) -> Int {
+        messages.reduce(0) { $0 + estimateTokens(message: $1, includeReasoning: includeReasoning) }
     }
 
     /// Persisted messages are cached: without it every measurement re-scans the
@@ -336,22 +394,38 @@ enum ContextSizeMeter {
     /// changed length or offload flag is a new key, so a shrunk message is
     /// re-measured instead of keeping its old size. In-flight messages (no
     /// dbMessageId yet) are always measured.
-    static func estimateTokens(message msg: AgentMessage) -> Int {
-        guard let id = msg.dbMessageId else { return uncachedEstimate(msg) }
+    ///
+    /// [T-ctx-count-reasoning] The key also carries the reasoning length (a
+    /// trimmed copy with its reasoning emptied keeps the same id and parts) and
+    /// the summed length of a call's string arguments (a shortened argument
+    /// keeps the same key count).
+    static func estimateTokens(message msg: AgentMessage, includeReasoning: Bool = false) -> Int {
+        let reasoning = includeReasoning && msg.role == .assistant ? (msg.reasoningContent ?? "") : ""
+        let echoesField = includeReasoning && msg.role == .assistant && msg.reasoningContent != nil
+        guard let id = msg.dbMessageId else { return uncachedEstimate(msg, reasoning: reasoning, echoesField: echoesField) }
         var shape = "\(id)|\(msg.parts.count)"
+        if includeReasoning { shape += "|R\(reasoning.utf8.count)\(echoesField ? "f" : "")" }
         for part in msg.parts {
             switch part {
             case .text(let t): shape += "|t\(t.utf8.count)"
-            case .toolUse(_, _, let input, let offloaded): shape += "|u\(input.count)\(offloaded ? "o" : "")"
+            case .toolUse(_, _, let input, let offloaded): shape += "|u\(input.count)/\(argumentFingerprint(input))\(offloaded ? "o" : "")"
             case .toolResult(_, _, let content, _, let img, _, _, _, _): shape += "|r\(content.utf8.count)/\(img?.count ?? 0)"
             case .imageData(let d, _, _): shape += "|i\(d.count)"
             }
         }
         let key = shape as NSString
         if let hit = messageEstimateCache.object(forKey: key) { return hit.intValue }
-        let tokens = uncachedEstimate(msg)
+        let tokens = uncachedEstimate(msg, reasoning: reasoning, echoesField: echoesField)
         messageEstimateCache.setObject(NSNumber(value: tokens), forKey: key)
         return tokens
+    }
+
+    /// Cheap stand-in for "did an argument change": the total length of the
+    /// top-level string values. No serialization, no hashing of the payload.
+    static func argumentFingerprint(_ input: [String: Any]) -> Int {
+        var total = 0
+        for value in input.values { if let s = value as? String { total += s.utf8.count } }
+        return total
     }
 
     private static let messageEstimateCache: NSCache<NSString, NSNumber> = {
@@ -360,8 +434,9 @@ enum ContextSizeMeter {
         return c
     }()
 
-    private static func uncachedEstimate(_ msg: AgentMessage) -> Int {
+    private static func uncachedEstimate(_ msg: AgentMessage, reasoning: String, echoesField: Bool) -> Int {
         perMessageOverhead + msg.parts.reduce(0) { $0 + estimateTokens($1) }
+            + estimateWireTokens(reasoning) + (echoesField ? reasoningFieldOverhead : 0)
     }
 
     /// System prompt plus tool schemas — the part of every request that the
@@ -394,7 +469,7 @@ enum ContextSizeMeter {
     /// the estimate as a floor. The ceiling is loose because under-reads are
     /// real: denser tokenizers, plus content we do not measure (reasoning
     /// echoes, provider-side framing).
-    static let calibrationRange: ClosedRange<Double> = 0.8...3.0
+    static let calibrationRange: ClosedRange<Double> = 0.8...8.0
 
     /// Ratio of what the provider counted to what we estimated for the SAME
     /// request, or nil when either side is missing.
@@ -487,7 +562,10 @@ enum ContextSizeMeter {
         // alone it raised the calibration ratio toward 3x on a request far
         // under the window and made the session compact early for many
         // turns. With byte wording, only a token-specific marker counts.
-        if lower.contains("bytes") {
+        // A bare number, model name or token count isn't evidence of bytes.
+        if lower.contains("bytes") || hasExplicitByteCount(lower) ||
+            leadingStatus(lower.trimmingCharacters(in: .whitespacesAndNewlines)) == 413 {
+            if lower.contains("token"), !hits.isEmpty { return true }
             return hits.contains { !Self.byteAmbiguousMarkers.contains($0) }
         }
         return !hits.isEmpty
@@ -495,6 +573,131 @@ enum ContextSizeMeter {
 
     /// Markers that a byte-size rejection also matches.
     static let byteAmbiguousMarkers: Set<String> = ["exceeds the maximum", "request too large"]
+
+    private static func hasExplicitByteCount(_ lower: String) -> Bool {
+        lower.range(of: #"(?<![a-z0-9_.])\d{1,15}(?:\.\d{1,6})?\s*(?:[kmg]i?b|bytes?)\b"#,
+                    options: .regularExpression) != nil
+    }
+
+    enum RequestTooLargeKind: Equatable { case payload, image }
+
+    /// One image too big, or too many images. Same list as Android's
+    /// RequestTooLargeGuard.IMAGE_MARKERS and Windows' IMAGE_MARKERS.
+    static let imageTooLargeMarkers = [
+        "image_too_large", "image content cannot exceed", "image too large", "image is too large", "image file is too large",
+        "image exceeds", // Anthropic: "image exceeds 5 MB maximum: 6291456 bytes > 5242880 bytes"
+        "image dimensions exceed", // Anthropic: "image dimensions exceed max allowed size: 8000 pixels"
+        "too many images",
+        "max bytes per data-uri", // DashScope
+        "图片过大", "图片太大", "图像过大", "图片大小超过", "图片尺寸超过", "图片数量超过", "图片数量过多",
+    ]
+
+    /// The whole request body too big. Same list as Android's PAYLOAD_MARKERS.
+    static let payloadTooLargeMarkers = [
+        "payload too large", "request entity too large",
+        "content too large", // RFC 9110's name for 413
+        "request too large", "request_too_large", "body too large", "body is too large",
+        "request payload size exceeds", // Gemini
+        "maximum allowed number of bytes", // Anthropic
+        "请求体过大", "请求体太大", "请求过大", "请求体积过大", "请求内容过大", "请求数据过大",
+        "请求体超过", "请求体大小超过", "请求大小超过",
+    ]
+
+    /// Statuses whose text is never about the request's size (auth, not
+    /// found, timeout, rate limit - OpenAI's 429 "Request too large ...
+    /// tokens per min" is a quota).
+    static let neverSizeStatuses: Set<Int> = [401, 403, 404, 408, 429]
+
+    /// [FIX-261029-04] The kind of byte-size refusal `text` is, or nil when it
+    /// is not one - including a context-length overflow, which stays with
+    /// `isContextOverflow`. The status comes from the text the providers
+    /// write (`[413] …`, `HTTP 413: …`, `Gemini API error 413: …`); callers pass
+    /// only `.providerError` texts, so auth and rate-limit errors never reach
+    /// here.
+    static func requestTooLargeKind(_ text: String) -> RequestTooLargeKind? {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let status = Self.leadingStatus(lower)
+        if let status, status < 400 || neverSizeStatuses.contains(status) { return nil }
+        // Never turn quota, authentication, aggregate or token errors into a replay.
+        if isContextOverflow(text) || lower.range(
+            of: #"token|context[ _-]?(?:length|limit|window)|上下文|令牌|限流|超频|配额|鉴权|未授权|unauthori[sz]ed|forbidden|invalid[ _-]?(?:api[ _-]?)?key|rate[ _-]?limit|quota|too many requests|timed? out|timeout|(?:\[(?:401|403|404|408|429)\]|(?:http\s+|api error\s+)(?:401|403|404|408|429)\b)"#,
+            options: .regularExpression) != nil { return nil }
+        if imageTooLargeMarkers.contains(where: { lower.contains($0) }) { return .image }
+        if lower.range(of: #"image (?:file )?size[^.\n]{0,40}(?:exceed|too large|too big|limit|maximum)"#,
+                       options: .regularExpression) != nil { return .image }
+        if status == 413 { return .payload }
+        if lower.contains("request too large"), !hasExplicitByteCount(lower), !lower.contains("bytes") { return nil }
+        if payloadTooLargeMarkers.contains(where: { lower.contains($0) }) { return .payload }
+        // "413" quoted by a relay wrapping its upstream, not inside a number or a token count.
+        if lower.range(of: #"(?:\[413\]|\b(?:http(?: status)?|upstream (?:returned|status)|status(?: code)?)[:= ]+413\b)(?![.\d])"#, options: .regularExpression) != nil {
+            return .payload
+        }
+        return nil
+    }
+
+    /// [FIX-261029-04] What one request may carry in images: the default
+    /// (25 MB, no extra per-image cap - AIChatViewModel.kRequestImageMaxBytes),
+    /// or lowered for one request after a too-large refusal.
+    struct RequestImageLimits: Equatable {
+        var totalBytes: Int
+        /// Base64 size above which an image is left out; nil = only kPerImageMaxBytes.
+        var perImageBytes: Int?
+        static let standard = RequestImageLimits(totalBytes: 25 * 1024 * 1024, perImageBytes: nil)
+    }
+
+    /// [FIX-261029-04] The images a request carries as bytes (base64-measured).
+    struct SentImages: Equatable {
+        var count: Int
+        var bytes: Int
+        var largestBytes: Int
+    }
+
+    /// [FIX-261029-04] Request totals after a refusal, then per-image caps for
+    /// "one image too large". Same values as Android's ImageBudgetLadder and
+    /// Windows' IMAGE_LADDER_*.
+    static let imageTotalSteps = [8 * 1024 * 1024, 2 * 1024 * 1024, 0]
+    static let imagePerImageSteps = [2 * 1024 * 1024, 512 * 1024]
+
+    /// [FIX-261029-04] The next, smaller image limits to resend with, or nil
+    /// when nothing smaller can be sent (the request carried no image bytes,
+    /// or the total is already 0). For an image refusal the per-image cap
+    /// steps first, so only the oversized image goes. A step that would not
+    /// change the request is skipped.
+    static func nextImageLimits(_ current: RequestImageLimits, kind: RequestTooLargeKind,
+                                sent: SentImages) -> RequestImageLimits? {
+        guard sent.count > 0 else { return nil }
+        var next = current
+        if kind == .image {
+            let cap = current.perImageBytes ?? Int.max
+            if let step = imagePerImageSteps.first(where: { $0 < cap && $0 < sent.largestBytes }) {
+                next.perImageBytes = step
+                return next
+            }
+        }
+        guard let total = imageTotalSteps.first(where: { $0 < current.totalBytes && $0 < sent.bytes }) else { return nil }
+        next.totalBytes = total
+        return next
+    }
+
+    /// "8MB", "25MB, 512KB per image", "0MB".
+    static func imageBudgetLabel(_ limits: RequestImageLimits) -> String {
+        func size(_ b: Int) -> String {
+            b >= 1024 * 1024 ? "\(b / (1024 * 1024))MB" : (b > 0 ? "\(b / 1024)KB" : "0MB")
+        }
+        return size(limits.totalBytes) + (limits.perImageBytes.map { ", \(size($0)) per image" } ?? "")
+    }
+
+    /// The HTTP status a provider error text starts with, if any.
+    private static func leadingStatus(_ lower: String) -> Int? {
+        let patterns = [#"^\[(\d{3})\]"#, #"^http (\d{3})\b"#, #"^gemini api error (\d{3})\b"#]
+        for p in patterns {
+            guard let re = try? NSRegularExpression(pattern: p),
+                  let m = re.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+                  let r = Range(m.range(at: 1), in: lower) else { continue }
+            return Int(lower[r])
+        }
+        return nil
+    }
 
     /// The token count the provider says the rejected request had, when its
     /// message states one. Rejections name two numbers — the limit and the
@@ -529,6 +732,8 @@ enum ContextSizeMeter {
     /// One persisted (report, estimate) pair — an assistant turn's usage.
     struct CalibrationSample: Equatable {
         let reported: Int, estimated: Int, fixedTokens: Int, modelId: String?
+        var estimatorVersion: Int? = nil
+        var isCurrent: Bool { (estimatorVersion ?? 1) >= ContextSizeMeter.estimatorVersion }
     }
 
     /// A session's calibration: per-model ratios, the newest learned one, and the fixed share.
@@ -560,6 +765,7 @@ enum ContextSizeMeter {
     static func replayCalibration(_ samples: [CalibrationSample]) -> CalibrationState {
         var state = CalibrationState()
         for s in samples {
+            guard s.isCurrent else { continue }
             guard let sample = calibrationRatio(reported: s.reported, estimated: s.estimated) else { continue }
             state.samples += 1
             if let model = s.modelId {

@@ -464,6 +464,7 @@ struct TokenUsage {
     /// The model that served the request the pair describes. Ratios are kept
     /// per model because they mostly reflect the tokenizer. nil on older rows.
     var calibrationModelId: String? = nil
+    var estimatorVersion: Int? = nil
 
     mutating func add(_ u: LLMUsage) {
         // Use max() instead of += to handle providers that emit cumulative usage

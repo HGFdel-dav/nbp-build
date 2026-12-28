@@ -27,12 +27,6 @@ func check(_ label: String, _ actual: Bool, _ expected: Bool = true) {
 func checkEq<T: Equatable>(_ l: String, _ a: T, _ b: T) {
     if a == b { print("  ✅ \(l)") } else { print("  ❌ \(l)\n     expected: \(b)\n     actual:   \(a)"); failures += 1 }
 }
-/// A case that documents a real production gap: prints a warning, never fails the run.
-func knownGap(_ label: String, _ holds: Bool) {
-    if holds { print("  ✅ \(label) (gap closed)") }
-    else { print("  ⚠️  KNOWN GAP: \(label)") }
-}
-
 // MARK: - Ported: origin → queue semantics
 // AIChatViewModel+ProgrammaticPrompt.swift:31-46 (ProgrammaticPromptOrigin)
 // AIChatViewModel+ProgrammaticPrompt.swift:134-135 (`gentle` = .job only)
@@ -74,16 +68,15 @@ struct ComposerState {
 /// Returns false when the guard declined the prompt.
 @discardableResult
 func enqueuePrompt(_ s: inout ComposerState, deferUntilIdle: Bool = false,
-                   overrideText: String? = nil) -> Bool {
+                   overrideText: String? = nil, overrideAttachments: [String] = []) -> Bool {
     let usingComposer = overrideText == nil
     let text = (overrideText ?? s.inputText).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty || !s.attachments.isEmpty, s.isProcessing else { return false }
-    let pendingAttachments = s.attachments
+    let pendingAttachments = usingComposer ? s.attachments : overrideAttachments
+    guard !text.isEmpty || !pendingAttachments.isEmpty, s.isProcessing else { return false }
     var prompt = QueuedPrompt(text: text, attachments: pendingAttachments)
     prompt.deferUntilIdle = deferUntilIdle
     s.promptQueue.append(prompt)
-    if usingComposer { s.inputText = "" }
-    s.attachments = []
+    if usingComposer { s.inputText = ""; s.attachments = [] }
     return true
 }
 
@@ -245,13 +238,10 @@ do {
           enqueuePrompt(&s, deferUntilIdle: true, overrideText: "helper finished"))
     checkEq("the queued text is the override, not the draft", s.promptQueue.last?.text, "helper finished")
     checkEq("inputText survives untouched", s.inputText, "half-typed sentence")
-    // The spec (and Android 1ad38e0cf) wants staged attachments to stay in the
-    // composer for a non-user prompt. iOS deliberately shares `attachments`
-    // with the CLI/Shortcut staging path (ProgrammaticPrompt.swift:121-124),
-    // so enqueuePrompt still takes AND clears them for every origin — a job
-    // result landing while files are staged walks off with them.
-    knownGap("a job-origin prompt must not take the composer's staged attachments (expected: attachments still [\"photo.jpg\"], queued prompt carries none)",
-             s.attachments == ["photo.jpg"] && s.promptQueue.last?.attachments.isEmpty == true)
+    check("job never borrows staged files", s.attachments == ["photo.jpg"] && s.promptQueue.last?.attachments.isEmpty == true)
+    check("empty external text cannot send a staged file", !enqueuePrompt(&s, overrideText: ""))
+    check("explicit external attachment is accepted", enqueuePrompt(&s, overrideText: "", overrideAttachments: ["report.txt"]))
+    check("independent files", s.attachments == ["photo.jpg"] && s.promptQueue.last?.attachments == ["report.txt"])
 
     // The user's own tap: draft is consumed, that is the one clearing case.
     var u = ComposerState(inputText: "  send this  ", attachments: ["a.png"], isProcessing: true)
@@ -358,15 +348,15 @@ if [pp, vm, misc, store, models, cv3, persist].contains(where: { $0.isEmpty }) {
     check("gentle = .job origin only",
           pp.contains("let gentle: Bool = { if case .job = origin { return true } else { return false } }()"))
     check("submitProgrammaticPrompt queues with deferUntilIdle: gentle",
-          pp.contains("enqueuePrompt(silent: silent, deferUntilIdle: gentle, overrideText: text)"))
+          pp.contains("enqueuePrompt(silent: silent, deferUntilIdle: gentle, overrideText: text, overrideAttachments: files)"))
     check("the idle path sends the text as an argument, not via inputText",
-          pp.contains("send(overrideText: text)")
+          pp.contains("send(overrideText: text, overrideAttachments: files)")
               && !pp.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == "inputText = text" })
     check("QueueInterrupt keys off a NON-deferred prompt",
           vm.contains("if promptQueue.contains(where: { !$0.deferUntilIdle }) {"))
     check("QueuedPrompt carries deferUntilIdle", models.contains("var deferUntilIdle: Bool = false"))
     check("enqueuePrompt clears the draft only for the composer's own send",
-          misc.contains("let usingComposer = overrideText == nil") && misc.contains("if usingComposer { inputText = \"\" }"))
+          misc.contains("let usingComposer = overrideText == nil") && misc.contains("if usingComposer { inputText = \"\"; attachments = [] }"))
     check("bridge text is the shared constant",
           vm.contains("AgentMessage(role: .assistant, parts: [.text(RawMessage.internalBridgeText)])"))
     check("bridge only when the tail is a user row", vm.contains("if agentHistory.last?.role == .user {"))

@@ -88,6 +88,7 @@ extension AIChatViewModel {
         batchBudget: BatchImageBudget
     ) async -> ToolExecOutcome {
         let blockIdx = tu.blockIdx
+        let imageOwner = sessionId
 
         // [T-perf-cpu-probe] Every tool call in the app funnels through this
         // function, so one pair of samples here covers them all — no per-tool
@@ -205,6 +206,26 @@ extension AIChatViewModel {
                 // a fully-received argument and are not a data-loss signal.
                 truncationRepairTag = repairOutcome.repairs.first { $0.hasPrefix("truncation+") }
             }
+        }
+
+        // Time-bound helpers may finish their current answer, but the
+        // wrap-up budget gate refuses every new tool (including an untrusted
+        // provider-synthesized tool call). Extension clears/revokes this flag
+        // before dispatch if the loop is still eligible to resume.
+        if helperConfig != nil,
+           SubAgentBudgetClock.skipsTool(wrapUpRequested: helperWrapUpRequested,
+                                         wrapUpRevoked: helperWrapUpRevoked) {
+            let message = "[Not run: the sub-agent time budget expired; write the result from work completed so far.]"
+            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+                messages[msgIdx].blocks[blockIdx].toolStatus = .cancelled
+                messages[msgIdx].blocks[blockIdx].content = message
+            }
+            let snap = ToolSnapshot(type: .text, text: message, mediaRef: nil, duration: nil)
+            let item = ToolSnapshotItem(id: tu.id, toolName: tu.name, snapshot: snap,
+                                        mediaResolver: await ChatStore.shared.mediaFileURLResolver())
+            return ToolExecOutcome(toolId: tu.id, toolName: tu.name,
+                resultPart: .toolResult(id: tu.id, name: tu.name, content: message, isError: true),
+                snapshotEntry: (toolName: tu.name, snapshot: snap), snapshotItem: item, cancelled: false)
         }
 
         // [T-truncated-args-visibility #119] Refuse to execute a WRITE whose
@@ -465,6 +486,15 @@ extension AIChatViewModel {
 
             // The full /var/minis walk runs on a utility queue. Only resolving
             // the mount base stays on the main actor.
+            let openerSession = fsSessionId ?? sessionId
+            let markerBatch = MinisMarkerBatch()
+            MinisOpenURLBroker.shared.begin(markerBatch, for: self)
+            defer {
+                if commandCancelledByUser || userDidCancel || Task.isCancelled {
+                    MinisOpenURLBroker.shared.cancelRequests(from: markerBatch)
+                }
+                MinisOpenURLBroker.shared.finish(markerBatch, for: self)
+            }
             let snapshotBase = resolveHostPath(Self.minisLinuxBaseDir)
             let preStarted = Date()
             let preSnapshot = await Self.snapshotMinisFilesAsync(at: snapshotBase)
@@ -530,27 +560,32 @@ extension AIChatViewModel {
                 )
                 #endif
                 try Task.checkCancellation()
-                if self.userDidCancel { throw CancellationError() }
+                if self.userDidCancel || self.commandCancelledByUser || markerBatch.wasCancelled || fsSessionId != openerSession {
+                    throw CancellationError()
+                }
                 if let sightToken { MiniSightSignal.shared.update(sightToken, phase: .executing) }
-                result = try await executeCommand(command, timeout: timeout) { [weak self] line in
-                    guard let self else { return }
-                    let (cleanedLine, capturedURLs) = MinisURLMarker.extract(from: line)
-                    if !capturedURLs.isEmpty {
-                        Task { @MainActor in
-                            for raw in capturedURLs {
-                                if let u = URL(string: raw),
-                                   MinisOpenURLBroker.isSupportedScheme(u.scheme) {
-                                    MinisOpenURLBroker.shared.offer(u)
-                                }
+                result = try await withTaskCancellationHandler(operation: {
+                    try await executeCommand(command, timeout: timeout) { [weak self] line in
+                        guard let self else { return }
+                        let (cleanedLine, captures) = MinisURLMarker.extractCaptures(from: line)
+                        // runRaw forwards lines synchronously on MainActor. Do not enqueue
+                        // another task that could outlive Stop or overtake final output.
+                        if !captures.isEmpty, !self.userDidCancel, !self.commandCancelledByUser,
+                           !markerBatch.wasCancelled, self.fsSessionId == openerSession, markerBatch.record(captures) {
+                            for capture in captures {
+                                MinisOpenURLBroker.shared.offer(capture, owner: openerSession, batch: markerBatch)
                             }
                         }
+                        if cleanedLine.isEmpty && !line.isEmpty { return }
+                        lineBuffer.append(cleanedLine)
+                        if Date().timeIntervalSince(lastFlush) >= 0.2 {
+                            flushLines()
+                        }
                     }
-                    if cleanedLine.isEmpty && !line.isEmpty { return }
-                    lineBuffer.append(cleanedLine)
-                    if Date().timeIntervalSince(lastFlush) >= 0.2 {
-                        flushLines()
-                    }
-                }
+                }, onCancel: {
+                    markerBatch.cancel()
+                    Task { @MainActor in MinisOpenURLBroker.shared.cancelRequests(from: markerBatch) }
+                })
                 flushLines()
             } catch {
                 result = CommandResult(output: "Error: \(error.localizedDescription)", exitCode: -1)
@@ -565,18 +600,21 @@ extension AIChatViewModel {
                 "[ToolExec] FINISHED shell_execute id=\(tu.id.prefix(20)) exit=\(result.exitCode)"
             )
             #endif
+            if commandCancelledByUser || userDidCancel || Task.isCancelled || fsSessionId != openerSession {
+                MinisOpenURLBroker.shared.cancelRequests(from: markerBatch)
+            }
             if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
                 let existingContent = messages[msgIdx].blocks[blockIdx].content
                 let hasStreamedContent = !existingContent.isEmpty
                     && !existingContent.hasSuffix("Executing...")
-                if !hasStreamedContent {
-                    let (cleaned, capturedURLs) = MinisURLMarker.extract(from: result.output)
-                    for raw in capturedURLs {
-                        if let u = URL(string: raw),
-                           MinisOpenURLBroker.isSupportedScheme(u.scheme) {
-                            MinisOpenURLBroker.shared.offer(u)
-                        }
+                let (cleaned, captures) = MinisURLMarker.extractCaptures(from: result.output)
+                let remaining = markerBatch.remaining(result.previewCaptures + captures)
+                if !commandCancelledByUser, !userDidCancel, !Task.isCancelled, fsSessionId == openerSession {
+                    for capture in remaining {
+                        MinisOpenURLBroker.shared.offer(capture, owner: openerSession, batch: markerBatch)
                     }
+                }
+                if !hasStreamedContent {
                     let resultTrimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !resultTrimmed.isEmpty {
                         messages[msgIdx].blocks[blockIdx].content = resultTrimmed
@@ -761,8 +799,12 @@ extension AIChatViewModel {
             toolSuccess = browserResult.success
             toolPageURL = browserResult.pageURL
             if let b64 = browserResult.base64Image, let data = Data(base64Encoded: b64) {
-                toolImageData = await AttachmentImageCodec.resizedJPEG(data, maxEdge: 2000) ?? data
-                toolImageMimeType = "image/jpeg"
+                let prepared = await AttachmentImageCodec.modelImage(data,
+                    maxBytes: Self.rawBytesForBase64Budget(Self.kPerImageMaxBytes))
+                try Task.checkCancellation()
+                guard !userDidCancel, sessionId == imageOwner else { throw CancellationError() }
+                toolImageData = prepared.data
+                toolImageMimeType = prepared.mimeType
 
                 let timestamp = Int(Date().timeIntervalSince1970)
                 let screenshotFilename = "screenshot_\(timestamp).jpg"
@@ -775,6 +817,9 @@ extension AIChatViewModel {
 
                 let linuxPath = "\(Self.minisBrowserLinuxDir)/\(screenshotFilename)"
                 toolImageLinuxPath = linuxPath
+                if prepared.kind == .failed {
+                    toolOutput += "\n" + ModelImageGate.failurePlaceholder(reason: prepared.reason, linuxPath: linuxPath)
+                }
 
                 if let minisURL = linuxPathToMinisURL(linuxPath) {
                     toolOutput += "\nminis_url: \(minisURL)"
@@ -832,7 +877,10 @@ extension AIChatViewModel {
             } else { loadedData = nil }
             ctLogger.info("[read_image] resolved=\(resolvedURL?.path ?? "nil") bytes=\(loadedData?.count ?? -1)")
             if let fileURL = resolvedURL, let fileData = loadedData,
-               let analysis = await AttachmentImageCodec.analyzeForRead(fileData) {
+               let analysis = await AttachmentImageCodec.analyzeForRead(fileData,
+                   maxBytes: Self.rawBytesForBase64Budget(Self.kPerImageMaxBytes)) {
+                try Task.checkCancellation()
+                guard !userDidCancel, sessionId == imageOwner else { throw CancellationError() }
                 let originalSize = analysis.originalBytes
                 let originalW = analysis.originalWidth
                 let originalH = analysis.originalHeight
@@ -855,7 +903,7 @@ extension AIChatViewModel {
                 if resizedW != originalW || resizedH != originalH {
                     meta += "\nResized for analysis: \(resizedW)x\(resizedH)"
                 }
-                meta += "\nMIME: image/jpeg"
+                meta += "\nMIME: \(analysis.mimeType)"
 
                 // [T-ios-vision-group #182] Two ways to answer this call.
                 //
@@ -885,7 +933,7 @@ extension AIChatViewModel {
                 let nativeVision = self.activeModelHasNativeVision
                 if nativeVision {
                     toolImageData = inferenceData
-                    toolImageMimeType = "image/jpeg"
+                    toolImageMimeType = analysis.mimeType
                     // Native models see the pixels, so the prompt isn't needed to
                     // direct anything — but echo it so the transcript shows what
                     // the model was looking for. Image data is untouched.
@@ -908,7 +956,7 @@ extension AIChatViewModel {
                         let pathForUI = pathArg
                         let outcome = try await VisionGroupResolver.describe(
                             imageData: inferenceData,
-                            mimeType: "image/jpeg",
+                            mimeType: analysis.mimeType,
                             customPrompt: visionPrompt,
                             seed: abs(tu.id.hashValue),
                             onAttempt: { [weak self] attempt in
@@ -1004,7 +1052,7 @@ extension AIChatViewModel {
                 }
                 toolOutput = r.output
                 toolSuccess = r.success
-            case "status", "steer", "cancel":
+            case "status", "steer", "cancel", "extend":
                 let statusResult = executeAgentStatus(args: toolArgs)
                 if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
                     messages[msgIdx].blocks[blockIdx].content = statusResult.output

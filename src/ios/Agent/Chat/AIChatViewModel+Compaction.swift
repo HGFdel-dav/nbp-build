@@ -199,8 +199,9 @@ extension AIChatViewModel {
         let history: Int, fixed: Int, ratio: Double, source: String, measured: Int
     }
     func contextMeasurement(ratio override: Double? = nil) -> ContextMeasurement {
-        let history = ContextSizeMeter.estimateTokens(effectiveAgentHistoryUncounted())
         let model = currentContextModelId()
+        let history = ContextSizeMeter.estimateTokens(effectiveAgentHistoryUncounted(),
+            includeReasoning: model == contextMeterModelId && contextEchoesReasoning)
         let ratio = override ?? contextCalibrationRatio(for: model)
         let source = override != nil ? "forced"
             : ContextSizeMeter.ratioSource(for: model, known: contextCalibrationRatios, lastLearned: lastLearnedCalibration)
@@ -214,7 +215,7 @@ extension AIChatViewModel {
     @discardableResult
     func recordContextDispatch(history: [AgentMessage], model: LLMModel) -> Int {
         let modelId = model.id
-        lastDispatchEstimate = ContextSizeMeter.estimateTokens(history) + contextFixedTokens
+        lastDispatchEstimate = ContextSizeMeter.estimateTokens(history, includeReasoning: modelId == contextMeterModelId && contextEchoesReasoning) + contextFixedTokens
         // [T-ctx-overflow-attribute-dispatch] Remember WHICH model this request
         // went to, so a rejection is scored against it (see noteContextOverflow).
         lastDispatchModelId = modelId
@@ -387,7 +388,8 @@ extension AIChatViewModel {
         let samples = messages.compactMap { msg -> ContextSizeMeter.CalibrationSample? in
             guard msg.role == .assistant, let usage = msg.usage else { return nil }
             return .init(reported: usage.latestContextTokens, estimated: usage.estimatedRequestTokens,
-                         fixedTokens: usage.estimatedFixedTokens, modelId: usage.calibrationModelId)
+                         fixedTokens: usage.estimatedFixedTokens, modelId: usage.calibrationModelId,
+                         estimatorVersion: usage.estimatorVersion)
         }
         let seeded = ContextSizeMeter.replayCalibration(samples)
         let state = learned.map { seeded.carryingOver($0) } ?? seeded
@@ -399,7 +401,11 @@ extension AIChatViewModel {
         lastDispatchWindow = 0
         // [T-ctx-valve-retry-keeps-spent] A spent valve is evidence about THIS
         // session's requests; it must not carry into another session.
-        if calibrationSessionId != sessionId { sentPastExtrapolatedLimitThisLoop = false }
+        if calibrationSessionId != sessionId {
+            sentPastExtrapolatedLimitThisLoop = false
+            contextEchoesReasoning = false
+            contextMeterModelId = nil
+        }
         calibrationSessionId = sessionId
         logger.info("[CtxMeter] seed session=\(self.sessionId?.prefix(8) ?? "nil") samples=\(seeded.samples) keptInMemory=\(learned?.ratios.count ?? 0) ratios=\(state.ratios.map { "\($0.key)=\(String(format: "%.3f", $0.value))" }.sorted().joined(separator: ","))")
         return seeded.samples > 0
@@ -439,11 +445,12 @@ extension AIChatViewModel {
         // soft preferences. The agent-loop budget gate handles proactive work.
         let line = policy.compactThreshold > 0 ? policy.compactThreshold : resolved.window
         let budget = Int(Double(line) / contextCalibrationRatio(for: entry.model.id)) - contextFixedTokens
-        let restTokens = ContextSizeMeter.estimateTokens(rest) + ContextSizeMeter.estimateTokens(summaryText)
-        guard ContextSizeMeter.estimateTokens(warmUp) + restTokens >= budget else { return (warmUp, true) }
+        let echo = entry.model.id == contextMeterModelId && contextEchoesReasoning
+        let restTokens = ContextSizeMeter.estimateTokens(rest, includeReasoning: echo) + ContextSizeMeter.estimateTokens(summaryText)
+        guard ContextSizeMeter.estimateTokens(warmUp, includeReasoning: echo) + restTokens >= budget else { return (warmUp, true) }
 
         let drop = ContextSizeMeter.warmUpDrop(
-            sizes: warmUp.map { ContextSizeMeter.estimateTokens(message: $0) },
+            sizes: warmUp.map { ContextSizeMeter.estimateTokens(message: $0, includeReasoning: echo) },
             startsTurn: warmUp.map { m in
                 m.role == .user && !m.parts.contains { if case .toolResult = $0 { return true }; return false }
             },
@@ -538,16 +545,16 @@ extension AIChatViewModel {
             // Not enough to compact — send the queued message directly
             promptQueue.removeAll { $0.id == queuedPrompt.id }
             messages.removeAll { $0.queuedPromptId == queuedPrompt.id }
-            attachments = atts
             skipCompactCheck = true
             // A composer-sourced text is sent the composer way (it is still the
             // draft being committed, and send() clears it); a programmatic one
             // rides the argument and leaves the composer alone.
             if fromComposer {
+                attachments = atts
                 inputText = text
                 send()
             } else {
-                send(overrideText: text)
+                send(overrideText: text, overrideAttachments: atts)
             }
             return
         }

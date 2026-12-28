@@ -6,7 +6,11 @@ private let pickerLog = AppLogger(category: "ModelPicker")
 /// session binding logic and the non-text-output confirmation alert.
 struct SessionModelPicker: View {
     let sessionId: String?
-    var ensureSessionId: (() async -> String)?
+    let existingSessionId: () async -> String?
+    let onDraftChoice: (SessionModelSource) -> Void
+    let draftGroupId: String?
+    let draftEntryId: String?
+    @State private var isBinding = false
     @ObservedObject private var store = ProviderConfigStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var pendingNonTextOutput: PendingSelection?
@@ -19,12 +23,18 @@ struct SessionModelPicker: View {
         let isGroupBind: Bool
     }
 
-    init(sessionId: String?, ensureSessionId: (() async -> String)? = nil) {
+    init(sessionId: String?, existingSessionId: @escaping () async -> String?,
+         onDraftChoice: @escaping (SessionModelSource) -> Void,
+         draftGroupId: String?, draftEntryId: String?) {
         self.sessionId = sessionId
-        self.ensureSessionId = ensureSessionId
+        self.existingSessionId = existingSessionId
+        self.onDraftChoice = onDraftChoice
+        self.draftGroupId = draftGroupId
+        self.draftEntryId = draftEntryId
     }
 
     private var currentEntryId: String? {
+        if sessionId == nil { return draftEntryId }
         guard let sid = sessionId,
               let binding = store.binding(for: sid) else { return nil }
         switch binding.primarySource {
@@ -34,7 +44,10 @@ struct SessionModelPicker: View {
     }
 
     private var currentGroupId: String? {
-        guard let sid = sessionId else { return store.defaultPrimaryGroupId }
+        guard let sid = sessionId else {
+            if draftEntryId != nil && draftGroupId == nil { return nil }
+            return draftGroupId ?? store.defaultPrimaryGroupId
+        }
         guard let binding = store.binding(for: sid) else {
             return store.defaultPrimaryGroupId
         }
@@ -58,6 +71,7 @@ struct SessionModelPicker: View {
             onSelectGroup: { group in handleGroupTap(group) },
             onSelectInGroup: { entry, group in handleEntryTap(entry, inGroup: group) }
         ))
+        .disabled(isBinding)
         .alert(
             AppLocalized("This model may not work as an Agent"),
             isPresented: Binding(
@@ -119,14 +133,16 @@ struct SessionModelPicker: View {
 
     // MARK: - Session Binding
 
-    private func resolveSessionId() async -> String? {
-        if let sid = sessionId { return sid }
-        return await ensureSessionId?()
-    }
-
     private func bindToGroup(_ group: ModelGroup) {
-        Task {
-            guard let sid = await resolveSessionId() else { return }
+        guard !isBinding else { return }
+        isBinding = true
+        Task { @MainActor in
+            defer { isBinding = false }
+            guard let sid = await existingSessionId() else {
+                onDraftChoice(.group(groupId: group.id, resolvedEntryId: ""))
+                dismiss()
+                return
+            }
             let resolvedEntryId = ModelGroupRouter.resolve(group: group, sessionId: sid, store: store) ?? ""
             let source = SessionModelSource.group(groupId: group.id, resolvedEntryId: resolvedEntryId)
             let existing = store.binding(for: sid)
@@ -154,13 +170,20 @@ struct SessionModelPicker: View {
     }
 
     private func bindToEntry(_ entry: ModelEntry, inGroup group: ModelGroup? = nil) {
-        Task {
-            guard let sid = await resolveSessionId() else { return }
+        guard !isBinding else { return }
+        isBinding = true
+        Task { @MainActor in
+            defer { isBinding = false }
             let source: SessionModelSource
             if let group {
                 source = .group(groupId: group.id, resolvedEntryId: entry.id)
             } else {
                 source = .directEntry(modelEntryId: entry.id)
+            }
+            guard let sid = await existingSessionId() else {
+                onDraftChoice(source)
+                dismiss()
+                return
             }
             let existing = store.binding(for: sid)
             let binding = SessionModelBinding(
@@ -193,8 +216,11 @@ struct SessionModelPicker: View {
 struct SessionModelDisplay {
     let store: ProviderConfigStore
     var draftGroupId: String? = nil
+    var draftEntryId: String? = nil
 
     func displayName(for sessionId: String?) -> String {
+        if sessionId == nil, draftGroupId == nil, let eid = draftEntryId,
+           let entry = store.entry(for: eid) { return entry.model.displayName }
         if sessionId == nil, let gid = draftGroupId,
            let group = store.group(for: gid) {
             return group.name
@@ -216,6 +242,10 @@ struct SessionModelDisplay {
     }
 
     func resolvedDetail(for sessionId: String?) -> (providerLabel: String, modelName: String)? {
+        if sessionId == nil, let eid = draftEntryId,
+           let entry = store.entry(for: eid), let instance = store.instance(for: entry.providerInstanceId) {
+            return (instance.label, entry.model.displayName)
+        }
         if sessionId == nil, let gid = draftGroupId {
             return resolvedDetail(forGroupId: gid)
         }
@@ -246,6 +276,10 @@ struct SessionModelDisplay {
     /// credentialType/providerType/model (e.g. the "..." menu's Fast Mode
     /// gate: Responses-API providers with a gpt-family model).
     func resolvedInstanceAndModel(for sessionId: String?) -> (instance: ProviderInstance, modelId: String)? {
+        if sessionId == nil, let eid = draftEntryId,
+           let entry = store.entry(for: eid), let instance = store.instance(for: entry.providerInstanceId) {
+            return (instance, entry.model.id)
+        }
         if sessionId == nil, let gid = draftGroupId {
             return resolvedInstanceAndModel(forGroupId: gid)
         }

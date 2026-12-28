@@ -16,6 +16,7 @@ struct ClosureField: ConfigField {
     var access: ConfigAccess = .readwrite
     var risk: ConfigRisk = .normal
     var revertable: Bool = true
+    var readable: ConfigReadable? = nil
 
     let reader: @MainActor () throws -> ConfigValue
     let writer: @MainActor (ConfigValue) throws -> Void

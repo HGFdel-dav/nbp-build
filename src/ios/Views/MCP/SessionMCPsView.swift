@@ -112,6 +112,12 @@ struct SessionMCPsView: View {
                                     }
                                 }
                                 Spacer()
+                                NavigationLink(destination: SessionMCPDetailView(server: server)) {
+                                    Image(systemName: "info.circle")
+                                        .frame(minWidth: 36, minHeight: 44)
+                                        .accessibilityLabel(Text(AppLocalized("Details")))
+                                }
+                                .buttonStyle(.borderless)
                                 Toggle("", isOn: Binding(
                                     get: { isEnabled(server) },
                                     set: { setOverride(server, $0) }
@@ -144,5 +150,58 @@ struct SessionMCPsView: View {
                 }
             }
         }
+    }
+}
+
+// The session sheet never edits the server or exposes connection secrets.
+private struct SessionMCPDetailView: View {
+    let server: MCPServerConfig
+
+    private var origin: String {
+        guard let raw = server.url, let url = URLComponents(string: raw),
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host, !host.isEmpty else { return "—" }
+        let port = url.port.map { ":\($0)" } ?? ""
+        return "\(scheme)://\(host)\(port)"
+    }
+
+    private func field(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+            Spacer()
+            Text(verbatim: value).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                field(AppLocalized("Transport"), server.isSTDIO ? "STDIO" : "HTTP")
+                if server.isSTDIO {
+                    field(AppLocalized("Command"), "••••")
+                    field(AppLocalized("Arguments"), String(server.args?.count ?? 0))
+                    field(AppLocalized("Startup timeout (seconds)"),
+                          server.startupTimeoutSeconds.map(String.init) ?? AppLocalized("Default 60"))
+                } else {
+                    field(AppLocalized("Server URL"), origin)
+                    if server.oauth != nil { Label("OAuth", systemImage: "lock.shield") }
+                }
+            }
+            if let note = server.note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Section(header: Text(AppLocalized("Note"))) { Text(verbatim: note) }
+            }
+            if let keys = server.headers?.keys.sorted(), !keys.isEmpty {
+                Section(header: Text(AppLocalized("Custom Headers"))) {
+                    ForEach(keys, id: \.self) { Text(verbatim: $0) }
+                }
+            }
+            if let keys = server.env?.keys.sorted(), !keys.isEmpty {
+                Section(header: Text(AppLocalized("Environment Variables"))) {
+                    ForEach(keys, id: \.self) { Text(verbatim: $0) }
+                }
+            }
+        }
+        .navigationTitle(server.id)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

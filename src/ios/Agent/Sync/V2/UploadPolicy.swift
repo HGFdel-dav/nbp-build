@@ -61,9 +61,9 @@ enum UploadPolicy {
                         // records for the V3 types.
                         "SubAgentV3"]
             case .envVars:
-                return ["EnvVar", "EnvVarV2"]
+                return ["EnvVar", "EnvVarV2", "EnvVarItem", "EnvVarStateItem"]
             case .memory:
-                return ["MemoryGlobalV2", "MemoryDailyV2"]
+                return ["MemoryGlobalV2", "MemoryDailyV2", "SoulV2"]
             }
         }
 

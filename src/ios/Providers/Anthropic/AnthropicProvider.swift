@@ -222,6 +222,7 @@ final class AnthropicProvider: LLMProvider {
 
     init(
         oauthTokenProvider: @escaping @Sendable () async throws -> String,
+        quotaObservation: SubscriptionObservation? = nil,
         model: LLMModel = .claudeHaiku45,
         basePath: String? = nil,
         appendV1Suffix: Bool = true
@@ -239,7 +240,7 @@ final class AnthropicProvider: LLMProvider {
             apiKey: "oauth-placeholder",
             basePath: resolvedBase,
             betaHeaders: headers,
-            httpClient: OAuthHTTPClient(tokenProvider: oauthTokenProvider)
+            httpClient: OAuthHTTPClient(tokenProvider: oauthTokenProvider, quotaObservation: quotaObservation)
         )
     }
 

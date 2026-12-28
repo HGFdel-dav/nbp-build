@@ -359,3 +359,86 @@ enum MarkdownStripper {
         return out
     }
 }
+
+extension MarkdownStripper {
+    /// Whether the line of `text` holding the UTF-8 offset `byteOffset` is in
+    /// a fenced or indented code block (fence lines included). Search snippets
+    /// show such a line as written instead of stripping it.
+    static func isInCodeBlock(_ text: String, byteOffset: Int) -> Bool {
+        let b = Array(text.utf8)
+        var result = false
+        forEachLine(b) { start, end, isCode in
+            guard byteOffset <= end else { return true }
+            if byteOffset >= start { result = isCode; return false }
+            return true
+        }
+        return result
+    }
+
+    /// Walks the lines of `b` (without their "\n"), telling for each whether
+    /// it is code: inside a ``` / ~~~ fence (closed or not), a fence line
+    /// itself, or an indented code line. `body` returns false to stop.
+    private static func forEachLine(_ b: [UInt8], _ body: (_ start: Int, _ end: Int, _ isCode: Bool) -> Bool) {
+        var fence: (marker: UInt8, length: Int)?
+        var previousBlank = true
+        var inIndentedCode = false
+        var i = 0
+        while i <= b.count {
+            var e = i
+            while e < b.count, b[e] != UInt8(ascii: "\n") { e += 1 }
+            let (indent, firstText) = leadingIndent(b, i, e)
+            let blank = firstText == e
+            let isCode: Bool
+            if let open = fence {
+                isCode = true
+                if isFenceClose(b, firstText, e, indent: indent, open) { fence = nil }
+            } else if let open = fenceOpen(b, firstText, e, indent: indent) {
+                fence = open
+                inIndentedCode = false
+                isCode = true
+            } else if !blank, indent >= 4, previousBlank || inIndentedCode {
+                inIndentedCode = true
+                isCode = true
+            } else {
+                if !blank { inIndentedCode = false }
+                isCode = false
+            }
+            previousBlank = blank
+            guard body(i, e, isCode) else { return }
+            i = e + 1
+        }
+    }
+
+    /// Columns of leading indentation (a tab counts as 4) and the index of the
+    /// first non-blank byte in `b[start..<end]`.
+    private static func leadingIndent(_ b: [UInt8], _ start: Int, _ end: Int) -> (Int, Int) {
+        var cols = 0
+        var k = start
+        while k < end, b[k] == UInt8(ascii: " ") || b[k] == UInt8(ascii: "\t") {
+            cols += b[k] == UInt8(ascii: "\t") ? 4 : 1
+            k += 1
+        }
+        return (cols, k)
+    }
+
+    private static func fenceOpen(_ b: [UInt8], _ start: Int, _ end: Int, indent: Int) -> (marker: UInt8, length: Int)? {
+        guard indent <= 3, start < end, b[start] == UInt8(ascii: "`") || b[start] == UInt8(ascii: "~") else { return nil }
+        let marker = b[start]
+        var k = start
+        while k < end, b[k] == marker { k += 1 }
+        guard k - start >= 3 else { return nil }
+        // A backtick fence's info string cannot contain a backtick.
+        if marker == UInt8(ascii: "`"), b[k..<end].contains(marker) { return nil }
+        return (marker, k - start)
+    }
+
+    private static func isFenceClose(_ b: [UInt8], _ start: Int, _ end: Int, indent: Int, _ open: (marker: UInt8, length: Int)) -> Bool {
+        guard indent <= 3 else { return false }
+        var k = start
+        while k < end, b[k] == open.marker { k += 1 }
+        guard k - start >= open.length else { return false }
+        while k < end, b[k] == UInt8(ascii: " ") || b[k] == UInt8(ascii: "\t") { k += 1 }
+        return k == end
+    }
+
+}

@@ -458,6 +458,7 @@ struct ProviderInstanceDetailView: View {
                         // loaded by `reloadQuotaRows` off the main thread.
                         quotaVisible = true
                         reloadQuotaRows(instance)
+                        refreshSubscriptionQuota(instance)
                         projectDetailDisplay(instance)
                     }
                     .onReceive(NotificationCenter.default.publisher(for: ProviderMultiKeyManager.didChange)) { note in
@@ -478,6 +479,7 @@ struct ProviderInstanceDetailView: View {
                         }
                         if quotaVisible {
                             reloadQuotaRows(current)
+                            refreshSubscriptionQuota(current)
                             projectDetailDisplay(current)
                         }
                     }
@@ -493,7 +495,10 @@ struct ProviderInstanceDetailView: View {
                         projectDetailDisplay(instance)
                     }
                     .onChange(of: store.authRevision) { _ in
-                        if quotaVisible { reloadQuotaRows(instance) }
+                        if quotaVisible {
+                            reloadQuotaRows(instance)
+                            refreshSubscriptionQuota(instance)
+                        }
                     }
                     .onReceive(quotaDetail.$snapshot) { value in
                         multiKeyEnabled = value.enabled
@@ -826,7 +831,17 @@ struct ProviderInstanceDetailView: View {
             // MARK: Balance [T-quota-newapi-balance]
             // Only OpenAI-compatible / Responses instances: these are the ones
             // whose relays speak New API's management API.
-            if instance.credentialType == .apiKey
+            if let route = ProviderQuotaService.vendorRoute(instance), route.isEmpty {
+                Section("余额") { Text("该服务商没有公开的余额查询接口，请到服务商控制台查看。") }
+            } else if instance.credentialType == .apiKey, ProviderQuotaService.vendorRoute(instance) != nil {
+                Section {
+                    quotaSection(instance, vendor: true)
+                } header: {
+                    Text("原厂余额")
+                } footer: {
+                    Text("不同币种、账户余额和密钥预算分别显示，不相加。可用额度以服务商为准。")
+                }
+            } else if instance.credentialType == .apiKey
                 && (instance.providerType == .openAI || instance.providerType == .openAIResponses) {
                 Section {
                     quotaSection(instance)
@@ -841,6 +856,16 @@ struct ProviderInstanceDetailView: View {
                     } else {
                         Text("点上面的 Key 行填访问令牌和用户 ID；只有这一处。读不到真实余额时显示用量。")
                     }
+                }
+            }
+
+            if let route = SubscriptionQuotaRoute(instance) {
+                Section {
+                    SubscriptionQuotaPanel(route: route)
+                } header: {
+                    Text("订阅与共享额度")
+                } footer: {
+                    Text("此额度按当前登录账户读取，不使用多 Key 轮换凭据；窗口重置后旧数值会过期。")
                 }
             }
 
@@ -1206,6 +1231,11 @@ struct ProviderInstanceDetailView: View {
     // MARK: - Credential Section
     // MARK: - [T-quota-newapi-balance] Balance section
 
+    private func refreshSubscriptionQuota(_ instance: ProviderInstance) {
+        guard quotaVisible, let route = SubscriptionQuotaRoute(instance) else { return }
+        Task { await SubscriptionQuotaStore.shared.refresh(route) }
+    }
+
     /// [T-multikey-lock-io] Build the per-key rows away from the main thread.
     /// `quotaRows` touches the Keychain and `ProviderMultiKeyManager.lock`, so
     /// it must never run while SwiftUI is evaluating `body`.
@@ -1220,7 +1250,7 @@ struct ProviderInstanceDetailView: View {
     ///   2. In-app site login — WKWebView cookies from the app's own store.
     /// The token wins when both exist (see `fetchNewAPIBalance`).
     @ViewBuilder
-    private func quotaSection(_ instance: ProviderInstance) -> some View {
+    private func quotaSection(_ instance: ProviderInstance, vendor: Bool = false) -> some View {
         // [T-quota-multikey-perkey] One row per key when the rotation ring is
         // on. The app holds two key stores — the 凭证 Keychain key (the "主
         // Key", also the fallback when every ring key is parked) and the ring —
@@ -1247,6 +1277,9 @@ struct ProviderInstanceDetailView: View {
             }
         } else {
             ForEach(rows) { row in
+                if vendor {
+                    quotaKeyRow(row)
+                } else {
                 Button {
                     quotaTokenTarget = quotaDetail.row(for: row.id)
                 } label: {
@@ -1259,6 +1292,7 @@ struct ProviderInstanceDetailView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                }
             }
         }
 
@@ -1274,9 +1308,11 @@ struct ProviderInstanceDetailView: View {
         // user-id field here. The only entry is the key row above: one row for
         // a one-key provider, one row per key for a multi-key provider. This
         // removes the duplicate "outside / inside" question entirely.
-        Text("点上面的 Key 填访问令牌和用户 ID；每把 Key 独立保存，只有这一处。")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+        if !vendor {
+            Text("点上面的 Key 填访问令牌和用户 ID；每把 Key 独立保存，只有这一处。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
 
         // Wording states the cost up front: this is the ONLY place that spends
         // one request per key, and it is manual — nothing else in the app fires

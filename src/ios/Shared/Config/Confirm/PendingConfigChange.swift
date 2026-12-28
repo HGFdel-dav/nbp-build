@@ -14,6 +14,8 @@ struct PendingConfigChangeItem: Identifiable {
     let oldDisplay: String
     /// New value (humanized). Empty for remove-collection rows.
     let newDisplay: String
+    /// Optional plain-language before/after summary, already redacted by the bridge.
+    var readableSummary: String? = nil
     /// Verb shown in the row (set / add / remove / hide / show / revert).
     let verb: String
     let risk: ConfigRisk

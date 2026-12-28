@@ -1,6 +1,87 @@
 import Foundation
 import Network
 import CFNetwork
+import Darwin
+
+// BEGIN ContainerDnsSettings
+/// Shell-container DNS policy. Auto is the legacy system resolver path;
+/// Custom is opt-in so Fake-IP/TUN proxy DNS remains the default.
+@objc(MinisContainerDns)
+final class ContainerDnsSettings: NSObject {
+    enum Mode: String, CaseIterable {
+        case auto, custom
+    }
+
+    static let modeKey = "network.dnsMode"
+    static let serversKey = "network.dnsCustomServers"
+
+    struct Parsed: Equatable {
+        var servers: [String]
+        var invalid: [String]
+    }
+
+    /// Accept comma/semicolon/whitespace separated IPv4 and IPv6 literals.
+    /// Preserve first-occurrence order and report each invalid token once.
+    static func parse(_ text: String) -> Parsed {
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;"))
+        var result = Parsed(servers: [], invalid: [])
+        for token in text.components(separatedBy: separators) where !token.isEmpty {
+            if let address = canonicalAddress(token) {
+                if !result.servers.contains(address) { result.servers.append(address) }
+            } else if !result.invalid.contains(token) {
+                result.invalid.append(token)
+            }
+        }
+        return result
+    }
+
+    /// Accept numeric addresses only. Reject zone ids, hostnames, brackets and
+    /// ports rather than silently rewriting them into a different DNS address.
+    static func canonicalAddress(_ token: String) -> String? {
+        guard !token.contains("%") else { return nil }
+        var v4 = in_addr()
+        if inet_pton(AF_INET, token, &v4) == 1 {
+            var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &v4, &buffer, socklen_t(buffer.count)) != nil else { return nil }
+            return String(cString: buffer)
+        }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, token, &v6) == 1 {
+            var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            guard inet_ntop(AF_INET6, &v6, &buffer, socklen_t(buffer.count)) != nil else { return nil }
+            return String(cString: buffer)
+        }
+        return nil
+    }
+
+    static func resolvConf(servers: [String]) -> String {
+        var text = "# Custom DNS set in Minis (Rootfs > Container Network).\n"
+        text += "# Kept across network changes; set DNS Mode to Auto to follow the system.\n"
+        for server in servers { text += "nameserver \(server)\n" }
+        return text
+    }
+
+    static func mode(_ defaults: UserDefaults = .standard) -> Mode {
+        Mode(rawValue: defaults.string(forKey: modeKey) ?? "") ?? .auto
+    }
+
+    static func storedServers(_ defaults: UserDefaults = .standard) -> [String] {
+        parse(defaults.string(forKey: serversKey) ?? "").servers
+    }
+
+    /// nil means keep system DNS (Auto, or Custom without a valid server).
+    static func customResolvConf(_ defaults: UserDefaults = .standard) -> String? {
+        guard mode(defaults) == .custom else { return nil }
+        let servers = storedServers(defaults)
+        guard !servers.isEmpty else { return nil }
+        return resolvConf(servers: servers)
+    }
+
+    @objc static func customResolvConfForKernel() -> String? {
+        customResolvConf()
+    }
+}
+// END ContainerDnsSettings
 
 /// Monitors network path changes and updates iSH's /etc/resolv.conf
 /// so DNS resolution stays current when switching between WiFi/cellular/etc.

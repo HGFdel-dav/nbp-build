@@ -107,11 +107,11 @@ print("\n[6] The budget is applied on the PRIMARY request, not just fallbacks")
 // the empty-response retry and the two group-fallback paths — all of which run
 // AFTER a request has already failed. The request carrying the conversation
 // went out unbudgeted and got request_too_large.
-let mainSend = vm.range(of: "let stream = try await streamWithGroupFallback")
+let mainSend = vm.range(of: "let upstream = try await streamWithGroupFallback")
 check("primary send site still exists", mainSend != nil)
 if let r = mainSend {
     // Look back from the send for the budget call in the same block.
-    let before = String(vm[vm.index(r.lowerBound, offsetBy: -2600)..<r.lowerBound])
+    let before = String(vm[..<r.lowerBound].components(separatedBy: "let prevEntryId = activeEntryId").last ?? "")
     check("primary request applies applyRequestImageBudget",
           before.contains("contextHistory = applyRequestImageBudget(contextHistory)"))
 }
@@ -142,7 +142,7 @@ check("the primary contextHistory is budgeted in place before the first send",
       vm.contains("contextHistory = applyRequestImageBudget(contextHistory)"))
 
 // MARK: - Port of planRequestBudget (index-keyed so the planner logic is testable
-// independently of the identity scheme, which [7e] probes on its own).
+// with [7e] checking that planning and rewriting use matching indices).
 
 struct BudgetImage { let rawBytes: Int; let linuxPath: String?; let tag: String }
 struct Plan { var droppedIdx: Set<Int> = []; var keptBytes = 0; var elidedBytes = 0 }
@@ -240,56 +240,17 @@ check("elided .imageData parts become .text placeholders (degrade, not drop)",
       rb.contains("case .imageData:\n                    newParts[ref.partIdx] = .text(placeholder)"))
 check("elided tool-result images keep their text and gain the placeholder",
       rb.contains("let newContent = content.isEmpty ? placeholder : \"\\(content)\\n\\(placeholder)\""))
-check("planner walks latest → eldest", rb.contains("for img in images.reversed() {"))
+check("planner walks latest → eldest", rb.contains("for id in images.indices.reversed() {"))
 
 print("\n[7e] the same image in history and this turn")
-// applyRequestImageBudget keys images by `ObjectIdentifier(img.data as AnyObject)`.
-// The same Data VALUE appearing twice (history row + this turn's attachment)
-// is a single identity only if bridging is stable. Probe it here rather than
-// assume: the shipping code relies on the id being recomputable from the
-// same `Data` later in the function.
-func identity(_ d: Data) -> Int { ObjectIdentifier(d as AnyObject).hashValue }
-let shared = Data(repeating: 0xCD, count: 2 * MB)
-let other = Data(repeating: 0xEF, count: 2 * MB)
-let stable = identity(shared) == identity(shared)
-let distinct = identity(shared) != identity(other)
-if stable && distinct {
-    check("identity is stable across calls and distinct between images", true)
-    // With a stable identity, a shared Data counted at two positions is
-    // dropped as ONE id: the planner charges both positions' bytes, so the
-    // spec's "not double counted" holds only for the drop bookkeeping, not
-    // the byte sum. Pin the shipping arithmetic (port keeps per-position bytes).
-    let imgs = [BudgetImage(rawBytes: 2 * MB, linuxPath: "/same", tag: "hist"),
-                BudgetImage(rawBytes: 2 * MB, linuxPath: "/same", tag: "turn")]
-    let plan = planRequestBudget(imgs, maxBytes: 3 * MB)
-    check("two positions of one image: newest position kept, older elided", plan.droppedIdx == [0])
-} else {
-    // KNOWN GAP: `Data as AnyObject` yields a fresh bridge object per call and
-    // the freed address is reused, so ObjectIdentifier is "stable" only by
-    // accident and NOT distinct between images. Expected behaviour: one image
-    // appearing twice is one identity, and different images never collide.
-    // Surface it without failing the run, and show the consequence with a
-    // verbatim port of the id scheme over the rewrite loop.
-    print("  ⚠️  KNOWN GAP: ObjectIdentifier(data as AnyObject) — stable=\(stable) distinct=\(distinct); "
-        + "the shipping planner keys dropped images by this value (RequestBudget.swift). "
-        + "Expected: stable per Data instance and distinct per image.")
-    let datas = (0..<4).map { Data(repeating: UInt8($0 + 1), count: 3 * MB + 512 * 1024) }   // 4.67 MB b64 each
-    let ids = datas.map { identity($0) }
-    print("  ⚠️  KNOWN GAP: distinct ids among 4 distinct 3.5 MB images: \(Set(ids).count) (expected 4)")
-    // Shipping scheme: plan by identity, then rewrite by recomputed identity.
-    var droppedIds = Set<Int>()
-    var kept = 0
-    for d in datas.reversed() {
-        let id = identity(d)
-        let eff = min(estimatedBase64Length(d.count), kPerImageMaxBytes)
-        if kept + eff <= 12 * MB { kept += eff } else { droppedIds.insert(id) }
-    }
-    let rewritten = datas.map { droppedIds.contains(identity($0)) }
-    let replacedCount = rewritten.filter { $0 }.count
-    print("  ⚠️  KNOWN GAP: budget 12 MB over 4 × 4.67 MB → planner intends to elide 2; "
-        + "identity-keyed rewrite replaces \(replacedCount) of 4 (expected 2, the two oldest). "
-        + "Not asserted: on-device bridging may allocate differently; verify with a real >25 MB history.")
-}
+let duplicatedImages = [BudgetImage(rawBytes: 2 * MB, linuxPath: "/hist", tag: "same"),
+                        BudgetImage(rawBytes: 2 * MB, linuxPath: "/turn", tag: "same")]
+check("duplicated image: keep newest position only", planRequestBudget(duplicatedImages, maxBytes: 3 * MB).droppedIdx == [0])
+check("no ephemeral bridge identifiers", !rb.contains("ObjectIdentifier"))
+check("resolve each spill at its position", rb.contains("for (id, ref) in refs.enumerated()"))
+check("rewrite at identical position", rb.contains("Dictionary(grouping: refs.enumerated(), by: { $0.element.msgIdx })") && rb.contains("for (id, ref) in group"))
+check("stricter cap is not a discount", rb.contains("effective <= imageCap,") && rb.contains("effective <= maxBytes - kept"))
+check("one refused request, fewer bytes", vm.contains("Self.sentImageStats(smaller).bytes < Self.sentImageStats(sent).bytes"))
 
 print("\n\(failures == 0 ? "✅ ALL PASSED" : "❌ \(failures) FAILURE(S)")")
 exit(failures == 0 ? 0 : 1)

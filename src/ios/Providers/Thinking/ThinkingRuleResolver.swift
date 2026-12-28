@@ -996,7 +996,7 @@ enum ThinkingRuleResolver {
             usesUnifiedReasoningEffort: base.contains("volces") || base.contains("ark.")
                 || base.contains("api.venice.ai"),
             isMistral: base.contains("mistral.ai"),
-            isDashScope: base.contains("dashscope"),
+            isDashScope: ProviderEndpointTraits.isDashScope(baseURL: base),
             // [T-ios-cerebras-reasoning-400] Same host test the request path
             // uses, so a Cerebras provider's settings page lists the rule that
             // actually governs it.

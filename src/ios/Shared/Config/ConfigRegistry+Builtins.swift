@@ -21,6 +21,7 @@ extension ConfigRegistry {
         registerDefaults(into: r)
         registerSync(into: r)
         registerRootfsMirror(into: r)
+        registerContainerNetwork(into: r)
         registerSession(into: r)
         registerSoul(into: r)
         registerMemory(into: r)
@@ -1026,7 +1027,46 @@ extension ConfigRegistry {
 
     // MARK: Rootfs mirrors (alpine / pip / npm)
 
+    // MARK: Network — Shell Container DNS (Auto / Custom)
     @MainActor
+    private static func registerContainerNetwork(into r: ConfigRegistry) {
+        r.register(ClosureField(
+            path: ContainerDnsSettings.modeKey,
+            displayName: "Container DNS mode",
+            description: "Where the Shell Container's /etc/resolv.conf comes from. auto (default) follows the current system/VPN DNS. custom uses the numeric IPv4/IPv6 addresses in network.dnsCustomServers and keeps them across network changes. Custom without valid saved servers falls back to auto. Keep auto for Fake-IP/TUN proxy apps.",
+            valueSchema: .stringEnum(ContainerDnsSettings.Mode.allCases.map(\.rawValue)),
+            risk: .normal,
+            revertable: true,
+            reader: { .string(ContainerDnsSettings.mode().rawValue) },
+            writer: { value in
+                guard case .string(let raw) = value,
+                      let mode = ContainerDnsSettings.Mode(rawValue: raw) else {
+                    throw ConfigError.invalidValue("expected one of: auto, custom")
+                }
+                UserDefaults.standard.set(mode.rawValue, forKey: ContainerDnsSettings.modeKey)
+                ISHKernel.shared.refreshDns()
+            }
+        ))
+        r.register(ClosureField(
+            path: ContainerDnsSettings.serversKey,
+            displayName: "Container custom DNS servers",
+            description: "One or more literal IPv4/IPv6 DNS addresses separated by commas or newlines; hostnames, ports and zone IDs are rejected. Custom mode uses the first three addresses Linux supports. Empty custom list falls back to system DNS.",
+            valueSchema: .string(maxLength: 2048),
+            risk: .normal,
+            revertable: true,
+            reader: { .string(ContainerDnsSettings.storedServers().joined(separator: "\n")) },
+            writer: { value in
+                guard case .string(let raw) = value else { throw ConfigError.typeMismatch(expected: "string") }
+                let parsed = ContainerDnsSettings.parse(raw)
+                guard parsed.invalid.isEmpty else {
+                    throw ConfigError.invalidValue("not a valid IPv4 or IPv6 address: \(parsed.invalid.joined(separator: ", "))")
+                }
+                UserDefaults.standard.set(parsed.servers.joined(separator: "\n"), forKey: ContainerDnsSettings.serversKey)
+                ISHKernel.shared.refreshDns()
+            }
+        ))
+    }
+
     private static func registerRootfsMirror(into r: ConfigRegistry) {
         // Mirror selection is keyed by category. Persisted as
         // `mirror.selected.<category>`. Empty value = use the
@@ -1252,7 +1292,7 @@ extension ConfigRegistry {
             description: "Standard, Fast, or Ultrafast for models that support it; unsupported Ultrafast falls back to Fast.",
             valueSchema: .stringEnum(SpeedTier.allCases.map(\.rawValue)),
             risk: .normal, revertable: true,
-            readable: ConfigReadable(.enumLabels(["standard": "Standard", "fast": "Fast", "ultrafast": "Ultrafast"])),
+            readable: ConfigReadable.speedTier,
             reader: { .string(SpeedTierSettings.storedTier().rawValue) },
             writer: { value in
                 guard case .string(let s) = value, let tier = SpeedTier(rawValue: s) else {
@@ -1427,10 +1467,10 @@ extension ConfigRegistry {
         r.register(AppStorageDoubleField(
             path: "speech.volume",
             displayName: "Speech volume",
-            description: "0.0 (mute) to 1.0 (full).",
+            description: "0.0 (mute) to 1.0 (full); up to 2.0 amplifies read-aloud beyond full.",
             userDefaultsKey: "speechVolume",
             defaultValue: 1.0,
-            min: 0.0, max: 1.0
+            min: 0.0, max: 2.0
         ))
         r.register(AppStorageStringField(
             path: "speech.voiceEn",

@@ -1609,6 +1609,10 @@ struct UnifiedModelPicker: View {
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
+                if let instance = store.instance(for: entry.providerInstanceId),
+                   let route = SubscriptionQuotaRoute(instance) {
+                    SubscriptionQuotaHint(route: route, model: entry.model.id)
+                }
             }
 
             Spacer()
@@ -1824,6 +1828,9 @@ struct UnifiedModelPicker: View {
                         .clipShape(Capsule())
                         .textCase(nil)
                 }
+                if let route = SubscriptionQuotaRoute(item.instance) {
+                    SubscriptionQuotaHint(route: route, model: nil)
+                }
                 if isMulti {
                     Button {
                         toggleAllEntries(in: item.entries)
@@ -1960,6 +1967,10 @@ struct UnifiedModelPicker: View {
                                 .background(Color.red.opacity(0.12))
                                 .clipShape(RoundedRectangle(cornerRadius: 3))
                         }
+                    }
+                    if let instance = store.instance(for: entry.providerInstanceId),
+                       let route = SubscriptionQuotaRoute(instance) {
+                        SubscriptionQuotaHint(route: route, model: entry.model.id)
                     }
                 }
 

@@ -9,6 +9,7 @@ import FoundationNetworking
 enum RelayQuotaProtocol {
     enum Source: String, CaseIterable {
         case sub2api, newAPIKey, openAIBilling, newAPIAccount, anthropic
+        case deepSeek, moonshot, siliconFlow, routerCredits, routerLimit
         var path: String {
             switch self {
             case .sub2api: return "/v1/usage"
@@ -16,6 +17,11 @@ enum RelayQuotaProtocol {
             case .openAIBilling: return "/v1/dashboard/billing/subscription"
             case .newAPIAccount: return "/api/user/self"
             case .anthropic: return "/v1/organizations/usage/costs"
+            case .deepSeek: return "/user/balance"
+            case .moonshot: return "/v1/users/me/balance"
+            case .siliconFlow: return "/v1/user/info"
+            case .routerCredits: return "/api/v1/credits"
+            case .routerLimit: return "/api/v1/key"
             }
         }
         static let probeOrder: [Source] = [.sub2api, .newAPIKey, .openAIBilling]
@@ -34,7 +40,10 @@ enum RelayQuotaProtocol {
         let endpoint: String
     }
     struct Reading: Identifiable {
-        var id: String { source.rawValue + ":" + scope.rawValue }
+        var id: String {
+            let base = source.rawValue + ":" + scope.rawValue
+            return source == .deepSeek ? base + ":" + unit.label : base
+        }
         let source: Source
         let scope: Scope
         let endpoint: String
@@ -88,7 +97,7 @@ enum RelayQuotaProtocol {
             guard reading.id != primary.id, !reading.rejected, seen.insert(reading.id).inserted else { return false }
             // A Key that only reports spend is still a distinct pool: show
             // "已用", never drop the row and never present it as a balance.
-            return reading.remaining != nil || reading.used != nil || reading.unlimited
+            return reading.remaining != nil || reading.used != nil || reading.unlimited || (reading.source == .routerLimit && reading.total != nil)
         }
         guard !others.isEmpty else { return nil }
         return others.map { reading in
@@ -97,6 +106,9 @@ enum RelayQuotaProtocol {
             }
             if let used = reading.used {
                 return "\(reading.label) 已用 \(amount(used, unit: reading.unit))"
+            }
+            if reading.source == .routerLimit, let total = reading.total {
+                return "密钥预算上限 \(amount(total, unit: reading.unit)) · 余量未知"
             }
             return "\(reading.label) · 不限量"
         }.joined(separator: " · ")
@@ -230,6 +242,65 @@ enum RelayQuotaProtocol {
         if boolean(obj["success"]) == false { throw Failure.rejected }
         return obj
     }
+    // 1.16 vendor protocols. Never guess from an instance name or a host substring.
+    // nil = local relay behaviour; an empty list explicitly prohibits probing.
+    static func vendorSources(host: String) -> [Source]? {
+        switch host.lowercased() {
+        case "api.deepseek.com": return [.deepSeek]
+        case "api.moonshot.cn", "api.moonshot.ai": return [.moonshot]
+        case "api.siliconflow.cn", "api.siliconflow.com": return [.siliconFlow]
+        case "openrouter.ai": return [.routerCredits, .routerLimit]
+        case "api.x.ai", "api.xiaomimimo.com", "opencode.ai": return []
+        default: return nil
+        }
+    }
+
+    static func parseVendor(_ data: Data, source: Source, host: String, now: Date) throws -> [Reading] {
+        guard vendorSources(host: host)?.contains(source) == true else { throw Failure.invalidURL }
+        let obj = try object(data)
+        guard boolean(obj["status"]) != false else { throw Failure.rejected }
+        func entry(_ currency: String, _ remaining: Double?, cap: Double? = nil, used: Double? = nil) -> Reading {
+            Reading(source: source, scope: cap == nil ? .accountBalance : .spendingLimit,
+                    endpoint: "https://" + host + source.path, relayHost: host, unit: .currency(currency),
+                    unitEvidence: "vendor:" + source.rawValue, quotaPerUnit: nil, scaleObservedAt: nil,
+                    remaining: remaining, used: used, total: cap, observedAt: now)
+        }
+        if source == .deepSeek {
+            guard let infos = obj["balance_infos"] as? [[String: Any]] else { throw Failure.unsupported }
+            var seen = Set<String>()
+            let values = infos.compactMap { info -> Reading? in
+                guard let code = (info["currency"] as? String)?.uppercased(),
+                      code.utf8.count == 3, code.utf8.allSatisfy({ (65...90).contains($0) }),
+                      let n = number(info["total_balance"]), seen.insert(code).inserted else { return nil }
+                return entry(code, n)
+            }
+            guard !values.isEmpty else { throw Failure.unsupported }
+            return values
+        }
+        guard let d = obj["data"] as? [String: Any] else { throw Failure.unsupported }
+        switch source {
+        case .moonshot:
+            guard let n = number(d["available_balance"]) else { throw Failure.unsupported }
+            return [entry(host.hasSuffix(".ai") ? "USD" : "CNY", n)]
+        case .siliconFlow:
+            guard let n = number(d["totalBalance"]) else { throw Failure.unsupported }
+            return [entry(host.hasSuffix(".com") ? "USD" : "CNY", n)]
+        case .routerCredits:
+            guard let credits = number(d["total_credits"]), let usage = number(d["total_usage"]),
+                  (credits - usage).isFinite else { throw Failure.unsupported }
+            return [entry("USD", credits - usage)]
+        case .routerLimit:
+            if d["limit"] is NSNull { return [] }
+            guard let limit = number(d["limit"]), limit >= 0 else { throw Failure.unsupported }
+            let remaining = number(d["limit_remaining"])
+            let periodic = (d["limit_reset"] as? String)?.isEmpty == false
+            let spent = (periodic || remaining != nil) ? nil : number(d["usage"])
+            let derived = spent.flatMap { (limit - $0).isFinite ? max(0, limit - $0) : nil }
+            return [entry("USD", remaining ?? derived, cap: limit, used: spent)]
+        default: throw Failure.unsupported
+        }
+    }
+
     static func scale(_ data: Data, root: String, now: Date) -> Scale? {
         guard let obj = try? object(data), let body = obj["data"] as? [String: Any],
               let qpu = number(body["quota_per_unit"]), qpu > 0 else { return nil }

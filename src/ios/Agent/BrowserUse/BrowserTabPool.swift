@@ -944,7 +944,7 @@ final class BrowserTabPool: ObservableObject {
         // Invalid/missing profiles must fail before picking or creating a tab.
         // Do not silently turn an unknown desktop name into mobile Safari.
         if input.action == .setUserAgent, input.userAgent == nil {
-            return .error("set_user_agent requires desktop_safari, mobile_safari or a configured custom profile. Nothing was changed.")
+            return .error("set_user_agent requires desktop_safari or mobile_safari (aliases: desktop, mobile) or a configured custom profile. Nothing was changed.")
         }
 
         // Determine which tab to target.
@@ -1741,11 +1741,22 @@ final class BrowserTabPool: ObservableObject {
     /// Read shared defaults when a tab is created or a session size is changed.
     /// Do not modify any live manager while merely reading the defaults.
     private func syncGlobalDefaultsFromStore() {
-        if let raw = UserDefaults.standard.string(forKey: Self.uaProfileKey),
-           let profile = UserAgentProfile(rawValue: raw) { userAgentProfile = profile }
-        if let custom = UserDefaults.standard.string(forKey: Self.uaCustomStringKey) { customUserAgentString = custom }
-        customViewportWidth = UserDefaults.standard.integer(forKey: Self.viewportWidthKey)
-        customViewportHeight = UserDefaults.standard.integer(forKey: Self.viewportHeightKey)
+        let defaults = UserDefaults.standard
+        let profile = defaults.string(forKey: Self.uaProfileKey).flatMap(UserAgentProfile.parse) ?? .mobileSafari
+        let custom = defaults.string(forKey: Self.uaCustomStringKey) ?? ""
+        let width = defaults.integer(forKey: Self.viewportWidthKey)
+        let height = defaults.integer(forKey: Self.viewportHeightKey)
+        if userAgentProfile != profile { userAgentProfile = profile }
+        if customUserAgentString != custom { customUserAgentString = custom }
+        if customViewportWidth != width { customViewportWidth = width }
+        if customViewportHeight != height { customViewportHeight = height }
+    }
+
+    /// Browser Settings can be opened after another process or settings view
+    /// changed the shared defaults. Refresh the displayed values on entry,
+    /// without rebuilding or mutating any already-open tab.
+    func reloadGlobalDefaultsForSettings() {
+        syncGlobalDefaultsFromStore()
     }
 
     /// Mature per-tab profile behavior adapted from fixed official build16.

@@ -348,6 +348,7 @@ struct AIChatView: View {
     var initialGroupId: String? = nil
     /// ChatFolder UUID for a new draft, separate from the model group above.
     var initialFolderId: String? = nil
+    private var folderInbox: SidebarFileInbox? = nil
     @EnvironmentObject var shareCoordinator: ShareCoordinator
     @StateObject private var cached: CachedViewModel
     /// [T-ios-crash-objectdestroy-composer-uaf] Relay for the composer's key
@@ -371,12 +372,13 @@ struct AIChatView: View {
         )
     }
 
-    init(sessionId: String? = nil, draftId: String? = nil, remoteDeviceId: String? = nil, initialGroupId: String? = nil, initialFolderId: String? = nil) {
+    init(sessionId: String? = nil, draftId: String? = nil, remoteDeviceId: String? = nil, initialGroupId: String? = nil, initialFolderId: String? = nil, folderInbox: SidebarFileInbox? = nil) {
         self.sessionId = sessionId
         self.draftId = draftId
         self.remoteDeviceId = remoteDeviceId
         self.initialGroupId = initialGroupId
         self.initialFolderId = initialFolderId
+        self.folderInbox = folderInbox
         // [T-ios-aichatview-eager-cachedvm] Build the CachedViewModel INSIDE the
         // StateObject autoclosure so SwiftUI only constructs it the first time
         // this view's StateObject is created — NOT on every struct re-init.
@@ -508,6 +510,7 @@ struct AIChatView: View {
     // [T-p2-agent-in-toolbar] Agent blocks now live in the floating tool bar
     // like every other tool; this sheet target only serves the notification-
     // tap / debug-RPC `openHelperSheet` route.
+    @State private var retryDetails: RetryDetailsPresentation?
     @State private var helperSheetTarget: HelperSheetTarget?
     // [T-p3-agent-callback-cell] Detail sheet for a tapped agent callback cell.
     @State private var agentCallbackDetail: AgentCallbackDetailTarget?
@@ -583,6 +586,36 @@ struct AIChatView: View {
     @State private var hasInjectedShareContent = false
     @State private var showModelPicker = false
     @State private var showChatSearch = false
+    @State private var inlineSearch = false
+    @StateObject private var searchLink = ChatSearchLink()
+
+    private func startChatSearch(_ seed: String = "") {
+        guard ChatSearchLink.allowed(vm.sessionId) else { return }
+        inputFocused = false
+        searchLink.sessionId = vm.sessionId
+        searchLink.seed = seed
+        inlineSearch = true
+    }
+
+    private func closeChatSearch() {
+        inlineSearch = false
+        showChatSearch = false
+        chatSearchJump = nil
+        pendingSearchJump = nil
+        searchLink.seed = ""
+    }
+
+    @ViewBuilder private var liveSearchBar: some View {
+        if inlineSearch && !showChatSearch {
+            ChatSearchView(sessionId: vm.sessionId, inline: true,
+                           close: { closeChatSearch() },
+                           showList: { inlineSearch = false; showChatSearch = true },
+                           clearMark: { chatSearchJump = nil }) { result in
+                guard inlineSearch, result.sessionId == vm.sessionId else { return }
+                chatSearchJump = result
+            }.environmentObject(searchLink)
+        }
+    }
     /// [T-115-chat-search] Jump request handed to the message list once the
     /// search sheet has fully dismissed (see the sheet's onDismiss).
     @State private var chatSearchJump: MessageSearchJump? = nil
@@ -696,6 +729,188 @@ struct AIChatView: View {
     /// used to suppress auto-focus so the keyboard doesn't pop up behind other pages.
     @State private var isChatViewVisible: Bool = false
 
+    // Preview covers may temporarily make the host disappear. Bind the action
+    // to its originating chat, not to whichever chat became active later.
+    private var previewOwner: String? {
+        guard !isReadOnly, let sid = vm.sessionId, sessionId == nil || sessionId == sid,
+              !lockStore.appIsLocked, !lockStore.showPrivacyScreen,
+              !lockStore.isLocked(sid), !lockStore.isVisuallyLocked(sid) else { return nil }
+        return sid
+    }
+
+    private var visibleLocalChat: String? {
+        guard isChatViewVisible, scenePhase == .active, !hasOverlayPresented,
+              helperSheetTarget == nil, retryDetails == nil, !vm.isLoadingSession,
+              let sid = previewOwner, AIChatViewModel.activeSessionId == sid else { return nil }
+        return sid
+    }
+
+    private var currentQuotaRoute: SubscriptionQuotaRoute? {
+        // Observe the existing choice only. Drawing the chat must not route a
+        // model group or read credentials to manufacture a new selection.
+        guard let sid = visibleLocalChat, let binding = configStore.binding(for: sid) else { return nil }
+        let entryId: String
+        switch binding.primarySource {
+        case .directEntry(let direct, _): entryId = direct
+        case .group(_, let resolved): entryId = resolved
+        }
+        guard let entry = configStore.entry(for: entryId), !entry.isHidden,
+              let instance = configStore.instance(for: entry.providerInstanceId) else { return nil }
+        return SubscriptionQuotaRoute(instance)
+    }
+
+    private func openFloatingPreview(_ item: ChatFloatingStore.Item, session: String) {
+        guard visibleLocalChat == session, ChatFloatingStore.allowed(session), item.source.valid,
+              ChatFloatingStore.shared.owns(item.id, session: session, source: item.source) else { return }
+        switch item.source {
+        case .web, .html:
+            guard let page = item.page, page.owner == session else { return }
+            presentChatPage(page)
+        case .picture(let url): previewImageFile = url
+        case .video: floatingVideo = item
+        case .audio(let url):
+            audioWindowID = item.id
+            previewAudioFile = url
+        case .markdown(let url): previewMarkdownFile = url
+        case .text(let url): previewTextFile = url
+        case .document(let url): previewDocumentFile = url
+        case .gallery(let item): imageGallery = GalleryPresentation(items: [item], startIndex: 0)
+        }
+    }
+
+    private var commandPreviewOwner: String? {
+        guard webSheet == nil, fullPage == nil, pendingPage == nil, !waitingForPageDismissal,
+              previewVideoFile == nil, floatingVideo == nil, previewAudioFile == nil,
+              previewImageFile == nil, imageGallery == nil, previewTextFile == nil,
+              previewMarkdownFile == nil, previewDocumentFile == nil, shareFile == nil else { return nil }
+        return visibleLocalChat
+    }
+
+    private func drainCommandPreviews(_ session: String) {
+        guard commandPreviewOwner == session else { return }
+        var fallback: URL?
+        for request in MinisOpenURLBroker.shared.takeDeferred(for: session) where request.ownerSessionId == session {
+            if request.float, ChatFloatingStore.allowed(session),
+               let source = ChatFloatingStore.Source.preview(request.url, session: session),
+               ChatFloatingStore.shared.minimize(source, session: session) { continue }
+            fallback = request.url
+        }
+        guard let fallback, visibleLocalChat == session else { return }
+        if MinisOpenURLBroker.isWebScheme(fallback.scheme) {
+            presentChatPage(ChatFloatPage(owner: session, url: fallback, local: false))
+        } else {
+            _ = handleMinisURLTap(fallback)
+        }
+    }
+
+    private var previewBlocked: Bool {
+        scenePhase != .active || lockStore.appIsLocked || lockStore.showPrivacyScreen || titleIsVisuallyLocked
+    }
+
+    private func canPresentPage(_ page: ChatFloatPage) -> Bool {
+        guard !previewBlocked else { return false }
+        guard let owner = page.owner else { return page.windowID == nil }
+        guard owner == previewOwner, AIChatViewModel.activeSessionId == owner else { return false }
+        guard let id = page.windowID else { return true }
+        let source: ChatFloatingStore.Source = page.local ? .html(page.url) : .web(page.url)
+        return ChatFloatingStore.allowed(owner) && ChatFloatingStore.shared.owns(id, session: owner, source: source)
+    }
+
+    private func presentChatPage(_ page: ChatFloatPage) {
+        guard canPresentPage(page) else { return }
+        if page.fullScreen { fullPage = page } else { webSheet = page }
+    }
+
+    // A mounted preview does not necessarily receive another onAppear on
+    // unlock. Only lift WebKit's media suspension; do not start playback.
+    private func syncPageVisibility() {
+        guard !previewBlocked else {
+            webSheet?.suspend()
+            fullPage?.suspend()
+            if let item = floatingVideo { ChatFloatingStore.shared.pauseVideo(item.id) }
+            return
+        }
+        if let page = fullPage ?? webSheet {
+            if canPresentPage(page) { page.resume() } else { page.suspend() }
+        } else if !waitingForPageDismissal {
+            restorePendingPage()
+        }
+    }
+
+    private func changePageForm(_ page: ChatFloatPage, full: Bool) {
+        guard (full ? webSheet?.id : fullPage?.id) == page.id else { return }
+        var next = page
+        next.fullScreen = full
+        waitingForPageDismissal = true
+        pendingPage = next
+        if full { webSheet = nil } else { fullPage = nil }
+    }
+
+    // Use the actual dismissal completion instead of racing UIKit with a timer.
+    private func finishPageChange() {
+        waitingForPageDismissal = false
+        restorePendingPage()
+    }
+
+    private func restorePendingPage() {
+        guard let next = pendingPage, webSheet == nil, fullPage == nil, !previewBlocked else { return }
+        if let id = next.windowID, let owner = next.owner {
+            let source: ChatFloatingStore.Source = next.local ? .html(next.url) : .web(next.url)
+            if !ChatFloatingStore.enabled || !ChatFloatingStore.shared.owns(id, session: owner, source: source) {
+                pendingPage = nil
+                return
+            }
+        }
+        guard canPresentPage(next) else { return }
+        presentChatPage(next)
+        // onAppear acknowledges the new presentation. Until then a lock or
+        // background transition must not turn the destination into a new URL.
+    }
+
+    @ViewBuilder private func pageContent(_ page: ChatFloatPage) -> some View {
+        Group {
+            if page.fullScreen {
+                MinisSafariView(url: page.url, localFile: page.local,
+                                onCollapse: { changePageForm(page, full: false) }, holder: page.holder)
+            } else if page.local {
+                MinisHTMLPreviewView(fileURL: page.url, onExpand: { _ in changePageForm(page, full: true) },
+                                     sourceSessionId: page.owner, holder: page.holder)
+            } else {
+                MinisLinkPreviewView(url: page.url, browserPool: vm.browserTabPool,
+                                     onExpand: { _ in changePageForm(page, full: true) }, holder: page.holder)
+            }
+        }
+        .id(page.id)
+        .onAppear {
+            let shown = page.fullScreen ? fullPage : webSheet
+            guard shown?.id == page.id else { return }
+            if pendingPage?.id == page.id && pendingPage?.fullScreen == page.fullScreen { pendingPage = nil }
+            if canPresentPage(page) { page.resume() } else { page.suspend() }
+        }
+        .onDisappear {
+            // A late callback from a previous form must not pause the new one.
+            let other = page.fullScreen ? webSheet : fullPage
+            if other?.id != page.id { page.suspend() }
+        }
+        .opacity(previewBlocked ? 0 : 1)
+        .allowsHitTesting(!previewBlocked)
+        .overlay(alignment: .bottomTrailing) {
+            ChatFloatButton(session: page.owner, source: page.local ? .html(page.url) : .web(page.url),
+                            page: page, existingID: page.windowID) {
+                pendingPage = nil
+                if page.fullScreen { fullPage = nil } else { webSheet = nil }
+            }.padding(.trailing, 14).padding(.bottom, 68)
+        }
+    }
+
+    private var interruptedNoticeParent: String? {
+        guard isChatViewVisible, scenePhase == .active, !hasOverlayPresented, helperSheetTarget == nil, retryDetails == nil,
+              !vm.isLoadingSession, !vm.isProcessing, !vm.isCompacting, !vm.messages.isEmpty,
+              let sid = vm.sessionId, !lockStore.appIsLocked, !lockStore.showPrivacyScreen,
+              !lockStore.isVisuallyLocked(sid), !lockStore.isLocked(sid) else { return nil }
+        return sid
+    }
+
 
     // minis:// link preview sheet state — hoisted from MinisOpenURLHandler so
     // sheet presentation originates from a stable window-hierarchy root and
@@ -706,12 +921,14 @@ struct AIChatView: View {
     @State private var previewAudioFile: URL?
     @State private var previewTextFile: URL?
     @State private var previewMarkdownFile: URL?
-    @State private var previewHTMLFile: URL?
+    @State private var floatingVideo: ChatFloatingStore.Item?
+    @State private var audioWindowID: UUID?
+    @State private var webSheet: ChatFloatPage?
+    @State private var fullPage: ChatFloatPage?
+    @State private var pendingPage: ChatFloatPage?
+    @State private var waitingForPageDismissal = false
     @State private var previewDocumentFile: URL?
     @State private var shareFile: URL?
-    @State private var safariURL: URL?
-    @State private var fullBrowserURL: URL?
-    @State private var fullBrowserIsLocal = false
     /// Filename to show in the "file missing" alert. Set by `handleMinisURLTap`
     /// when `resolveMinisFileURL` returns nil for a tapped `minis://` link
     /// (file was deleted, the session was pruned, or iCloud hasn't synced yet).
@@ -840,15 +1057,35 @@ struct AIChatView: View {
                         // route now serves only openers that have no tool sheet
                         // of their own (notification tap, intent, debug RPC);
                         // opening from a tool sheet stacks on that sheet instead.
+                        .onReceive(vm.retryDetailsRequested) { trace in
+                            guard isChatViewVisible, scenePhase == .active, !lockStore.appIsLocked,
+                                  !lockStore.showPrivacyScreen, let sid = vm.sessionId,
+                                  !lockStore.isVisuallyLocked(sid), !lockStore.isLocked(sid),
+                                  !vm.isLoadingSession, AIChatViewModel.activeSessionId == sid,
+                                  vm.retryTrace === trace, !trace.ended else { return }
+                            retryDetails = RetryDetailsPresentation(session: sid, trace: trace)
+                        }
+                        .sheet(item: $retryDetails) { item in
+                            RetryDetailsSheet(trace: item.trace, session: item.session, vm: vm)
+                        }
                         .sheet(item: $helperSheetTarget) { target in
                             HelperTranscriptPage(target: target)
                                 .helperTranscriptSheetStyle()
                         }
                         .sheet(item: $agentCallbackDetail) { target in
-                            // [T-agent-result-display] Same frame as any other
-                            // tool result (nav bar + bottom status bar), with
-                            // HelperDetailCard as the body.
-                            ToolLiveSheet(toolBlocks: [target.block], initialIdx: 0, browserPool: nil)
+                            if target.callback.kind == .scheduled {
+                                // Scheduled callbacks describe a task fire, not
+                                // an agent result; open the structured task page
+                                // with status, parameters and cross-session run history.
+                                ScheduledCallbackTaskDetailView(
+                                    callback: target.callback,
+                                    hostSessionId: vm.sessionId
+                                )
+                            } else {
+                                // Other callback kinds keep the existing agent
+                                // result sheet and child-session behavior.
+                                ToolLiveSheet(toolBlocks: [target.block], initialIdx: 0, browserPool: nil)
+                            }
                         }
                         .onReceive(NotificationCenter.default.publisher(for: .openAgentCallback)) { note in
                             if let block = note.userInfo?["block"] as? AssistantBlock {
@@ -990,7 +1227,7 @@ struct AIChatView: View {
             }, trailing: {
                 trailingMenu
             }, onSearch: {
-                showChatSearch = true
+                startChatSearch()
             })
             .equatable()
         )
@@ -1020,7 +1257,13 @@ struct AIChatView: View {
             pending: $pendingProviderImport,
             result: $providerImportResult,
             onImport: { json in configStore.importInstanceJSON(json) },
-            onAttach: { url in vm.addFileAttachment(from: url) }
+            onAttach: { item in
+                if let staged = item.staged {
+                    vm.attachments.append(staged)
+                } else {
+                    vm.addFileAttachment(from: item.fileURL)
+                }
+            }
         ))
         .overlay(alignment: .top) {
             if let msg = forcePullToast {
@@ -1165,6 +1408,10 @@ struct AIChatView: View {
         let _ios15Seg3 = _ios15Seg2
         .fullScreenCover(item: $previewImageFile) { fileURL in
             MinisImageFilePreviewView(fileURL: fileURL)
+                .overlay(alignment: .bottomTrailing) {
+                    ChatFloatButton(session: previewOwner, source: .picture(fileURL)) { previewImageFile = nil }
+                        .padding(.trailing, 14).padding(.bottom, 68)
+                }
         }
         .alert(
             AppLocalized("File Not Found"),
@@ -1179,7 +1426,7 @@ struct AIChatView: View {
             Text(AppLocalized("\(name) is unavailable. It may have been deleted or not yet synced from iCloud."))
         }
         .fullScreenCover(item: $imageGallery) { presentation in
-            MessageImageGallery(items: presentation.items, startIndex: presentation.startIndex)
+            MessageImageGallery(items: presentation.items, startIndex: presentation.startIndex, floatSession: previewOwner)
         }
         .onReceive(NotificationCenter.default.publisher(for: MarkdownImageTapRouter.tappedNotification)) { note in
             handleMarkdownImageTap(note)
@@ -1196,16 +1443,34 @@ struct AIChatView: View {
 
         let _ios15Seg4 = _ios15Seg3
         .fullScreenCover(item: $previewVideoFile) { fileURL in
-            MinisVideoFullscreenPlayer(fileURL: fileURL)
+            MinisVideoFullscreenPlayer(fileURL: fileURL, floatSession: previewOwner)
         }
-        .sheet(item: $previewAudioFile) { fileURL in
-            MinisAudioPreviewView(fileURL: fileURL)
+        .fullScreenCover(item: $floatingVideo) { item in
+            if case .video(let fileURL) = item.source {
+                MinisVideoFullscreenPlayer(fileURL: fileURL, externalPlayer: item.player,
+                                           floatSession: previewOwner, floatID: item.id)
+            }
+        }
+        .sheet(item: $previewAudioFile, onDismiss: { audioWindowID = nil }) { fileURL in
+            MinisAudioPreviewView(fileURL: fileURL, floatID: audioWindowID, sourceSession: vm.sessionId)
+                .overlay(alignment: .bottomTrailing) {
+                    ChatFloatButton(session: previewOwner, source: .audio(fileURL), existingID: audioWindowID) { previewAudioFile = nil }
+                        .padding(.trailing, 14).padding(.bottom, 68)
+                }
         }
         .sheet(item: $previewTextFile) { fileURL in
             MinisTextPreviewView(fileURL: fileURL)
+                .overlay(alignment: .bottomTrailing) {
+                    ChatFloatButton(session: previewOwner, source: .text(fileURL)) { previewTextFile = nil }
+                        .padding(.trailing, 14).padding(.bottom, 68)
+                }
         }
         .sheet(item: $previewMarkdownFile) { fileURL in
             MinisMarkdownPreviewView(fileURL: fileURL)
+                .overlay(alignment: .bottomTrailing) {
+                    ChatFloatButton(session: previewOwner, source: .markdown(fileURL)) { previewMarkdownFile = nil }
+                        .padding(.trailing, 14).padding(.bottom, 68)
+                }
         }
         // [T-ios-office-preview-toolbar] Present documents (pdf/docx/xlsx/…)
         // with SwiftUI's native QuickLook presentation instead of embedding a
@@ -1219,31 +1484,14 @@ struct AIChatView: View {
         .sheet(item: $shareFile) { fileURL in
             MinisShareSheet(url: fileURL)
         }
-        .sheet(item: $safariURL) { url in
-            MinisLinkPreviewView(url: url, browserPool: vm.browserTabPool, onExpand: { _ in
-                fullBrowserIsLocal = false
-                let targetURL = url
-                safariURL = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    fullBrowserURL = targetURL
-                }
-            })
+        .sheet(item: $webSheet, onDismiss: finishPageChange) { page in pageContent(page) }
+        .onReceive(MinisOpenURLBroker.shared.ownerReady) { drainCommandPreviews($0) }
+        .onChange(of: previewBlocked) { _ in syncPageVisibility() }
+        .onChange(of: previewOwner) { _ in syncPageVisibility() }
+        .task(id: commandPreviewOwner) { @MainActor in
+            guard !Task.isCancelled, let session = commandPreviewOwner else { return }
+            drainCommandPreviews(session)
         }
-        // Auto-present the in-app preview when a shell tool's stdout emits
-        // an OSC MinisOpenURL marker (via /usr/local/bin/minis-open).
-        //
-        // Dispatch by scheme:
-        //  - http/https/about: in-chat WKWebView preview. ToolLiveSheet
-        //    observes the same broker and takes priority for web URLs when
-        //    it is on top (broker.toolSheetVisible).
-        //  - minis://...: chat-resource file preview (image/markdown/html/
-        //    pdf/...). Routed through handleMinisURLTap which already
-        //    picks the right sheet by extension. Always dispatched here
-        //    because ToolLiveSheet cannot host fullscreen file previews.
-        //
-        // `.dropFirst()` skips the current value that `@Published` delivers
-        // to new subscribers on first attach — without it, a chat view
-        // created after a previous OSC capture would re-present a stale URL.
         .onReceive(MinisOpenURLBroker.shared.$pendingURL.dropFirst().compactMap { $0 }) { url in
             if MinisOpenURLBroker.isWebScheme(url.scheme) {
                 // Skip when a topmost host wants to present the web preview
@@ -1253,7 +1501,7 @@ struct AIChatView: View {
                 // fullScreenCover gets dismissed mid-animation.
                 guard !MinisOpenURLBroker.shared.toolSheetVisible,
                       !MinisOpenURLBroker.shared.terminalVisible else { return }
-                withAnimation { safariURL = url }
+                withAnimation { presentChatPage(ChatFloatPage(owner: previewOwner, url: url, local: false)) }
             } else {
                 _ = handleMinisURLTap(url)
             }
@@ -1261,29 +1509,7 @@ struct AIChatView: View {
         }
 
         let _ios15Seg5 = _ios15Seg4
-        .sheet(item: $previewHTMLFile) { fileURL in
-            MinisHTMLPreviewView(fileURL: fileURL, onExpand: { _ in
-                fullBrowserIsLocal = true
-                let targetURL = fileURL
-                previewHTMLFile = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    fullBrowserURL = targetURL
-                }
-            })
-        }
-        .fullScreenCover(item: $fullBrowserURL) { url in
-            let wasLocal = fullBrowserIsLocal
-            MinisSafariView(url: url, localFile: wasLocal, onCollapse: {
-                fullBrowserURL = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    if wasLocal {
-                        previewHTMLFile = url
-                    } else {
-                        safariURL = url
-                    }
-                }
-            })
-        }
+        .fullScreenCover(item: $fullPage, onDismiss: finishPageChange) { page in pageContent(page) }
         .sheet(isPresented: $showFileBrowser) {
             NavigationStack {
                 let base = RootfsManager.shared.dataPath
@@ -1306,23 +1532,25 @@ struct AIChatView: View {
         }
         .sheet(isPresented: $showModelPicker) {
             NavigationStack {
-                SessionModelPicker(sessionId: vm.sessionId) {
-                    await vm.ensureSessionReturningId()
-                }
+                SessionModelPicker(sessionId: vm.sessionId,
+                                   existingSessionId: { await vm.existingOrPendingSessionId() },
+                                   onDraftChoice: { vm.chooseModelForDraft($0) },
+                                   draftGroupId: vm.initialGroupId, draftEntryId: vm.draftEntryId)
             }
         }
         .sheet(isPresented: $showChatSearch, onDismiss: {
             // Apply the jump only after the sheet is gone: the list must be
             // visible and settled before it scrolls to the message.
-            if let j = pendingSearchJump {
+            if let j = pendingSearchJump, j.sessionId == vm.sessionId, ChatSearchLink.allowed(vm.sessionId) {
                 chatSearchJump = j
-                pendingSearchJump = nil
-            }
+            } else { chatSearchJump = nil }
+            pendingSearchJump = nil
+            searchLink.seed = ""
         }) {
             ChatSearchView(sessionId: vm.sessionId) { jump in
                 pendingSearchJump = jump
                 showChatSearch = false
-            }
+            }.environmentObject(searchLink)
         }
         .sheet(isPresented: $showTokenUsage) {
             TokenUsageSheet(vm: cached.vm)
@@ -1550,10 +1778,33 @@ struct AIChatView: View {
         // "user is looking at it" signal that ensureSessionReturningId (also
         // reachable from RPC/share/intents) can no longer provide.
         .onChange(of: vm.sessionId) { newId in
+            retryDetails = nil
+            waitingForPageDismissal = false
+            pendingPage = nil
+            webSheet = nil
+            fullPage = nil
+            floatingVideo = nil
+            audioWindowID = nil
+            previewAudioFile = nil
             if let newId { AIChatViewModel.activeSessionId = newId }
         }
 
         let _ios15Seg7 = _ios15Seg6
+        .overlay {
+            if let sid = visibleLocalChat {
+                ChatFloatingHost(session: sid, composerHeight: inputBarHeight) { item in
+                    openFloatingPreview(item, session: sid)
+                }.id(sid)
+            }
+        }
+        .task(id: currentQuotaRoute) { @MainActor in
+            guard let route = currentQuotaRoute, !Task.isCancelled else { return }
+            await SubscriptionQuotaStore.shared.watch(route)
+        }
+        .task(id: interruptedNoticeParent) { @MainActor in
+            guard let sid = interruptedNoticeParent else { return }
+            await vm.notifyInterruptedSubAgents(parent: sid) { interruptedNoticeParent == sid }
+        }
         .onAppear {
             wireComposerActions()
             // [Plugin-workbench] One-shot handoff from a plugin project: fill
@@ -1687,6 +1938,7 @@ struct AIChatView: View {
             injectPendingShareIfNeeded()
             injectPendingTransferIfNeeded()
             isChatViewVisible = true
+            injectFolderDropIfNeeded()
             AlwaysOnController.shared.chatAppeared(key: vm.sessionId ?? vm.draftId)
             refreshTitlePillSession()
             // Notify workflow that THIS view is mounted + visible. If
@@ -1714,6 +1966,7 @@ struct AIChatView: View {
         }
         .onDisappear {
             isChatViewVisible = false
+            voiceVM.abandonFinishForSend(.chatLeft)
             AlwaysOnController.shared.chatDisappeared(key: vm.sessionId ?? vm.draftId)
             QuestionAlertCenter.shared.clearVisibleSession(sessionId)
             // [T-voice-inputbar-collapse-selfheal] The health probe must not
@@ -1774,6 +2027,7 @@ struct AIChatView: View {
         )
         .onChange(of: scenePhase) { phase in
             handleScenePhaseChange(phase)
+            syncPageVisibility()
         }
 
 _ios15Seg7
@@ -1907,6 +2161,7 @@ _ios15Seg7
         /// A temp copy of the file for the "add as attachment" branch (the
         /// shared original is cleaned up right after ingestion).
         let fileURL: URL
+        var staged: InputAttachment? = nil
     }
 
     /// Returns the file's JSON string iff it is a Provider export — i.e. its
@@ -1925,6 +2180,32 @@ _ios15Seg7
             return nil
         }
         return String(data: data, encoding: .utf8)
+    }
+
+    private func injectFolderDropIfNeeded() {
+        guard sessionId == nil, vm.sessionId == nil, !isReadOnly, remoteDeviceId == nil,
+              !shareCoordinator.hasPendingShare, shareCoordinator.pendingShareBuffer == nil,
+              let draftId, let folder = initialFolderId,
+              let delivery = folderInbox?.take(draft: draftId, folder: folder) else { return }
+        var ordinary: [InputAttachment] = []
+        var failed = delivery.failed
+        for file in delivery.files {
+            if let json = Self.providerExportJSON(at: file.cacheURL) {
+                // Never silently attach another provider export while a dialog is up.
+                guard pendingProviderImport == nil else {
+                    SidebarFileInbox.discard([file])
+                    failed += 1
+                    continue
+                }
+                pendingProviderImport = PendingProviderImport(json: json, fileURL: file.cacheURL, staged: file)
+            } else {
+                ordinary.append(file)
+            }
+        }
+        if !ordinary.isEmpty { vm.attachments.append(contentsOf: ordinary) }
+        if failed > 0 {
+            ShareFeedbackToast.show(AppLocalized("部分分享附件导入失败，请重新分享。"))
+        }
     }
 
     private func injectPendingShareIfNeeded() {
@@ -2140,7 +2421,7 @@ _ios15Seg7
             showUltrafast: activeModelSupportsUltrafast,
             keepAwakeEnabled: AlwaysOnController.shared.visibleEffective,
             screenSaverNowEnabled: AlwaysOnController.shared.visibleScreenSaverNow,
-            onSearch: { showChatSearch = true },
+            onSearch: { startChatSearch() },
             onNewChat: { requestNewChatFromMenu() },
             // [T-chat-menu-compact-entry] Same effect as the /compact slash
             // command (AIChatViewModel+SlashCommands case "compact").
@@ -2379,7 +2660,7 @@ _ios15Seg7
 
     private var activeModelSupportsUltrafast: Bool {
         guard activeModelSupportsFastMode else { return false }
-        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId)
+        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId, draftEntryId: vm.draftEntryId)
         guard let (instance, modelId) = display.resolvedInstanceAndModel(for: vm.sessionId),
               instance.providerType != .xAI else { return false }
         return SpeedTierSettings.supportsUltrafast(modelId: modelId)
@@ -2393,7 +2674,7 @@ _ios15Seg7
     }
 
     private var activeModelSupportsFastMode: Bool {
-        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId)
+        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId, draftEntryId: vm.draftEntryId)
         guard let (instance, modelId) = display.resolvedInstanceAndModel(for: vm.sessionId) else { return false }
         // [T-xai-priority-processing] xAI Priority Processing is the same
         // user-facing feature (pay more, go faster) reached through the same
@@ -2418,7 +2699,7 @@ _ios15Seg7
         #if DEBUG
         NavbarEvalStats.toolbarPass += 1
         #endif
-        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId)
+        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId, draftEntryId: vm.draftEntryId)
         let resolved = display.resolvedDetail(for: vm.sessionId)
         let sessionTitle: String? = (titlePillSession?.title?.trimmingCharacters(in: .whitespacesAndNewlines))
             .flatMap { $0.isEmpty ? nil : $0 }
@@ -2443,7 +2724,7 @@ _ios15Seg7
     }
 
     private var titleView: some View {
-        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId)
+        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId, draftEntryId: vm.draftEntryId)
         let modelName = display.displayName(for: vm.sessionId)
         let isGroupBound = display.isGroupBound(for: vm.sessionId)
         let resolved = display.resolvedDetail(for: vm.sessionId)
@@ -3047,8 +3328,18 @@ _ios15Seg7
                 maxContentWidth: maxContentWidth ?? 0,
                 floatingBarHeight: vm.isProcessing ? max(floatingBarHeight, floatingBarMaxHeight) : floatingBarHeight,
                 inputBarHeight: inputBarHeight,
-                searchJump: chatSearchJump
+                searchJump: chatSearchJump,
+                searchLink: searchLink
             )
+            .onChange(of: vm.sessionId) { _ in closeChatSearch() }
+            .onChange(of: searchLink.selectedText) { text in
+                guard let text else { return }
+                searchLink.selectedText = nil
+                startChatSearch(text)
+            }
+            .onChange(of: vm.isProcessing) { _ in
+                if inlineSearch || showChatSearch { searchLink.revision &+= 1 }
+            }
             // [T-navbar-glass] 让消息列表伸到导航栏底下（和 iOS 26 分支同一个做法）：
             // 不伸上去，导航栏下面就是一片空白，玻璃后面没东西可糊，只能是一块死灰板——
             // 用户 2026-10-26 反馈「根本没有模糊效果」就是这个原因。
@@ -3056,6 +3347,7 @@ _ios15Seg7
             // contentInsetAdjustmentBehavior = .automatic 会把它补进 adjustedContentInset，
             // 所以第一条消息的位置不变，只有滚动时内容才会从玻璃底下穿过。
             .ignoresSafeArea(.container, edges: .top)
+            .safeAreaInset(edge: .top, spacing: 0) { liveSearchBar }
             // Empty/loading overlay for tap-to-dismiss-keyboard.
             // Placed BEFORE the directory timeline in the ZStack so the
             // timeline can sit on top and receive its own taps (folder-card
@@ -3291,7 +3583,10 @@ _ios15Seg7
         if previewImageFile != nil { previewImageFile = nil }
         if imageGallery != nil { imageGallery = nil }
         if previewVideoFile != nil { previewVideoFile = nil }
-        if fullBrowserURL != nil { fullBrowserURL = nil }
+        waitingForPageDismissal = false
+        pendingPage = nil
+        fullPage = nil
+        floatingVideo = nil
         if showTerminal { showTerminal = false }
         if showCamera { showCamera = false }
     }
@@ -3391,7 +3686,7 @@ _ios15Seg7
 
     private func handleMinisURLTap(_ url: URL) -> OpenURLAction.Result {
         if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-            withAnimation { safariURL = url }
+            withAnimation { presentChatPage(ChatFloatPage(owner: previewOwner, url: url, local: false)) }
             return .handled
         }
         guard url.scheme == "minis" else { return .systemAction }
@@ -3439,7 +3734,7 @@ _ios15Seg7
                 } else if minisTextExtensions.contains(ext) {
                     previewTextFile = fileURL
                 } else if minisHTMLExtensions.contains(ext) {
-                    previewHTMLFile = fileURL
+                    presentChatPage(ChatFloatPage(owner: previewOwner, url: fileURL, local: true))
                 } else if minisDocumentExtensions.contains(ext) {
                     previewDocumentFile = fileURL
                 } else {
@@ -3826,6 +4121,7 @@ _ios15Seg7
         ChatSendButton(vm: vm,
                        canSend: canSend,
                        canEnqueue: canEnqueue,
+                       voiceSendWaiting: isWaitingToSendVoice,
                        onSend: { performSend() },
                        onEnqueue: { performEnqueue() })
     }
@@ -4081,6 +4377,7 @@ _ios15Seg7
             case .arrowDown: return handleArrowDown()
             case .tab: return handleTabKey()
             case .caret(let caret): handleCaretChange(caret); return true
+            case .submitAfterVoice: submitAfterVoice(); return true
             }
         }
     }
@@ -5138,12 +5435,21 @@ _ios15Seg7
         // still loading. Only count `.ready` attachments as sendable content, so
         // a composer holding ONLY failed/loading chips (and no text) can't send.
         let hasReadyAttachment = vm.attachments.contains { $0.loadState == .ready }
-        return ready && !vm.hasLoadingAttachments && (hasText || hasReadyAttachment)
+        return ready && !vm.hasLoadingAttachments && (hasText || hasReadyAttachment || voiceOwesText)
     }
 
     private var canEnqueue: Bool {
-        vm.isProcessing && !vm.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        vm.isProcessing && (!vm.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || voiceOwesText)
     }
+
+    private var voiceOwesText: Bool {
+        voiceInputActive && (voiceVM.hasUntranscribedAudio || voiceVM.isFinishingForSend)
+    }
+
+    private var isWaitingToSendVoice: Bool {
+        voiceInputActive && voiceVM.isFinishingForSend
+    }
+
 
     /// Whether the composer actually holds something worth moving to another
     /// session — non-blank text or at least one attachment. Gates the
@@ -5154,7 +5460,30 @@ _ios15Seg7
     }
 
 
-    private func performEnqueue() {
+    private func deferSendUntilVoiceFinished() -> Bool {
+        guard voiceInputActive,
+              voiceVM.hasUntranscribedAudio || voiceVM.isFinishingForSend else { return false }
+        voiceVM.finishCaptureForSend { [composerActions] ok in
+            if ok { _ = composerActions.send(.submitAfterVoice) }
+        }
+        return true
+    }
+
+    private func submitAfterVoice() {
+        guard voiceInputActive else { return }
+        let transcript = voiceVM.transcript
+        if !transcript.isEmpty, vm.inputText != transcript { vm.inputText = transcript }
+        let hasText = !vm.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasReadyAttachment = vm.attachments.contains { $0.loadState == .ready }
+        if vm.isProcessing && hasText {
+            performEnqueue(afterVoice: true)
+        } else if vm.isReady && !vm.hasLoadingAttachments && (hasText || hasReadyAttachment) {
+            performSend(afterVoice: true)
+        }
+    }
+
+    private func performEnqueue(afterVoice: Bool = false) {
+        if !afterVoice, deferSendUntilVoiceFinished() { return }
         vm.stopTapLockedUntil = StopTapGuard.lockedUntil(sentAt: Date())
         // Dismiss the software keyboard on enqueue. With a hardware keyboard,
         // keep focus so the user can continue typing the next candidate.
@@ -5180,7 +5509,8 @@ _ios15Seg7
     }
 
     /// Dismiss keyboard (commit dictation/marked text) before sending.
-    private func performSend() {
+    private func performSend(afterVoice: Bool = false) {
+        if !afterVoice, deferSendUntilVoiceFinished() { return }
         // Intercept slash commands — execute instead of sending to LLM
         if vm.tryExecuteInputAsSlashCommand() { return }
         vm.stopTapLockedUntil = StopTapGuard.lockedUntil(sentAt: Date())
@@ -5455,7 +5785,7 @@ private struct ProviderImportPromptModifier: ViewModifier {
     /// Import the provider from JSON; returns the new instance label on success.
     let onImport: (String) -> String?
     /// Add the (temp-copied) file to the chat as an attachment.
-    let onAttach: (URL) -> Void
+    let onAttach: (AIChatView.PendingProviderImport) -> Void
 
     func body(content: Content) -> some View {
         content
@@ -5479,13 +5809,14 @@ private struct ProviderImportPromptModifier: ViewModifier {
                     },
                     onAttach: {
                         pending = nil
-                        onAttach(item.fileURL)
+                        onAttach(item)
                     },
                     onCancel: {
                         try? FileManager.default.removeItem(at: item.fileURL)
                         pending = nil
                     }
                 )
+                .interactiveDismissDisabled(item.staged != nil)
             }
             .alert(
                 AppLocalized("Provider Import"),
@@ -6449,14 +6780,16 @@ private struct MoveToSessionSheet: View {
     /// Prefix used by ContentView for draft session IDs.
     private static let newSessionPrefix = "__new__"
 
-    private var isSearching: Bool { !searchText.isEmpty }
+    @ObservedObject private var locks = SessionLockStore.shared
+    private var isSearching: Bool { !SearchKeywords.terms(searchText).isEmpty }
 
     private var displayedSessions: [ChatSession] {
         // [T-ios-moveto-perf] While searching, show the search's OWN rows —
         // see `searchResults`. Only the current session and child sessions are
         // filtered out, the same exclusions the recent list applies.
-        let source = searchResults ?? sessions
-        return source.filter { $0.id != currentSessionId && !$0.isChild }
+        guard !locks.appIsLocked, !locks.showPrivacyScreen else { return [] }
+        let source = isSearching ? (searchResults ?? []) : sessions
+        return source.filter { $0.id != currentSessionId && !$0.isChild && !locks.isVisuallyLocked($0.id) }
     }
 
     var body: some View {
@@ -6475,6 +6808,7 @@ private struct MoveToSessionSheet: View {
                 Section(isSearching ? AppLocalized("Results") : AppLocalized("Recent")) {
                     ForEach(displayedSessions) { session in
                         Button {
+                            guard !locks.appIsLocked, !locks.showPrivacyScreen, !locks.isVisuallyLocked(session.id) else { return }
                             dismiss()
                             onSelect(session.id)
                         } label: {
@@ -6504,6 +6838,8 @@ private struct MoveToSessionSheet: View {
             }
             .searchable(text: $searchText, prompt: AppLocalized("Search chats..."))
             .onChange(of: searchText) { _ in scheduleSearch() }
+            .onChange(of: locks.appIsLocked || locks.showPrivacyScreen) { _ in scheduleSearch() }
+            .onDisappear { searchTask?.cancel() }
             .navigationTitle(AppLocalized("Move to…"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -6530,18 +6866,16 @@ private struct MoveToSessionSheet: View {
 
     private func scheduleSearch() {
         searchTask?.cancel()
-        let query = searchText.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else {
-            searchResults = nil
-            return
-        }
-        searchTask = Task {
+        let query = searchText
+        searchResults = nil
+        guard isSearching, !locks.appIsLocked, !locks.showPrivacyScreen else { return }
+        searchTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 300_000_000)
-            guard !Task.isCancelled else { return }
-            let results = await ChatStore.shared.searchSessions(query: query)
-            if !Task.isCancelled {
-                searchResults = results.map(\.session)
-            }
+            guard !Task.isCancelled, query == searchText, !locks.appIsLocked, !locks.showPrivacyScreen else { return }
+            let excluded = Set(locks.lockedSessionIds.filter { locks.isVisuallyLocked($0) })
+            let results = await ChatStore.shared.searchSessions(query: query, excluding: excluded)
+            guard !Task.isCancelled, query == searchText, !locks.appIsLocked, !locks.showPrivacyScreen else { return }
+            searchResults = results.map(\.session).filter { !locks.isVisuallyLocked($0.id) }
         }
     }
 
@@ -6550,7 +6884,7 @@ private struct MoveToSessionSheet: View {
     @ViewBuilder
     private func highlightedText(_ text: String, font: Font, color: Color) -> some View {
         if isSearching, let query = Optional(searchText.trimmingCharacters(in: .whitespaces)),
-           !query.isEmpty, text.range(of: query, options: .caseInsensitive) != nil {
+           !query.isEmpty, SearchKeywords.firstHit(in: text, terms: SearchKeywords.terms(query)) != nil {
             buildHighlighted(text, query: query, font: font, color: color)
         } else {
             Text(text).font(font).foregroundStyle(color)
@@ -6558,13 +6892,9 @@ private struct MoveToSessionSheet: View {
     }
 
     private func buildHighlighted(_ text: String, query: String, font: Font, color: Color) -> Text {
-        let lower = text.lowercased()
-        let lowerQ = query.lowercased()
         var result = Text("")
         var current = text.startIndex
-
-        while current < text.endIndex,
-              let range = lower.range(of: lowerQ, range: current..<lower.endIndex) {
+        for range in SearchKeywords.hitRanges(in: text, terms: SearchKeywords.terms(query)) {
             if current < range.lowerBound {
                 result = result + Text(text[current..<range.lowerBound])
                     .font(font).foregroundColor(color)
@@ -7339,6 +7669,7 @@ private struct ChatSendButton: View {
     @ObservedObject var vm: AIChatViewModel
     let canSend: Bool
     let canEnqueue: Bool
+    let voiceSendWaiting: Bool
     let onSend: () -> Void
     let onEnqueue: () -> Void
 
@@ -7426,10 +7757,17 @@ private struct ChatSendButton: View {
     private var isBusy: Bool { vm.isProcessing || hasRunningSubAgent || hasLiveScheduled }
 
     var body: some View {
+        if voiceSendWaiting {
+            Button {} label: {
+                ProgressView()
+                    .frame(width: 34, height: 34)
+                    .accessibilityLabel(Text("Finishing transcription before send"))
+            }
+            .disabled(true)
         // Queueing stays tied to the OWN loop: a message typed while only a
         // sub agent runs has nothing to queue behind — the parent is idle and
         // can take it right now.
-        if vm.isProcessing && canEnqueue {
+        } else if vm.isProcessing && canEnqueue {
             Button(action: onEnqueue) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 34))
@@ -7567,7 +7905,7 @@ private struct ChatSendButton: View {
 /// stored closures capture only this one reference.
 @MainActor
 final class ComposerActionChannel {
-    enum Action { case returnKey, arrowUp, arrowDown, tab, caret(Int) }
+    enum Action { case returnKey, arrowUp, arrowDown, tab, caret(Int), submitAfterVoice }
     var handler: ((Action) -> Bool)?
     /// Returns the handler's "consumed" answer (false when not wired yet, so
     /// an early arrow/tab key keeps its default text-view behaviour).
@@ -8204,5 +8542,125 @@ private struct ThinkingLevelBadgeView: View {
             .onAppear { vm.insetHoldSignal.send(true) }
             .onDisappear { vm.insetHoldSignal.send(false) }
         }
+    }
+}
+
+
+// Keep the sheet on the chat, not the footer, which is recycled or disappears
+// as soon as the request succeeds. The sheet retains just its own trace.
+private struct RetryDetailsPresentation: Identifiable {
+    let id = UUID()
+    let session: String
+    let trace: ChatRetryTrace
+}
+
+@MainActor private struct RetryDetailsSheet: View {
+    @ObservedObject var trace: ChatRetryTrace
+    let session: String
+    @ObservedObject var vm: AIChatViewModel
+    @ObservedObject private var privacy = SessionLockStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+
+    // The presented run may outlive its marker. Never replace it with the
+    // next run or look up its lock status under a different session ID.
+    private var hidden: Bool {
+        guard phase == .active, !vm.isLoadingSession, vm.sessionId == session,
+              AIChatViewModel.activeSessionId == session else { return true }
+        return privacy.appIsLocked || privacy.showPrivacyScreen || privacy.isLocked(session)
+            || privacy.isVisuallyLocked(session)
+    }
+
+    var body: some View {
+        NavigationView {
+            Group {
+                if hidden {
+                    Image(systemName: "lock.fill").foregroundColor(.secondary)
+                } else if trace.events.isEmpty {
+                    Text(AppLocalized("No retries so far in this run."))
+                        .foregroundColor(.secondary).padding()
+                } else {
+                    List {
+                        Section {
+                            ForEach(trace.events.reversed()) { event in
+                                RetryDetailsRow(event: event)
+                            }
+                        } header: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(AppLocalizedFormat("%lld retry event(s) in this run", Int64(trace.events.count)))
+                                if trace.ended {
+                                    Text(AppLocalized("This generation has ended. This is its last retry record."))
+                                        .font(.footnote).foregroundColor(.secondary)
+                                }
+                            }
+                            .textCase(nil)
+                        }
+                    }.listStyle(.insetGrouped)
+                }
+            }
+            .navigationTitle(Text(AppLocalized("Retry details")))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(AppLocalized("Done")) { dismiss() }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
+private struct RetryDetailsRow: View {
+    let event: RetryLogEvent
+    private static let clock: DateFormatter = {
+        let format = DateFormatter()
+        format.dateFormat = "HH:mm:ss"
+        return format
+    }()
+    private var summary: (String, String) {
+        switch event.kind {
+        case .autoRetry: return ("clock.arrow.circlepath", AppLocalized("Automatic retry"))
+        case .streamInterrupted: return ("bolt.horizontal.circle", AppLocalized("Reply interrupted"))
+        case .modelSwitch: return ("arrow.triangle.swap", AppLocalized("Switched model"))
+        case .emptyResponse: return ("text.bubble", AppLocalized("Empty reply, asked again"))
+        }
+    }
+    private var result: (String, Color) {
+        switch event.outcome {
+        case .pending: return (AppLocalized("Retrying"), .orange)
+        case .succeeded: return (AppLocalized("Recovered"), .green)
+        case .failed: return (AppLocalized("Not recovered"), .red)
+        case .unfinished: return (AppLocalized("Unfinished"), .secondary)
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: summary.0).foregroundColor(.orange).accessibilityHidden(true)
+                Text(summary.1).font(.subheadline.weight(.semibold))
+                Spacer(minLength: 2)
+                Text(result.0).font(.caption.weight(.medium)).foregroundColor(result.1)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Capsule().fill(result.1.opacity(0.12)))
+            }
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: Self.clock.string(from: event.time))
+                if let n = event.attempt, let total = event.maxAttempts {
+                    Text(AppLocalizedFormat("Attempt %lld of %lld", Int64(n), Int64(total)))
+                }
+            }.font(.caption.monospacedDigit()).foregroundColor(.secondary)
+            if let delay = event.delaySeconds {
+                Text(AppLocalizedFormat("Planned wait: %lld s", Int64(delay)))
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            Text(verbatim: AppLocalizedFormat("Model: %@", event.model)).font(.subheadline)
+            if let target = event.switchedTo {
+                Text(verbatim: AppLocalizedFormat("Switched to: %@", target)).font(.subheadline)
+            }
+            if !event.reason.isEmpty {
+                Text(verbatim: event.reason).font(.footnote).foregroundColor(.secondary)
+                    .lineLimit(6).textSelection(.enabled)
+            }
+        }.padding(.vertical, 4)
     }
 }

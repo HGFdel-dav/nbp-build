@@ -121,7 +121,7 @@ def contracts(v, c, p):
         'queue_preserves_drain_priority': 'if promptQueue.isEmpty' in f['SUCCESS_TAIL'] and f['SUCCESS_TAIL'].index('invalidateCompactionResume()') < f['SUCCESS_TAIL'].index('schedulePostCompactDrain()'),
         'compact_all_preserves_native_task': 'currentCompactionResumeTicket() != nil' in compact_all and 'compactionResumeTarget()' in compact_all and 'explicitRawAnchor: target.rawId' in compact_all,
         'target_before_user': 'agentHistory[start - 1].dbMessageId' in f['BUDGET_TARGET'] and 'start > 0' in f['BUDGET_TARGET'],
-        'stop_invalidates': 'invalidateCompactionResume()' in function(v, '    func cancel()'),
+        'stop_invalidates': 'invalidateCompactionResume()' in function(v, '    func cancel(scope: StopScope = .everything, userInitiated: Bool = true)'),
         'model_invalidates': 'invalidateCompactionResume()' in function(v, '    func cancelWorkBoundToPreviousModel('),
         'accepted_send_invalidates': 'invalidateCompactionResume()' in function(v, '    func send(overrideText:'),
         'session_invalidates': 'if oldValue != sessionId {' in v and 'suspendCompactionResumeForReload()' in section(v, '    var sessionId: String? {', '    ///') and 'compactionResumeTicket = nil' in function(r, '    func suspendCompactionResumeForReload()'),

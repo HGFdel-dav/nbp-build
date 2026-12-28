@@ -130,6 +130,69 @@ private struct WritabilityRefreshTarget: Equatable, Sendable {
     let revision: UUID
 }
 
+/// Single-winner bookmark race. A task group would join even the losing
+/// child waiting on an uncancellable FileProvider call or detached sleep.
+private enum MountResolveRace {
+    enum Outcome: Sendable {
+        case resolved(URL, stale: Bool)
+        case failed(Error)
+        case timedOut
+    }
+
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var claimed = false
+
+        func claim() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard !claimed else { return false }
+            claimed = true
+            return true
+        }
+    }
+
+    static func run(
+        bookmark: Data,
+        timeoutNanos: UInt64,
+        finish: @escaping @MainActor @Sendable (Outcome, Bool) -> Void
+    ) async {
+        let once = Once()
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            // Claim and record the timeout in the same main-actor turn. A
+            // late success can never reach finish before its timeout state.
+            let timer = Task { @MainActor in
+                do { try await Task.sleep(nanoseconds: timeoutNanos) }
+                catch { return }
+                guard once.claim() else { return }
+                finish(.timedOut, false)
+                cont.resume()
+            }
+            // Keep synchronous XPC off both the main actor and Swift's
+            // cooperative pool, even if several providers hang at once.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let outcome: Outcome
+                do {
+                    var stale = false
+                    let url = try URL(resolvingBookmarkData: bookmark, options: [],
+                                      relativeTo: nil, bookmarkDataIsStale: &stale)
+                    outcome = .resolved(url, stale: stale)
+                } catch {
+                    outcome = .failed(error)
+                }
+                if once.claim() {
+                    timer.cancel()
+                    Task { @MainActor in
+                        finish(outcome, false)
+                        cont.resume()
+                    }
+                } else if case .resolved = outcome {
+                    Task { @MainActor in finish(outcome, true) }
+                }
+            }
+        }
+    }
+}
+
 /// Singleton that owns mount metadata + active security scopes.
 ///
 /// All mutating operations are main-actor-isolated; read access (`list`,
@@ -619,105 +682,41 @@ final class MountedFoldersManager {
         }
     }
 
-    /// Resolve a single bookmark on a background queue (off the main thread)
-    /// with a soft timeout, then hop to the main actor to commit the result.
-    ///
-    /// The soft timeout protects us from a hung FileProvider XPC reply: if the
-    /// resolver doesn't return within the deadline, we record `.failed` and
-    /// move on. The orphaned resolver task will eventually either complete
-    /// (harmless — its result is dropped) or remain stuck on mach_msg forever
-    /// in a background thread, which does **not** trip the watchdog.
-    ///
-    /// Implementation note: an earlier version of this used a
-    /// `DispatchSemaphore` + a separate timeout queue both reading an
-    /// unsynchronized `var result`. That had a data race — on ARM64 the
-    /// timeout queue could observe `nil` even after the producer queue had
-    /// finished — so mounts would be silently marked `.failed` on cold launch
-    /// even when the bookmark resolved instantly. v1.8 shipped that bug; the
-    /// user-visible symptom was a mounted folder appearing in `ls` but
-    /// `cd` returning ENOENT because the host scope was never acquired and
-    /// `pushExternalMountSnapshot` dropped it via `compactMap`. The fix below
-    /// uses a single `Task` for the resolve and races it against
-    /// `Task.sleep` — the `Result` lives entirely inside one task, so there
-    /// is no cross-thread shared mutable state.
+    /// Only this pass's unchanged entry and state may accept the result.
+    /// Removal clears the state and re-adding creates a new UUID. A manual
+    /// activation (even a failed one) takes precedence over a late reply.
     private static func resolveAndCommit(entry: MountedFolderEntry) async {
-        let idPrefix = String(entry.id.uuidString.prefix(8))
+        let manager = MountedFoldersManager.shared
+        let id = entry.id
+        let idPrefix = String(id.uuidString.prefix(8))
         let started = Date()
+        let initialState = manager.activationStates[id]
+        let timeoutMessage = "resolve timed out after 5s (FileProvider unresponsive)"
         mountLog.info("resolveAndCommit '\(entry.name)' [\(idPrefix)] start — bookmark=\(entry.bookmark.count)B")
-        let timeoutNanos: UInt64 = 5 * 1_000_000_000
+        await MountResolveRace.run(bookmark: entry.bookmark, timeoutNanos: 5_000_000_000) { outcome, late in
+            let expected: MountActivationState? = late ? .failed(timeoutMessage) : initialState
+            guard let current = manager.entries.first(where: { $0.id == id }),
+                  current.createdAt == entry.createdAt, current.bookmark == entry.bookmark,
+                  manager.activeURLs[id] == nil, manager.activationStates[id] == expected else { return }
 
-        let resolveTask = Task.detached(priority: .userInitiated) { () -> (URL, Bool) in
-            var stale = false
-            let u = try URL(
-                resolvingBookmarkData: entry.bookmark,
-                options: [],
-                relativeTo: nil,
-                bookmarkDataIsStale: &stale
-            )
-            return (u, stale)
-        }
-
-        let timeoutTask = Task.detached(priority: .utility) { () -> (URL, Bool)? in
-            try? await Task.sleep(nanoseconds: timeoutNanos)
-            return nil
-        }
-
-        // Race: whichever finishes first wins. We deliberately don't cancel
-        // the resolve task on timeout — `URL(resolvingBookmarkData:)` is a
-        // synchronous XPC call and cannot be cancelled; let it finish in the
-        // background and drop its result.
-        let outcome: Result<(URL, Bool), Error>? = await withTaskGroup(
-            of: ResolveOutcome.self
-        ) { group in
-            group.addTask {
-                do { return .resolved(try await resolveTask.value) }
-                catch { return .failed(error) }
-            }
-            group.addTask {
-                _ = await timeoutTask.value
-                return .timedOut
-            }
-            defer { group.cancelAll() }
-            guard let first = await group.next() else { return nil }
-            switch first {
-            case .resolved(let v): return .success(v)
-            case .failed(let e): return .failure(e)
-            case .timedOut: return nil
-            }
-        }
-
-        let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
-        await MainActor.run {
-            let manager = MountedFoldersManager.shared
-            // Entry may have been removed while we were resolving — bail out.
-            guard manager.entries.contains(where: { $0.id == entry.id }) else {
-                mountLog.info("resolveAndCommit '\(entry.name)' [\(idPrefix)] skipped — entry removed during resolve (elapsed=\(elapsedMs)ms)")
-                return
-            }
-            guard manager.activeURLs[entry.id] == nil else {
-                mountLog.info("resolveAndCommit '\(entry.name)' [\(idPrefix)] skipped — already active (elapsed=\(elapsedMs)ms)")
-                return
-            }
-
+            let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
             switch outcome {
-            case .none:
-                let msg = "resolve timed out after 5s (FileProvider unresponsive)"
-                manager.activationStates[entry.id] = .failed(msg)
-                mountLog.warning("activate '\(entry.name)' [\(idPrefix)] \(msg) (elapsed=\(elapsedMs)ms)")
-            case .failure(let error):
-                manager.activationStates[entry.id] = .failed(error.localizedDescription)
-                mountLog.warning("activate '\(entry.name)' [\(idPrefix)] resolve failed: \(error.localizedDescription) (elapsed=\(elapsedMs)ms)")
-            case .success(let (url, stale)):
-                mountLog.info("resolveAndCommit '\(entry.name)' [\(idPrefix)] resolved in \(elapsedMs)ms stale=\(stale) -> \(url.path)")
-                manager.commitResolved(entry: entry, url: url, stale: stale)
+            case .timedOut:
+                manager.activationStates[id] = .failed(timeoutMessage)
+                mountLog.warning("activate '\(current.name)' [\(idPrefix)] \(timeoutMessage) (elapsed=\(elapsedMs)ms)")
+            case .failed(let error):
+                manager.activationStates[id] = .failed(error.localizedDescription)
+                mountLog.warning("activate '\(current.name)' [\(idPrefix)] resolve failed: \(error.localizedDescription) (elapsed=\(elapsedMs)ms)")
+            case .resolved(let url, let stale):
+                mountLog.info("resolveAndCommit '\(current.name)' [\(idPrefix)] resolved in \(elapsedMs)ms late=\(late) stale=\(stale) -> \(url.path)")
+                manager.commitResolved(entry: current, url: url, stale: stale)
+                guard late, manager.activeURLs[id] != nil else { return }
+                // If the pass is still draining, its single snapshot will
+                // already include this mount. Only publish separately after it.
+                if manager.didCompleteActivationPass { manager.pushExternalMountSnapshot() }
+                AIChatViewModel.refreshMountedFolderSymlinks()
             }
         }
-    }
-
-    private enum ResolveOutcome {
-        case resolved((URL, Bool))
-        case failed(Error)
-        case timedOut
     }
 
     /// Main-actor tail of `resolveAndCommit`: start the security scope, record

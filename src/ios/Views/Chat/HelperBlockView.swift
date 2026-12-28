@@ -184,6 +184,7 @@ struct HelperBlockInfo {
         if action == nil, let obj {
             if obj["agents"] != nil { action = "status" }
             else if obj["child_session_ids"] != nil { action = "resume" }
+            else if obj["status"] as? String == "extended" { action = "extend" }
             else if obj["job_id"] != nil { action = "steer" }
         }
         switch action {
@@ -199,6 +200,9 @@ struct HelperBlockInfo {
                 return String(format: AppLocalized("Resumed %d sub agent(s)"), ids.count)
             }
             return AppLocalized("Resumed a sub agent")
+        case "extend":
+            if let minutes = obj?["minutes_added"] as? Int { return "子任务已加时 \(minutes) 分钟" }
+            return "子任务加时请求"
         case "steer":
             return AppLocalized("Sent a course correction")
         case "cancel":
@@ -256,6 +260,7 @@ struct HelperBlockInfo {
         // hid the very block the user had just resumed. Bridged JSON booleans
         // also read as Int, so `resumed is Int` matched `resumed: true`.
         if obj["child_session_id"] is String { return false }
+        if obj["status"] as? String == "extended", obj["job_id"] != nil { return true }
         if obj["agents"] != nil { return true }                  // action=status
         if obj["child_session_ids"] != nil { return true }        // action=resume
         if let s = obj["status"] as? String, s == "queued", obj["job_id"] != nil { return true }  // steer

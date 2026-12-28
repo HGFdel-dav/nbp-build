@@ -1216,6 +1216,9 @@ struct InlineVoiceInputView: View {
         if viewModel.isEditingTranscript {
             return AppLocalized("Editing — tap mic to resume", comment: "Inline voice editing state")
         }
+        if viewModel.isFinishingForSend {
+            return AppLocalized("Transcribing, then sending…", comment: "Voice input: send waits for speech recognition")
+        }
         switch viewModel.state {
         case .waiting:
             if !viewModel.transcript.isEmpty {

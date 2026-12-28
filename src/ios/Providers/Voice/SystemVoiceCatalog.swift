@@ -19,7 +19,6 @@ import SwiftUI
 // enum is just the read side used by the synthesis paths.
 enum SystemVoicePreferences {
     private static let pitchKey  = "speechPitch"
-    private static let volumeKey = "speechVolume"
 
     /// Pitch multiplier (0.5–2.0). Default 1.0.
     static var pitch: Float {
@@ -27,10 +26,10 @@ enum SystemVoicePreferences {
         set { UserDefaults.standard.set(newValue, forKey: pitchKey) }
     }
 
-    /// Volume (0.0–1.0). Default 1.0.
+    /// Shared read-aloud preference. System utterances are capped at unity.
     static var volume: Float {
-        get { UserDefaults.standard.object(forKey: volumeKey) as? Float ?? 1.0 }
-        set { UserDefaults.standard.set(newValue, forKey: volumeKey) }
+        get { ReadAloudVolume.read(.standard) }
+        set { ReadAloudVolume.write(newValue, to: .standard) }
     }
 }
 

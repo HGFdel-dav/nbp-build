@@ -367,6 +367,12 @@ extension AIChatViewModel {
     ) async throws -> StreamResult {
         var result = StreamResult()
         var receipt = OrdinaryStreamReceipt()
+        var sawHelperText = false
+        let tracksHelper = await MainActor.run {
+            let isHelper = self.helperConfig != nil
+            if isHelper { self.helperAwaitingModel = !self.helperWrapUpInjected }
+            return isHelper
+        }
         defer {
             // No per-token locking. A text round which may already have been
             // spoken must not be played a second time by automatic recovery.
@@ -534,6 +540,7 @@ extension AIChatViewModel {
                     if messages[msgIdx].isAwaitingModelResponse {
                         messages[msgIdx].isAwaitingModelResponse = false
                     }
+                    if tracksHelper, case .toolUse(_, _) = start { self.helperAwaitingModel = false }
                 }
                 switch start {
                 case .text:
@@ -669,6 +676,13 @@ extension AIChatViewModel {
                 }
 
             case .textDelta(let text):
+                if tracksHelper, !sawHelperText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    sawHelperText = true
+                    await MainActor.run {
+                        if self.helperWrapUpInjected { self.helperWrapUpHasWrittenText = true }
+                        self.helperAwaitingModel = false
+                    }
+                }
                 if let blockIdx = currentTextBlockIdx {
                     result.assistantText += text
 
@@ -1162,6 +1176,7 @@ extension AIChatViewModel {
         // event. (The caller's own end-of-turn flush then sees
         // content == assistantText and takes its SKIP path — idempotent.)
         await textDelivery.finish(with: result.assistantText, block: currentTextBlockIdx ?? -1)
+        if tracksHelper { await MainActor.run { self.helperAwaitingModel = false } }
         return result
     }
 

@@ -85,8 +85,38 @@ def before_speed_tier_openai(text):
 
 def before_retry_hints_openai(text):
     """Exact one-hunk inverse for the old locked source; never write it back."""
+    # 438: first undo only the four reviewed quota/endpoint changes. This
+    # runs on a copy; the harness above still tests the real, current wire.
+    if sha(text) != 'aaafb829cb9de508aeb50f1dce0ad94aac9560de2092e072a00eed5c1ce366ab':
+        raise AssertionError('unexpected live 438 wire')
+    import json
+    raw = (Path(__file__).parent / 'fixtures/build438_resume_layer.projection.json').read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == '181191222be45d446f323c4a25efb2590d56d902723d2243430f9dd8c5571e77'
+    row = json.loads(raw)['files'][OPENAI]
+    assert sha(text) == row['from_sha256']
+    hunks = [edit for edit in row['edits'] if edit['start'] in (427, 741, 1102, 1784)]
+    assert [edit['start'] for edit in hunks] == [427, 741, 1102, 1784]
+    lines = text.splitlines(keepends=True)
+    for edit in reversed(hunks):
+        i, j = edit['start'], edit['end']
+        assert lines[i:j] == edit['expected']
+        lines[i:j] = edit['replacement']
+    text = ''.join(lines)
+    if sha(text) != 'b2f255efcad16a9113e150a4098de70aa772932d094fe64dd8072790827cd714':
+        raise AssertionError('unexpected OpenAI source after the 116 routing fix')
+    helper = '''    static func applyCodexRoutingHint(to request: inout URLRequest, body: [String: Any]) {
+        guard let hint = SpeedTierSettings.codexRoutingHint(
+            model: body["model"] as? String, serviceTier: body["service_tier"] as? String) else { return }
+        request.setValue(hint, forHTTPHeaderField: SpeedTierSettings.routingHintHeaderField)
+    }
+
+'''
+    call = '            Self.applyCodexRoutingHint(to: &request, body: body)'
+    if text.count(helper) != 1 or text.count(call) != 1:
+        raise AssertionError('routing helper or qualified tail missing/duplicated')
+    text = text.replace(helper, '', 1).replace(call, call.replace('Self.', ''), 1)
     if sha(text) != COMBINED_OPENAI_SHA:
-        raise AssertionError('unexpected OpenAI source')
+        raise AssertionError('routing repair did not restore locked build438 input')
     old = before_speed_tier_openai(text)
     parser = '''                if let rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) { throw rejection }'''
     gated = '''                if ProviderTurnRun.isRecoverySummary,

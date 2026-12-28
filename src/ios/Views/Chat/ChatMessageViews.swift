@@ -290,6 +290,7 @@ private struct PreviewContentSizeKey: PreferenceKey {
 // MARK: - Chat Message Row
 
 struct ChatMessageRow: View {
+    @Environment(\.chatSearchPaint) private var searchPaint
     @ObservedObject var message: ChatMessage
     /// Only the actively streaming message needs vm access (for typing indicator & stop button).
     let isActiveMessage: Bool
@@ -442,7 +443,7 @@ struct ChatMessageRow: View {
                     Image(systemName: "arrow.down.right.and.arrow.up.left")
                         .font(.system(size: 10))
                 }
-                Text(CompactionCopy.localize(message.content))
+                searchBody(CompactionCopy.localize(message.content))
                     .font(.system(size: 12, weight: .medium))
                 if !message.isCompactLoading && message.compactSummary != nil {
                     Button {
@@ -486,7 +487,7 @@ struct ChatMessageRow: View {
                     Image(systemName: icon)
                         .font(.system(size: 10))
                 }
-                Text(CompactionCopy.localize(message.content))
+                searchBody(CompactionCopy.localize(message.content))
                     .font(.system(size: 12, weight: .medium))
                     .multilineTextAlignment(.center)
             }
@@ -520,6 +521,11 @@ struct ChatMessageRow: View {
         return text
     }
 
+    @ViewBuilder private func searchBody(_ text: String) -> some View {
+        if let paint = searchPaint { SearchBodyText(text: text, id: message.id, paint: paint) }
+        else { Text(text) }
+    }
+
     private var userRow: some View {
         HStack {
             Spacer(minLength: 60)
@@ -540,7 +546,7 @@ struct ChatMessageRow: View {
 
                 if !userDisplayText.isEmpty {
                     HStack(spacing: 6) {
-                        Text(userDisplayText)
+                        searchBody(userDisplayText)
                             .font(.system(size: FontSettings.shared.scaledMessage(16.5)))
                             .foregroundStyle(message.isQueued ? ChatColors.secondaryText : ChatColors.primaryText)
                             .padding(.horizontal, 14)
@@ -998,3 +1004,34 @@ struct ChatMessageRow: View {
 }
 
 
+
+// Background attributes do not change layout, font metrics or the message model.
+final class ChatSearchPaint: ObservableObject {
+    @Published var current: MessageSearchJump?
+}
+private struct ChatSearchPaintKey: EnvironmentKey {
+    static let defaultValue: ChatSearchPaint? = nil
+}
+extension EnvironmentValues {
+    var chatSearchPaint: ChatSearchPaint? {
+        get { self[ChatSearchPaintKey.self] }
+        set { self[ChatSearchPaintKey.self] = newValue }
+    }
+}
+private struct SearchBodyText: View {
+    let text: String
+    let id: UUID
+    @ObservedObject var paint: ChatSearchPaint
+    var body: some View { label }
+    private var label: Text {
+        guard let hit = paint.current, hit.messageId == id, hit.match.key.field == .body else { return Text(text) }
+        let ranges = ChatSearchMatcher.ranges(of: hit.query, in: text, limit: ChatSearchEngine.perUnitLimit)
+        guard ranges.indices.contains(hit.match.ordinal) else { return Text(text) }
+        let range = ranges[hit.match.ordinal]
+        var value = AttributedString(text)
+        guard let start = AttributedString.Index(range.lowerBound, within: value),
+              let end = AttributedString.Index(range.upperBound, within: value) else { return Text(text) }
+        value[start..<end].backgroundColor = Color.yellow.opacity(0.45)
+        return Text(value)
+    }
+}

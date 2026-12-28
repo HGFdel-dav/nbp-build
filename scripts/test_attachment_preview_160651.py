@@ -136,7 +136,13 @@ class AttachmentPreviewRegression(unittest.TestCase):
         self.assertNotIn('fullScreenCover(item: $videoPreview)', INPUTBAR)
         self.assertIn('onOpenVideo: { url in previewVideoFile = url }', CHATVIEW)
         self.assertIn('.fullScreenCover(item: $previewVideoFile) { fileURL in', CHATVIEW)
-        self.assertIn('MinisVideoFullscreenPlayer(fileURL: fileURL)', CHATVIEW)
+        ordinary = CHATVIEW.split('.fullScreenCover(item: $previewVideoFile) { fileURL in', 1)[1].split('\n        }', 1)[0]
+        self.assertIn('MinisVideoFullscreenPlayer(fileURL: fileURL, floatSession: previewOwner)', ordinary)
+        self.assertNotIn('externalPlayer:', ordinary)
+        self.assertNotIn('shareFile', ordinary)
+        reopened = CHATVIEW.split('.fullScreenCover(item: $floatingVideo)', 1)[1].split('\n        }', 1)[0]
+        self.assertIn('externalPlayer: item.player', reopened)
+        self.assertIn('floatID: item.id', reopened)
 
     def test_tool_sheet_wrapper_survives_the_file_sheet_insert(self):
         # The 153fb09 run failed at `swiftc -parse` because the new file

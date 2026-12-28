@@ -38,6 +38,36 @@ enum SyncStatus: Equatable {
 
 // MARK: - Data Model
 
+enum FolderSource {
+    static let manual = "manual"
+    static let auto = "auto"
+
+    /// Only the two known values survive (a peer's unknown value reads as nil).
+    static func normalized(_ raw: String?) -> String? {
+        raw == manual || raw == auto ? raw : nil
+    }
+}
+
+/// [FEAT-261104-01] folder_source after an inbound SessionV2 merge, given the
+/// folder_id the merge left in place.
+enum FolderSourceMerge {
+    /// - folderBefore: local folder_id before the merge (nil for a new row).
+    /// - remoteFolderId / remoteSource: the peer's values, nil when its record
+    ///   did not carry the key; `remoteHasSource` tells nil-because-absent
+    ///   from an explicit nil.
+    static func resolve(folderBefore: String?, folderNow: String?, sourceNow: String?,
+                        remoteFolderId: String?, remoteSource: String?, remoteHasSource: Bool) -> String? {
+        // Ungrouped: no source.
+        guard let folderNow else { return nil }
+        // The peer's folder is the one in place and it says how it got there.
+        if remoteHasSource, remoteFolderId == folderNow { return FolderSource.normalized(remoteSource) }
+        // Moved by a peer that did not say how (an older build): unknown.
+        if folderNow != folderBefore { return nil }
+        // Unchanged: keep ours.
+        return FolderSource.normalized(sourceNow)
+    }
+}
+
 /// A chat session (conversation thread).
 struct ChatSession: Identifiable, Codable, Hashable {
     let id: String
@@ -53,6 +83,8 @@ struct ChatSession: Identifiable, Codable, Hashable {
     var remoteDeviceName: String? // human-readable name of the remote device
     var pinnedAt: Date?       // non-nil if session is pinned; timestamp of when it was pinned
     var folderId: String?     // non-nil if filed into a folder; NULL = ungrouped
+    var folderSource: String? // nil for pre-source sessions and ungrouped chats
+    var isAutoFiled: Bool { folderId != nil && folderSource == FolderSource.auto }
     /// [T-p1-delegate-task] Non-nil ⇒ this is a hidden CHILD session (a
     /// helper run spawned by `delegate_task`, later also `minis-scheduled
     /// --target child-of-current`). Visibility is derived from this one
@@ -102,6 +134,7 @@ struct ChatSession: Identifiable, Codable, Hashable {
             // without this the sidebar would keep rendering the row in its old
             // section until some unrelated mutation bumped the diff.
             && lhs.folderId == rhs.folderId
+            && lhs.folderSource == rhs.folderSource
             // Promotion (clearing the parent) must re-sort the list.
             && lhs.parentSessionId == rhs.parentSessionId
             && lhs.title == rhs.title
@@ -447,6 +480,7 @@ struct StoredTokenUsage: Codable, Hashable {
     var estimatedRequestTokens: Int? = nil
     var estimatedFixedTokens: Int? = nil
     var calibrationModelId: String? = nil
+    var estimatorVersion: Int? = nil
 }
 
 /// A single message in the conversation (one "turn").
@@ -549,6 +583,12 @@ struct RawMessage: Identifiable, Codable, Hashable {
               case .text(let s) = parts[0] else { return false }
         return Self.isInternalBridgeText(s)
     }
+}
+
+struct FilingExampleRow: Sendable {
+    let sessionId: String
+    let title: String
+    let manual: Bool
 }
 
 // MARK: - ChatStore Actor
@@ -810,6 +850,7 @@ actor ChatStore {
         // leaves references behind). Such orphans render as ungrouped rather
         // than failing a constraint — see foldersById callers in ContentView.
         addColumnIfMissing(table: "sessions", column: "folder_id", definition: "TEXT")
+        addColumnIfMissing(table: "sessions", column: "folder_source", definition: "TEXT")
         // [T-p1-delegate-task] Child-session linkage. Nullable, no DEFAULT,
         // no FK (orphan-tolerant like folder_id).
         addColumnIfMissing(table: "sessions", column: "parent_session_id", definition: "TEXT")
@@ -1479,6 +1520,12 @@ actor ChatStore {
     ///   versa — a full list served to a limited caller would just be wasted
     ///   work it asked not to do). The two shapes are different lists; sharing
     ///   one slot for them is the bug, not the optimisation.
+    /// Keep both halves of the initial sidebar together. No maintenance scan
+    /// can be scheduled between reading sessions and resolving their folders.
+    func initialSidebar() -> (sessions: [ChatSession], folders: [ChatFolder]) {
+        (listSessions().filter { !$0.isChild }, listFolders())
+    }
+
     func listSessions(limit: Int? = nil) -> [ChatSession] {
         // ─── crash triage (sqlite3MutexMisuseAssert in column_text) ───
         // Capture the calling context whenever this enters so we can match
@@ -1698,7 +1745,7 @@ actor ChatStore {
                    s.parent_session_id, s.parent_tool_use_id,
                    -- [T-ios-listsessions-perf] Appended LAST, same reason as
                    -- folder_id above: the decode reads by index.
-                   s.preview_text, s.preview_sort_order
+                   s.preview_text, s.preview_sort_order, s.folder_source
             FROM sessions s\(whereClause)
             ORDER BY s.updated_at DESC
             """
@@ -1794,7 +1841,8 @@ actor ChatStore {
                 remoteDeviceId: remoteDeviceId, pinnedAt: pinnedAt,
                 folderId: folderId
             )
-            row.parentSessionId = parentSessionId
+            row.folderSource = folderId == nil ? nil : FolderSource.normalized(Self.colTextOpt(stmt, 19))
+        row.parentSessionId = parentSessionId
             row.parentToolUseId = parentToolUseId
             // The sort_order the preview came from, so a later incremental
             // update compares against a real value instead of NULL.
@@ -2094,63 +2142,6 @@ actor ChatStore {
         }
 
         return cap("🔧 " + tu.name)
-    }
-
-    /// Search sessions by keyword across title and message text content.
-    /// Returns matching sessions with a snippet of the first matching message (if matched in messages).
-    struct SearchResult {
-        let session: ChatSession
-        /// The matched text snippet from messages, or nil if only title matched.
-        let matchSnippet: String?
-        /// Whether the title matched the query.
-        let titleMatched: Bool
-    }
-
-    func searchSessions(query: String) -> [SearchResult] {
-        guard !query.isEmpty else { return [] }
-        let likePattern = "%\(query)%"
-        // Find sessions where title matches OR any message text contains the query
-        let sql = """
-            SELECT DISTINCT s.id, s.title, s.model_id, s.created_at, s.updated_at, s.category,
-                   (SELECT m2.parts_json FROM messages m2
-                    WHERE m2.session_id = s.id AND m2.parts_json LIKE ?
-                    ORDER BY m2.sort_order DESC LIMIT 1)
-            FROM sessions s
-            LEFT JOIN messages m ON m.session_id = s.id
-            WHERE s.title LIKE ? OR m.parts_json LIKE ?
-            GROUP BY s.id
-            ORDER BY s.updated_at DESC
-            """
-        var stmt: OpaquePointer?
-        var results: [SearchResult] = []
-
-        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(stmt, 1, (likePattern as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 2, (likePattern as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 3, (likePattern as NSString).utf8String, -1, nil)
-
-            let lowerQuery = query.lowercased()
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                let id = String(cString: sqlite3_column_text(stmt, 0))
-                let title = sqlite3_column_text(stmt, 1).map { String(cString: $0) }
-                let modelId = String(cString: sqlite3_column_text(stmt, 2))
-                let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3))
-                let updatedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
-                let category = sqlite3_column_text(stmt, 5).map { String(cString: $0) }
-                let matchedPartsJSON = sqlite3_column_text(stmt, 6).map { String(cString: $0) }
-
-                let titleMatched = title?.lowercased().contains(lowerQuery) == true
-                let snippet = matchedPartsJSON.flatMap { extractTextFromPartsJSON($0) }
-
-                let session = ChatSession(
-                    id: id, title: title, category: category, modelId: modelId,
-                    createdAt: createdAt, updatedAt: updatedAt, lastMessage: snippet
-                )
-                results.append(SearchResult(session: session, matchSnippet: snippet, titleMatched: titleMatched))
-            }
-        }
-        sqlite3_finalize(stmt)
-        return results
     }
 
     // MARK: - Sessions Get Tool
@@ -2489,7 +2480,7 @@ actor ChatStore {
     }
 
     func getSession(_ id: String) -> ChatSession? {
-        let sql = "SELECT id, title, model_id, created_at, updated_at, category, source, pinned_at, folder_id, parent_session_id, parent_tool_use_id FROM sessions WHERE id = ?"
+        let sql = "SELECT id, title, model_id, created_at, updated_at, category, source, pinned_at, folder_id, parent_session_id, parent_tool_use_id, folder_source FROM sessions WHERE id = ?"
         var stmt: OpaquePointer?
         var session: ChatSession?
 
@@ -2513,6 +2504,7 @@ actor ChatStore {
                     createdAt: createdAt, updatedAt: updatedAt, source: source,
                     pinnedAt: pinnedAt, folderId: folderId
                 )
+                session?.folderSource = folderId == nil ? nil : FolderSource.normalized(Self.colTextOpt(stmt, 11))
                 session?.parentSessionId = parentSessionId
                 session?.parentToolUseId = parentToolUseId
             }
@@ -2854,7 +2846,7 @@ actor ChatStore {
         let memberIds = sessionIdsInFolder(id)
 
         var stmt: OpaquePointer?
-        let clearSql = "UPDATE sessions SET folder_id = NULL WHERE folder_id = ?"
+        let clearSql = "UPDATE sessions SET folder_id = NULL, folder_source = NULL WHERE folder_id = ?"
         if sqlite3_prepare_v2(db, clearSql, -1, &stmt, nil) == SQLITE_OK {
             sqlite3_bind_text(stmt, 1, (id as NSString).utf8String, -1, nil)
             sqlite3_step(stmt)
@@ -2898,7 +2890,7 @@ actor ChatStore {
         guard !sessionIds.isEmpty else { return }
         // FULL: a folder move changes grouping for a whole set of rows.
         invalidateSessionListCache()
-        let sql = "UPDATE sessions SET folder_id = ? WHERE id = ?"
+        let sql = "UPDATE sessions SET folder_id = ?1, folder_source = CASE WHEN ?1 IS NULL THEN NULL ELSE 'manual' END WHERE id = ?2"
         for sid in sessionIds {
             var stmt: OpaquePointer?
             if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
@@ -2915,6 +2907,45 @@ actor ChatStore {
         }
     }
 
+    /// No drag can overwrite a concurrent move, or file into a dissolved group.
+    func moveSidebarChat(_ id: String, from source: String?, to destination: String?) -> Bool {
+        guard !Task.isCancelled, !id.isEmpty, source != destination, destination != "" else { return false }
+        let sql = "UPDATE sessions SET folder_id = ?3, folder_source = CASE WHEN ?3 IS NULL THEN NULL ELSE 'manual' END WHERE id = ?1 AND length(trim(?1)) > 0 AND parent_session_id IS NULL AND folder_id IS ?2 AND folder_id IS NOT ?3 AND (?3 IS NULL OR EXISTS (SELECT 1 FROM folders WHERE id = ?3))"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        let copyText = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        let values: [String?] = [id, source, destination]
+        for (offset, value) in values.enumerated() {
+            let index = Int32(offset + 1)
+            if let value {
+                guard !value.utf8.contains(0),
+                      sqlite3_bind_text(stmt, index, value, -1, copyText) == SQLITE_OK else { return false }
+            } else if sqlite3_bind_null(stmt, index) != SQLITE_OK { return false }
+        }
+        guard sqlite3_step(stmt) == SQLITE_DONE, sqlite3_changes(db) == 1 else { return false }
+        invalidateSessionListCache()
+        markDirty(recordType: "Session", recordId: id)
+        return true
+    }
+
+    /// A row can be manually moved (even to the same group) while its menu
+    /// is open. Compare and remove in one statement, not two actor calls.
+    @discardableResult
+    func removeAutomaticFiling(sessionId: String, expectedFolder: String) -> Bool {
+        guard !sessionId.isEmpty, !expectedFolder.isEmpty, !Task.isCancelled else { return false }
+        let sql = "UPDATE sessions SET folder_id = NULL, folder_source = NULL WHERE id = ? AND folder_id = ? AND folder_source = 'auto' AND parent_session_id IS NULL"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        bindOptionalText(stmt, index: 1, value: sessionId)
+        bindOptionalText(stmt, index: 2, value: expectedFolder)
+        guard sqlite3_step(stmt) == SQLITE_DONE, sqlite3_changes(db) == 1 else { return false }
+        invalidateSessionListCache()
+        markDirty(recordType: "Session", recordId: sessionId)
+        return true
+    }
+
     /// Set a session's folder only if it is currently ungrouped. Returns true
     /// if the write happened.
     ///
@@ -2927,14 +2958,33 @@ actor ChatStore {
         // FULL: folder membership feeds the sidebar's grouping, which is part
         // of how rows are arranged rather than a field of one row.
         invalidateSessionListCache()
-        let sql = "UPDATE sessions SET folder_id = ? WHERE id = ? AND folder_id IS NULL"
+        let sql = "UPDATE sessions SET folder_id = ?, folder_source = 'auto' WHERE id = ? AND folder_id IS NULL AND EXISTS (SELECT 1 FROM folders WHERE id = ?1)"
         var changed = false
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
             sqlite3_bind_text(stmt, 1, (folderId as NSString).utf8String, -1, nil)
             sqlite3_bind_text(stmt, 2, (sessionId as NSString).utf8String, -1, nil)
-            sqlite3_step(stmt)
-            changed = sqlite3_changes(db) > 0
+            changed = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
+        }
+        sqlite3_finalize(stmt)
+        if changed {
+            markDirty(recordType: "Session", recordId: sessionId)
+        }
+        return changed
+    }
+
+    @discardableResult
+    func setInitialFolderIfUnfiled(_ folderId: String, forSession sessionId: String) -> Bool {
+        // FULL: folder membership feeds the sidebar's grouping, which is part
+        // of how rows are arranged rather than a field of one row.
+        invalidateSessionListCache()
+        let sql = "UPDATE sessions SET folder_id = ?, folder_source = 'manual' WHERE id = ? AND folder_id IS NULL AND EXISTS (SELECT 1 FROM folders WHERE id = ?1)"
+        var changed = false
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (folderId as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 2, (sessionId as NSString).utf8String, -1, nil)
+            changed = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
         }
         sqlite3_finalize(stmt)
         if changed {
@@ -2993,6 +3043,64 @@ actor ChatStore {
         }
         sqlite3_finalize(stmt)
         return out
+    }
+
+    /// The caller supplies all locked and selected session IDs in `excluded`.
+    /// Filter before both windows: hidden rows affect neither rank nor activity.
+    func recentFilingExamples(excluding excluded: Set<String>, perFolder: Int, includeTitles: Bool) -> [String: (activity: Date, titles: [FilingExampleRow])] {
+        // Reserve a flag and cap binding. Never truncate the exclusion list.
+        guard let db, perFolder > 0,
+              excluded.count + 1 < Int(sqlite3_limit(db, SQLITE_LIMIT_VARIABLE_NUMBER, -1)) else { return [:] }
+        let marks = Array(repeating: "?", count: excluded.count).joined(separator: ",")
+        let omit = excluded.isEmpty ? "" : "AND id NOT IN (\(marks))"
+        let sql = """
+            SELECT folder_id, id, CASE WHEN ?1 THEN title ELSE '' END AS title, folder_source, act FROM (
+                SELECT folder_id, id, title, folder_source,
+                       MAX(updated_at) OVER (PARTITION BY folder_id) AS act,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY folder_id
+                           ORDER BY CASE WHEN folder_source = 'auto' THEN 1 ELSE 0 END,
+                                    updated_at DESC, id
+                       ) AS rn
+                FROM sessions
+                WHERE folder_id IS NOT NULL AND folder_id != ''
+                  AND parent_session_id IS NULL
+                  AND id IS NOT NULL AND id != ''
+                  \(omit)
+                  AND title IS NOT NULL
+                  AND TRIM(title, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,
+                                       8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) != ''
+            )
+            WHERE rn <= ?
+            ORDER BY folder_id, rn
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        guard sqlite3_bind_int(stmt, 1, includeTitles ? 1 : 0) == SQLITE_OK else { return [:] }
+        var index: Int32 = 2
+        for id in excluded {
+            guard let size = Int32(exactly: id.utf8.count),
+                  sqlite3_bind_text(stmt, index, id, size, transient) == SQLITE_OK else { return [:] }
+            index += 1
+        }
+        guard sqlite3_bind_int(stmt, index, Int32(min(perFolder, 12))) == SQLITE_OK else { return [:] }
+
+        var out: [String: (activity: Date, titles: [FilingExampleRow])] = [:]
+        while !Task.isCancelled {
+            let status = sqlite3_step(stmt)
+            if status == SQLITE_DONE { return out }
+            guard status == SQLITE_ROW else { return [:] }
+            let id = Self.colText(stmt, 1)
+            guard !excluded.contains(id) else { continue }
+            let folder = Self.colText(stmt, 0)
+            let example = FilingExampleRow(sessionId: id, title: Self.colText(stmt, 2),
+                                          manual: Self.colTextOpt(stmt, 3) != FolderSource.auto)
+            let activity = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
+            out[folder, default: (activity, [])].titles.append(example)
+        }
+        return [:]
     }
 
     /// Apply an inbound FolderV2 upsert: LWW by updatedAt against the local
@@ -3056,7 +3164,7 @@ actor ChatStore {
         // FULL: unfiles every session that was in the deleted folder.
         invalidateSessionListCache()
         var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "UPDATE sessions SET folder_id = NULL WHERE folder_id = ?", -1, &stmt, nil) == SQLITE_OK {
+        if sqlite3_prepare_v2(db, "UPDATE sessions SET folder_id = NULL, folder_source = NULL WHERE folder_id = ?", -1, &stmt, nil) == SQLITE_OK {
             sqlite3_bind_text(stmt, 1, (id as NSString).utf8String, -1, nil)
             sqlite3_step(stmt)
         }
@@ -3351,12 +3459,22 @@ actor ChatStore {
 
         let sql = "DELETE FROM sessions WHERE id = ?"
         var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(stmt, 1, (id as NSString).utf8String, -1, nil)
-            sqlite3_step(stmt)
+        var removed = false
+        if let db, sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            removed = id.withCString { value in
+                guard sqlite3_bind_text(stmt, 1, value, -1, nil) == SQLITE_OK else { return false }
+                let done = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
+                sqlite3_clear_bindings(stmt)
+                return done
+            }
         }
-        sqlite3_finalize(stmt)
-        // Clean up per-session etag cache
+        let finalized = sqlite3_finalize(stmt) == SQLITE_OK
+        // Never treat failed reads or an outer transaction as proof of a
+        // committed delete. A rolled-back session must retain its history.
+        if let db, removed, finalized, sqlite3_get_autocommit(db) != 0 {
+            Task { @MainActor in HelperRunLedger.shared.removeDeletedSession(id) }
+        }
+
         if #available(iOS 17.0, *) {
             Task { @MainActor in CloudSyncEngine.shared.removeSessionCache(id) }
         }
@@ -3840,45 +3958,7 @@ actor ChatStore {
             logger.info("[ChatStore.loadMessages] \(sessionId) — \(messages.count) messages in \(String(format: "%.1f", totalElapsed))ms (JSON decode: \(String(format: "%.1f", jsonElapsed))ms, SQL+IO: \(String(format: "%.1f", totalElapsed - jsonElapsed))ms)")
         }
 
-        // DIAG: Detect sortOrder anomalies (duplicates, gaps). Small cost — O(n) scan.
-        // loadMessages doesn't populate sortOrder on RawMessage, so re-query it.
-        var sortOrders: [Int] = []
-        let soSql = "SELECT sort_order FROM messages WHERE session_id = ? ORDER BY sort_order ASC, created_at ASC, id ASC"
-        var soStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, soSql, -1, &soStmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(soStmt, 1, (sessionId as NSString).utf8String, -1, nil)
-            while sqlite3_step(soStmt) == SQLITE_ROW {
-                sortOrders.append(Int(sqlite3_column_int64(soStmt, 0)))
-            }
-        }
-        sqlite3_finalize(soStmt)
-        if !sortOrders.isEmpty {
-            let uniq = Set(sortOrders)
-            let dupCount = sortOrders.count - uniq.count
-            let minSo = sortOrders.first!
-            let maxSo = sortOrders.last!
-            let expectedIfDense = maxSo - minSo + 1
-            let gaps = expectedIfDense - sortOrders.count
-            if dupCount > 0 || gaps > 0 {
-                // Count duplicates per sortOrder value
-                var counts: [Int: Int] = [:]
-                for so in sortOrders { counts[so, default: 0] += 1 }
-                let dupSamples = counts.filter { $0.value > 1 }.sorted(by: { $0.key < $1.key }).prefix(20)
-                let dupStr = dupSamples.map { "\($0.key)×\($0.value)" }.joined(separator: ",")
-                logger.error("[SortOrder] ANOMALY sid=\(sessionId.prefix(8)) count=\(sortOrders.count) uniq=\(uniq.count) dup=\(dupCount) min=\(minSo) max=\(maxSo) gaps=\(gaps)")
-                logger.error("[SortOrder] duplicates (first 20): \(dupStr)")
-                // Dump first 15 and last 5 sortOrder values to see structure
-                let headSO = sortOrders.prefix(15).map(String.init).joined(separator: ",")
-                let tailSO = sortOrders.suffix(5).map(String.init).joined(separator: ",")
-                logger.error("[SortOrder] head 15: \(headSO)")
-                logger.error("[SortOrder] tail 5:  \(tailSO)")
-            }
-            // The healthy branch used to log an "[SortOrder] OK …" line on every
-            // loadMessages — 6,628 lines in a single day (2026-08-11), the
-            // largest single source of log noise. The ANOMALY branch above is
-            // what carries signal: duplicates and gaps are real data problems.
-        }
-
+        // Duplicate ranks are diagnosed on open. Pruning and deletion can leave valid gaps.
         return messages
     }
 
@@ -3913,52 +3993,70 @@ actor ChatStore {
     /// tail's own timestamp is the real entry time and is already in the row we
     /// read, so recovering it costs one extra column, not another query.
     func interruptedSessionsWithTailDate() -> [String: Date] {
-        // Last row per session = the message with the maximum (sort_order,
-        // created_at, id) ordering used everywhere else. Correlated subquery on
-        // sort_order is enough in practice; ties are vanishingly rare and a
-        // mis-pick there only changes a transient badge, never data.
+        guard let rows = readInterruptedTails() else { return [:] }
+        return Self.classifyTails(rows)
+    }
+
+    // The DB actor only copies one raw tail per session. Decode outside the actor
+    // so tags, folders and message requests don't queue behind bulk JSON work.
+    private struct TailSnapshot: Sendable {
+        let sessionID: String
+        let role: String
+        let parts: Data
+        let createdAt: Double
+    }
+
+    private func readInterruptedTails() -> [TailSnapshot]? {
+        // Walk the covering session index once, not the full payload table with
+        // a correlated MAX per message. Retain tails even during a partial restore.
         let sql = """
             SELECT m.session_id, m.role, m.parts_json, m.created_at
-            FROM messages m
-            WHERE m.sort_order = (
-                SELECT MAX(m2.sort_order) FROM messages m2 WHERE m2.session_id = m.session_id
+            FROM (SELECT DISTINCT session_id FROM messages) AS s
+            CROSS JOIN messages AS m
+            WHERE m.rowid = (
+                SELECT t.rowid FROM messages AS t WHERE t.session_id = s.session_id
+                ORDER BY t.sort_order DESC, t.created_at DESC, t.id DESC LIMIT 1
             )
         """
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            let err = sqlite3_errmsg(db).map { String(cString: $0) } ?? "unknown"
-            logger.error("[ChatStore.interruptedSessionIds] prepare failed: \(err)")
-            return [:]
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        var rows = [TailSnapshot]()
+        var status = sqlite3_step(stmt)
+        while status == SQLITE_ROW {
+            guard let sid = sqlite3_column_text(stmt, 0), let role = sqlite3_column_text(stmt, 1),
+                  let json = sqlite3_column_text(stmt, 2) else { return nil }
+            rows.append(TailSnapshot(sessionID: String(cString: sid), role: String(cString: role),
+                                     parts: Data(bytes: json, count: Int(sqlite3_column_bytes(stmt, 2))),
+                                     createdAt: sqlite3_column_double(stmt, 3)))
+            status = sqlite3_step(stmt)
         }
+        return status == SQLITE_DONE ? rows : nil
+    }
 
-        var result: [String: Date] = [:]
-        // A session can have >1 row sharing the max sort_order (tie); take the
-        // last one seen, mirroring the ASC ordering's final element.
-        var lastBySession: [String: (role: MessageRole, parts: [ContentPart], createdAt: Double)] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let sid = String(cString: sqlite3_column_text(stmt, 0))
-            let roleStr = String(cString: sqlite3_column_text(stmt, 1))
-            let partsStr = String(cString: sqlite3_column_text(stmt, 2))
-            let createdAt = sqlite3_column_double(stmt, 3)
-            guard let role = MessageRole(rawValue: roleStr) else { continue }
-            let parts: [ContentPart] = partsStr.data(using: .utf8)
-                .flatMap { try? JSONDecoder().decode([ContentPart].self, from: $0) } ?? []
-            lastBySession[sid] = (role, parts, createdAt)
-        }
-
-        for (sid, entry) in lastBySession {
-            if Self.isInterruptedTail(role: entry.role, parts: entry.parts) {
-                // created_at of 0 (or a garbage row) would read as 1970 and make
-                // the badge permanently stale rather than permanently fresh —
-                // the safe direction, but still wrong, so fall back to "now" and
-                // let the normal window govern it.
-                result[sid] = entry.createdAt > 0
-                    ? Date(timeIntervalSince1970: entry.createdAt)
-                    : Date()
+    private static func classifyTails(_ rows: [TailSnapshot]) -> [String: Date] {
+        var result = [String: Date]()
+        let decoder = JSONDecoder()
+        for row in rows {
+            guard let role = MessageRole(rawValue: row.role), role == .user || role == .assistant else { continue }
+            let parts = (try? decoder.decode([ContentPart].self, from: row.parts)) ?? []
+            if isInterruptedTail(role: role, parts: parts) {
+                result[row.sessionID] = row.createdAt > 0 ? Date(timeIntervalSince1970: row.createdAt) : Date()
             }
         }
-        logger.info("[ChatStore.interruptedSessionIds] scanned \(lastBySession.count) sessions → \(result.count) interrupted")
+        return result
+    }
+
+    func foregroundInterruptions(requestedAt: TimeInterval) async -> [String: Date]? {
+        let began = ProcessInfo.processInfo.systemUptime
+        guard let rows = readInterruptedTails() else {
+            logger.warning("[ChatStore.interruptedSessionIds] query failed; keeping existing badges")
+            return nil
+        }
+        let copied = ProcessInfo.processInfo.systemUptime
+        let result = await Task.detached(priority: .utility) { Self.classifyTails(rows) }.value
+        let elapsed = ProcessInfo.processInfo.systemUptime - copied
+        logger.info("[ChatStore.interruptedSessionIds] scanned \(rows.count) sessions → \(result.count) interrupted waitMs=\(Int((began-requestedAt)*1000)) sqlMs=\(Int((copied-began)*1000)) decodeAndResumeMs=\(Int(elapsed*1000))")
         return result
     }
 
@@ -5060,20 +5158,14 @@ actor ChatStore {
         sqlite3_finalize(mStmt)
         if hasLegacyMarker { return true }
 
-        // 3. rank inversion: dense 0..n-1 expected by canonical (created_at, id) order.
-        // Catches the case where a remote merge inserted with a hint integer that
-        // didn't match local rank (legacy data from pre-fix builds), or where any
-        // other pathway left holes/out-of-order rows.
-        let invSql = """
-            SELECT 1 FROM (
-              SELECT sort_order,
-                     ROW_NUMBER() OVER (ORDER BY created_at ASC, id ASC) - 1 AS expected
-              FROM messages WHERE session_id = ?
-            ) WHERE sort_order != expected LIMIT 1
-        """
+        // 3. rank inversion: sort_order disagrees with the canonical (created_at, id)
+        // order. Catches the case where a remote merge inserted with a hint integer
+        // that didn't match local rank (legacy data from pre-fix builds), or any
+        // other pathway that left out-of-order rows. Gaps are NOT an anomaly — see
+        // SessionOrderRules.inversionProbeSQL for why.
         var invStmt: OpaquePointer?
         var hasInversion = false
-        if sqlite3_prepare_v2(db, invSql, -1, &invStmt, nil) == SQLITE_OK {
+        if sqlite3_prepare_v2(db, SessionOrderRules.inversionProbeSQL, -1, &invStmt, nil) == SQLITE_OK {
             sqlite3_bind_text(invStmt, 1, (sessionId as NSString).utf8String, -1, nil)
             hasInversion = sqlite3_step(invStmt) == SQLITE_ROW
         }
@@ -5084,6 +5176,10 @@ actor ChatStore {
     /// Perform a session repair: rewrite sort_orders to a stable dense sequence and
     /// upgrade legacy compact markers (nil first_kept_message_id) by looking up the
     /// corresponding row via legacy firstKeptSortOrder.
+    ///
+    /// The dense sequence ends at the session's current maximum sort_order (or
+    /// n-1 if that is larger), never below it: see
+    /// SessionOrderRules.repairBaseSortOrder for why it must not move down.
     ///
     /// Safe to call unconditionally — no-op if session is already healthy.
     /// Wraps everything in a single transaction.
@@ -5097,9 +5193,9 @@ actor ChatStore {
         exec("BEGIN TRANSACTION")
 
         // Step 1: reload messages by a stable composite key to drive sortOrder rewrite.
-        // Order by (created_at, id) ignoring the current sort_order entirely — this gives
-        // us a canonical sequence independent of any existing duplicates.
-        let selectSql = "SELECT id, sort_order FROM messages WHERE session_id = ? ORDER BY created_at ASC, id ASC"
+        // Canonical order is created_at first; see SessionOrderRules.repairSelectSQL for
+        // why ties go to the current sort_order before the id.
+        let selectSql = SessionOrderRules.repairSelectSQL
         var rows: [(id: String, oldSortOrder: Int)] = []
         var selStmt: OpaquePointer?
         if sqlite3_prepare_v2(db, selectSql, -1, &selStmt, nil) == SQLITE_OK {
@@ -5113,35 +5209,35 @@ actor ChatStore {
         sqlite3_finalize(selStmt)
 
         // Step 2: compute new sortOrders and update any that changed.
-        // We assign 0..n-1 dense, using the canonical (created_at, id) order.
+        // We assign base..base+n-1 dense, using the canonical (created_at, id) order.
+        let base = SessionOrderRules.repairBaseSortOrder(
+            rowCount: rows.count, oldMaxSortOrder: rows.map(\.oldSortOrder).max() ?? -1)
         let updateSql = "UPDATE messages SET sort_order = ? WHERE id = ?"
         var updStmt: OpaquePointer?
         if sqlite3_prepare_v2(db, updateSql, -1, &updStmt, nil) == SQLITE_OK {
-            for (newSO, row) in rows.enumerated() where row.oldSortOrder != newSO {
+            for (idx, row) in rows.enumerated() where row.oldSortOrder != base + idx {
+                let newSO = base + idx
                 sqlite3_reset(updStmt)
-                sqlite3_bind_int(updStmt, 1, Int32(newSO))
+                sqlite3_bind_int64(updStmt, 1, Int64(newSO))
                 sqlite3_bind_text(updStmt, 2, (row.id as NSString).utf8String, -1, nil)
                 sqlite3_step(updStmt)
                 report.sortOrderFixed += 1
             }
         }
         sqlite3_finalize(updStmt)
-        // sort_order is also the preview's cursor. Recompute in this same
-        // transaction so later appends never compete with a pre-repair rank.
-        if report.sortOrderFixed > 0 { recomputeStoredPreview(sessionId: sessionId) }
 
         // Step 3: upgrade legacy markers. Build a (oldSortOrder -> id) map first, then
         // find each nil-firstKeptMessageId marker and fill it in using firstKeptSortOrder.
         // NOTE: this lookup uses the NEW sortOrder (we just rewrote it), so we build
         // the map from the rewritten enumeration.
         var newSoToId: [Int: String] = [:]
-        for (newSO, row) in rows.enumerated() { newSoToId[newSO] = row.id }
+        for (idx, row) in rows.enumerated() { newSoToId[base + idx] = row.id }
         // But legacy markers were written with OLD sortOrders. If rewrites happened,
         // the legacy firstKeptSortOrder may no longer point to anything sensible.
         // Strategy: try (a) newSO map, then (b) find old row whose OLD sort_order == legacy value.
         // Because step 2 just changed the sort_orders, approach (b) needs to query the
         // pre-update state — but we've already committed in memory. Instead, use the
-        // original `rows` list: row index i now corresponds to new sort_order i. Find
+        // original `rows` list: row index i now corresponds to new sort_order base+i. Find
         // any row where row.oldSortOrder == legacy value as a second-chance lookup.
         var oldSoToId: [Int: String] = [:]
         for row in rows { oldSoToId[row.oldSortOrder] = row.id }  // last write wins on dup
@@ -5185,18 +5281,51 @@ actor ChatStore {
 
         exec("COMMIT")
 
+        // The list preview remembers the sort_order of the message it shows and
+        // only ever moves forward (updateStoredPreview). Rows just moved, so
+        // re-derive it from the rows rather than leave it pointing at a stale
+        // position.
+        if report.sortOrderFixed > 0 {
+            recomputeStoredPreview(sessionId: sessionId)
+        }
+
         if report.hadAnomaly {
-            logger.warning("[Repair] session=\(sessionId.prefix(8)) sortOrderFixed=\(report.sortOrderFixed) markersUpgraded=\(report.markersUpgraded) totalRows=\(rows.count)")
+            logger.warning("[Repair] session=\(sessionId.prefix(8)) sortOrderFixed=\(report.sortOrderFixed) markersUpgraded=\(report.markersUpgraded) totalRows=\(rows.count) base=\(base)")
         }
         return report
     }
 
     /// Cheap-check-then-repair. Safe to call on every session open; the check
     /// is a single SQL per session.
+    ///
+    /// Also heals a list preview left frozen by an older build, whose repair
+    /// renumbered pruned sessions down to 0..n-1 without touching the stored
+    /// preview: its preview_sort_order then sat above every row, so no later
+    /// message could replace it (FD704863, 2026-10-04: the list kept showing an
+    /// 11:50 reply while the chat had moved on to 12:35).
     @discardableResult
     func repairSessionIfNeeded(sessionId: String) -> RepairReport {
+        if storedPreviewIsStale(sessionId: sessionId) {
+            logger.warning("[Repair] session=\(sessionId.prefix(8)) stored preview points past the last message — recomputing")
+            // PER-SESSION: rewrites this session's preview columns only.
+            invalidateSessionListCache(sessionId: sessionId)
+            recomputeStoredPreview(sessionId: sessionId)
+        }
         guard sessionNeedsRepair(sessionId: sessionId) else { return RepairReport() }
         return repairSession(sessionId: sessionId)
+    }
+
+    /// True when the session's stored preview_sort_order is above its highest
+    /// message sort_order — a position no message holds any more.
+    private func storedPreviewIsStale(sessionId: String) -> Bool {
+        var stmt: OpaquePointer?
+        var stale = false
+        if sqlite3_prepare_v2(db, SessionOrderRules.stalePreviewProbeSQL, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (sessionId as NSString).utf8String, -1, nil)
+            stale = sqlite3_step(stmt) == SQLITE_ROW
+        }
+        sqlite3_finalize(stmt)
+        return stale
     }
 
     /// Read a CompactMarker from a prepared statement at current row.
@@ -6083,7 +6212,8 @@ extension RawMessage {
                 latestContextTokens: usage.latestContextTokens ?? 0,
                 estimatedRequestTokens: usage.estimatedRequestTokens ?? 0,
                 estimatedFixedTokens: usage.estimatedFixedTokens ?? 0,
-                calibrationModelId: usage.calibrationModelId
+                calibrationModelId: usage.calibrationModelId,
+                estimatorVersion: usage.estimatorVersion
             )
             // [T-usage-capsule-time] Restore the completion clock from the row
             // rather than stamping Date() here — this runs on RELOAD, so a
@@ -7387,6 +7517,44 @@ extension ChatStore {
         sqlite3_finalize(stmt)
     }
 
+    private func reconcileFolderSource(
+        sessionId: String, folderBefore: String?, existedBefore: Bool,
+        remoteFolderId: String?, remoteHasFolderField: Bool,
+        remoteFolderSource: String?, remoteHasFolderSourceField: Bool, remoteIsNewer: Bool
+    ) {
+        var folderNow: String?
+        var sourceNow: String?
+        var found = false
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT folder_id, folder_source FROM sessions WHERE id = ?", -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (sessionId as NSString).utf8String, -1, nil)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                found = true
+                folderNow = sqlite3_column_text(stmt, 0).map { String(cString: $0) }
+                sourceNow = sqlite3_column_text(stmt, 1).map { String(cString: $0) }
+            }
+        }
+        sqlite3_finalize(stmt)
+        guard found else { return }
+        let wanted = FolderSourceMerge.resolve(
+            folderBefore: existedBefore ? folderBefore : nil, folderNow: folderNow, sourceNow: sourceNow,
+            remoteFolderId: remoteHasFolderField ? remoteFolderId : nil,
+            remoteSource: remoteHasFolderSourceField ? remoteFolderSource : nil,
+            remoteHasSource: remoteHasFolderSourceField)
+        guard wanted != sourceNow else { return }
+        if !remoteIsNewer, folderBefore == folderNow, sourceNow == FolderSource.manual,
+           wanted == FolderSource.auto { return }
+        stmt = nil
+        if sqlite3_prepare_v2(db, "UPDATE sessions SET folder_source = ? WHERE id = ?", -1, &stmt, nil) == SQLITE_OK {
+            bindOptionalText(stmt, index: 1, value: wanted)
+            sqlite3_bind_text(stmt, 2, (sessionId as NSString).utf8String, -1, nil)
+            if sqlite3_step(stmt) == SQLITE_DONE, sqlite3_changes(db) == 1 {
+                NotificationCenter.default.post(name: .sessionDidUpdate, object: sessionId)
+            }
+        }
+        sqlite3_finalize(stmt)
+    }
+
     /// Merge a remote session into local sessions table (last-write-wins).
     /// If local doesn't have this session → insert with remote_origin_device_id.
     /// If local has it but remote updated_at is newer → update title/category/updated_at.
@@ -7400,6 +7568,7 @@ extension ChatStore {
     ///   sending an explicit nil means "ungrouped on that device" and, when
     ///   remote is newer, that wins (folder_id rides the session's LWW).
     func mergeRemoteSession(_ session: ChatSession, fromDeviceId: String, memoryEnabled: Bool = true, modelBinding: String? = nil, remotePinnedAtRaw: Date? = nil, remoteFolderId: String? = nil, remoteHasFolderField: Bool = false,
+                            remoteFolderSource: String? = nil, remoteHasFolderSourceField: Bool = false,
                             remoteParentSessionId: String? = nil, remoteParentToolUseId: String? = nil, remoteHasParentField: Bool = false) {
         // FULL: a remote session may be one this device has never seen, so it
         // can ADD a row to the set — the incremental patch cannot express that.
@@ -7440,6 +7609,13 @@ extension ChatStore {
         sqlite3_finalize(checkStmt)
 
         let remoteUpdated = session.updatedAt.timeIntervalSince1970
+        defer {
+            reconcileFolderSource(
+                sessionId: session.id, folderBefore: localFolderId, existedBefore: localUpdatedAt != nil,
+                remoteFolderId: remoteFolderId, remoteHasFolderField: remoteHasFolderField,
+                remoteFolderSource: remoteFolderSource, remoteHasFolderSourceField: remoteHasFolderSourceField,
+                remoteIsNewer: localUpdatedAt.map { remoteUpdated > $0 } ?? true)
+        }
 
         // Resolve pinned_at merge:
         // - remotePinnedAtRaw == nil → old device, don't touch local pin state
@@ -7480,7 +7656,7 @@ extension ChatStore {
                 // the field — an old build's record omitting it must not wipe
                 // a local folder assignment (same tolerance pinnedAt got).
                 let sql = remoteHasFolderField
-                    ? "UPDATE sessions SET title = ?, category = ?, updated_at = ?, memory_enabled = ?, model_binding = ?, pinned_at = ?, folder_id = ? WHERE id = ?"
+                    ? "UPDATE sessions SET title = ?, category = ?, updated_at = ?, memory_enabled = ?, model_binding = ?, pinned_at = ?, folder_id = ?7, folder_source = CASE WHEN folder_id = ?7 THEN folder_source END WHERE id = ?8"
                     : "UPDATE sessions SET title = ?, category = ?, updated_at = ?, memory_enabled = ?, model_binding = ?, pinned_at = ? WHERE id = ?"
                 var stmt: OpaquePointer?
                 if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
@@ -7534,7 +7710,7 @@ extension ChatStore {
                 // does not propagate; the dissolve path is unaffected since
                 // it also ships a FolderV2 tombstone that clears members.
                 if remoteHasFolderField, localFolderId == nil, let remoteFid = remoteFolderId {
-                    let fSql = "UPDATE sessions SET folder_id = ? WHERE id = ? AND folder_id IS NULL"
+                    let fSql = "UPDATE sessions SET folder_id = ?, folder_source = NULL WHERE id = ? AND folder_id IS NULL"
                     var fStmt: OpaquePointer?
                     if sqlite3_prepare_v2(db, fSql, -1, &fStmt, nil) == SQLITE_OK {
                         sqlite3_bind_text(fStmt, 1, (remoteFid as NSString).utf8String, -1, nil)
@@ -8592,7 +8768,7 @@ extension ChatStore {
             let sql = """
                 UPDATE sessions SET title = ?, category = ?, model_id = ?, updated_at = ?,
                                     memory_enabled = ?, model_binding = ?, pinned_at = ?, folder_id = ?,
-                                    parent_session_id = ?, parent_tool_use_id = ?
+                                    parent_session_id = ?, parent_tool_use_id = ?, folder_source = ?
                 WHERE id = ?
                 """
             var up: OpaquePointer?
@@ -8608,7 +8784,8 @@ extension ChatStore {
                 bindText(up, 8, session.folderId)
                 bindText(up, 9, session.parentSessionId)
                 bindText(up, 10, session.parentToolUseId)
-                sqlite3_bind_text(up, 11, (session.id as NSString).utf8String, -1, nil)
+                bindText(up, 11, session.folderId == nil ? nil : FolderSource.normalized(session.folderSource))
+                sqlite3_bind_text(up, 12, (session.id as NSString).utf8String, -1, nil)
                 sqlite3_step(up)
             }
             sqlite3_finalize(up)
@@ -8620,8 +8797,8 @@ extension ChatStore {
         let sql = """
             INSERT INTO sessions (id, title, category, model_id, created_at, updated_at,
                                   memory_enabled, model_binding, pinned_at, folder_id,
-                                  parent_session_id, parent_tool_use_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  parent_session_id, parent_tool_use_id, folder_source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
         var ins: OpaquePointer?
         if sqlite3_prepare_v2(db, sql, -1, &ins, nil) == SQLITE_OK {
@@ -8638,6 +8815,7 @@ extension ChatStore {
             bindText(ins, 10, session.folderId)
             bindText(ins, 11, session.parentSessionId)
             bindText(ins, 12, session.parentToolUseId)
+            bindText(ins, 13, session.folderId == nil ? nil : FolderSource.normalized(session.folderSource))
             sqlite3_step(ins)
         }
         sqlite3_finalize(ins)
@@ -8782,6 +8960,47 @@ extension ChatStore {
         SessionActivityTracker.isActiveThreadSafe(sessionId)
     }
 
+    /// Every persisted scheduled fire across sessions, verified by parsing the
+    /// callback envelope after the SQLite LIKE prefilter. This keeps a detail
+    /// page from treating another job whose UUID merely shares a substring as
+    /// part of the current task's history.
+    func scheduledFireMessages(jobId: String, limit: Int = 500)
+        -> [(sessionId: String, messageId: String, createdAt: Date, text: String)] {
+        guard !jobId.isEmpty else { return [] }
+        let sql = """
+            SELECT session_id, id, created_at, parts_json FROM messages
+            WHERE role = 'user' AND parts_json LIKE ? AND parts_json LIKE ?
+            ORDER BY created_at DESC LIMIT ?
+            """
+        var stmt: OpaquePointer?
+        var out: [(sessionId: String, messageId: String, createdAt: Date, text: String)] = []
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            sqlite3_finalize(stmt)
+            return []
+        }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(stmt, 1, "%agent_callback%", -1, transient)
+        sqlite3_bind_text(stmt, 2, "%\(jobId)%", -1, transient)
+        sqlite3_bind_int(stmt, 3, Int32(max(1, min(limit, 5000))))
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let sid = sqlite3_column_text(stmt, 0).map({ String(cString: $0) }),
+                  let mid = sqlite3_column_text(stmt, 1).map({ String(cString: $0) }),
+                  let json = sqlite3_column_text(stmt, 3).map({ String(cString: $0) }),
+                  let data = json.data(using: .utf8),
+                  let parts = try? JSONDecoder().decode([ContentPart].self, from: data) else { continue }
+            let text = parts.compactMap { part -> String? in
+                if case .text(let value) = part { return value }
+                return nil
+            }.joined(separator: "\n")
+            guard let callback = AgentCallback.parse(text),
+                  callback.kind == .scheduled, callback.jobId == jobId else { continue }
+            let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
+            out.append((sid, mid, createdAt, text))
+        }
+        sqlite3_finalize(stmt)
+        return out
+    }
+
     // MARK: - Helpers
 
     private func bindText(_ stmt: OpaquePointer?, _ idx: Int32, _ value: String?) {
@@ -8807,4 +9026,420 @@ private func extractStringParam(_ key: String, from json: String) -> String {
         return ""
     }
     return value
+}
+
+// BEGIN SessionOrderRules (1.16; retained offsets are normal after pruning)
+enum SessionOrderRules {
+    /// Returns a row iff some message's position by sort_order differs from
+    /// its position in the canonical (created_at, id) order - the order every
+    /// writer keeps (local appends get created_at at persist time; remote
+    /// merges are slotted by (created_at, id) rank). Gaps are not an anomaly:
+    /// pruning and tail deletes leave them, and nothing depends on sort_orders
+    /// being dense or starting at 0. Bind 1: session_id.
+    ///
+    /// [FIX-261105-09] Equal created_at values tie-break on sort_order, then
+    /// id. With id alone, rows that share a time (a backup restores whole
+    /// seconds; a same-second user, toolUse, toolResult, reply turn is common)
+    /// were reported as inverted and renumbered in random-UUID order, which
+    /// put a tool result before its call. sort_order is the order they were
+    /// written in, so it is the right tie-break; a real time inversion is
+    /// still found.
+    static let inversionProbeSQL = """
+        SELECT 1 FROM (
+          SELECT ROW_NUMBER() OVER (ORDER BY sort_order ASC, created_at ASC, id ASC) AS by_sort,
+                 ROW_NUMBER() OVER (ORDER BY created_at ASC, sort_order ASC, id ASC) AS by_time
+          FROM messages WHERE session_id = ?
+        ) WHERE by_sort != by_time LIMIT 1
+        """
+
+    /// repairSession's canonical order: the same key as inversionProbeSQL's
+    /// by_time, so a repair leaves nothing for the probe to find. Bind 1:
+    /// session_id.
+    static let repairSelectSQL =
+        "SELECT id, sort_order FROM messages WHERE session_id = ? ORDER BY created_at ASC, sort_order ASC, id ASC"
+
+    /// First sort_order a repair assigns. Rows are renumbered densely in
+    /// canonical order so they END at the old maximum (or at n-1 when
+    /// duplicates left the maximum below that), never below it: sort_orders
+    /// only ever grow, so the stored preview position, a view model's reload
+    /// baseline and sort_orders already sent to iCloud stay valid.
+    static func repairBaseSortOrder(rowCount: Int, oldMaxSortOrder: Int) -> Int {
+        max(0, oldMaxSortOrder - (rowCount - 1))
+    }
+
+    static let stalePreviewProbeSQL = """
+        SELECT 1 FROM sessions s
+         WHERE s.id = ?1
+           AND s.preview_sort_order > (SELECT MAX(m.sort_order) FROM messages m WHERE m.session_id = ?1)
+        """
+}
+// END SessionOrderRules
+
+// MARK: - 1.16 chat list and move picker search (independent of CLI filters)
+enum SearchKeywords {
+    /// Keywords past this many are ignored: each one adds a LIKE per message.
+    static let maxTerms = 10
+
+    /// The keywords of `query`: split on any whitespace (runs of it, tabs,
+    /// newlines, the full-width space), empties dropped, a keyword repeated
+    /// in another letter case kept once. Empty for a blank query.
+    static func terms(_ query: String) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for piece in query.split(whereSeparator: \.isWhitespace) {
+            let term = String(piece)
+            guard seen.insert(term.lowercased()).inserted else { continue }
+            out.append(term)
+            if out.count == maxTerms { break }
+        }
+        return out
+    }
+
+    /// `%term%` for LIKE ... ESCAPE '\': `%` and `_` in the keyword are
+    /// matched as themselves, not as wildcards ("100%" used to match
+    /// "1000 items", "a_b" matched "axb").
+    static func likePattern(_ term: String) -> String {
+        var escaped = ""
+        for ch in term {
+            if ch == "\\" || ch == "%" || ch == "_" { escaped.append("\\") }
+            escaped.append(ch)
+        }
+        return "%\(escaped)%"
+    }
+
+    /// `(column LIKE ?1 ESCAPE '\' OR column LIKE ?2 ESCAPE '\' ...)`: the
+    /// column holds any of the `termCount` patterns bound to ?1...?n.
+    static func anyLike(_ column: String, termCount: Int) -> String {
+        "(" + (1...max(1, termCount)).map { "\(column) LIKE ?\($0) ESCAPE '\\'" }.joined(separator: " OR ") + ")"
+    }
+
+    // [T-search-visible-only] SQL condition: message `m` holds one of the
+    // patterns in a field the user can see - a text part, a tool call's input
+    // or a tool's output. `parts_json LIKE` alone also matched opaque fields
+    // (tool-call ids, Gemini thought signatures - random base64 in which a
+    // short case-insensitive keyword like "gpt" turns up by chance), listing
+    // sessions that never mention the keyword. The plain LIKE stays first as
+    // the cheap prefilter; json_each only runs on its survivors.
+    static func visibleHitClause(termCount n: Int) -> String {
+        """
+        \(anyLike("m.parts_json", termCount: n)) AND EXISTS (
+            SELECT 1 FROM json_each(CASE WHEN json_valid(m.parts_json) THEN m.parts_json ELSE '[]' END) p
+            WHERE (json_extract(CASE WHEN p.type = 'object' THEN p.value ELSE '{}' END, '$.type') = 'text' AND \(anyLike("json_extract(CASE WHEN p.type = 'object' THEN p.value ELSE '{}' END, '$.value')", termCount: n)))
+               OR (json_extract(CASE WHEN p.type = 'object' THEN p.value ELSE '{}' END, '$.type') = 'toolUse' AND \(anyLike("json_extract(CASE WHEN p.type = 'object' THEN p.value ELSE '{}' END, '$.value.input')", termCount: n)))
+               OR (json_extract(CASE WHEN p.type = 'object' THEN p.value ELSE '{}' END, '$.type') = 'toolResult' AND \(anyLike("json_extract(CASE WHEN p.type = 'object' THEN p.value ELSE '{}' END, '$.value.output')", termCount: n))))
+        """
+    }
+
+    // [T-search-visible-only] Sessions whose title matches, or holding a
+    // message that shows a keyword in a visible field, with the newest such
+    // message (SQLite's bare column beside MAX() is that row's).
+    static func visibleSQL(termCount n: Int) -> String {
+        """
+        WITH newest AS (
+            SELECT m.session_id, m.parts_json, MAX(m.sort_order)
+            FROM messages m
+            WHERE \(visibleHitClause(termCount: n))
+            GROUP BY m.session_id)
+        SELECT s.id, s.title, s.model_id, s.created_at, s.updated_at, s.category, n.parts_json
+        FROM sessions s
+        LEFT JOIN newest n ON n.session_id = s.id
+        WHERE s.parent_session_id IS NULL AND (\(anyLike("s.title", termCount: n)) OR n.session_id IS NOT NULL)
+        ORDER BY s.updated_at DESC
+        """
+    }
+
+    // Pre-JSON1 fallback: raw-JSON LIKE, as before. Rows it lists without a
+    // visible line are still dropped by the caller.
+    static func legacySQL(termCount n: Int) -> String {
+        """
+        SELECT DISTINCT s.id, s.title, s.model_id, s.created_at, s.updated_at, s.category,
+               (SELECT m2.parts_json FROM messages m2
+                WHERE m2.session_id = s.id AND \(anyLike("m2.parts_json", termCount: n))
+                ORDER BY m2.sort_order DESC LIMIT 1)
+        FROM sessions s
+        LEFT JOIN messages m ON m.session_id = s.id
+        WHERE s.parent_session_id IS NULL AND (\(anyLike("s.title", termCount: n)) OR \(anyLike("m.parts_json", termCount: n)))
+        GROUP BY s.id
+        ORDER BY s.updated_at DESC
+        """
+    }
+
+    /// The newest matching messages of one session (its id is bound after
+    /// the patterns, to ?n+1).
+    static func olderSQL(termCount n: Int, visibleOnly: Bool) -> String {
+        """
+        SELECT m.parts_json FROM messages m
+        WHERE m.session_id = ?\(n + 1) AND \(visibleOnly ? visibleHitClause(termCount: n) : anyLike("m.parts_json", termCount: n))
+        ORDER BY m.sort_order DESC LIMIT 20
+        """
+    }
+
+    /// The first keyword, in the order typed, that occurs in `text`, with
+    /// where it first occurs. Case-insensitive.
+    static func firstHit(in text: String, terms: [String]) -> (range: Range<String.Index>, term: String)? {
+        for term in terms where !term.isEmpty {
+            if let range = text.range(of: term, options: .caseInsensitive) { return (range, term) }
+        }
+        return nil
+    }
+
+    /// Every occurrence of every keyword in `text`, in text order, with
+    /// overlapping and touching occurrences joined ("gpt" and "gpt-5" in
+    /// "GPT-5" are one range). What a row highlights.
+    static func hitRanges(in text: String, terms: [String]) -> [Range<String.Index>] {
+        var found: [Range<String.Index>] = []
+        for term in terms where !term.isEmpty {
+            var from = text.startIndex
+            while from < text.endIndex,
+                  let range = text.range(of: term, options: .caseInsensitive, range: from..<text.endIndex) {
+                found.append(range)
+                from = range.upperBound > range.lowerBound ? range.upperBound : text.index(after: range.lowerBound)
+            }
+        }
+        found.sort { $0.lowerBound < $1.lowerBound }
+        var merged: [Range<String.Index>] = []
+        for range in found {
+            if let last = merged.last, range.lowerBound <= last.upperBound {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+            } else {
+                merged.append(range)
+            }
+        }
+        return merged
+    }
+}
+
+extension ChatStore {
+    /// Search sessions by keyword across title and message text content.
+    /// Returns matching sessions with the line of the newest matching message
+    /// that holds the keyword (if a message matched).
+    struct SearchResult {
+        let session: ChatSession
+        /// [T-search-hit-line] The line of the newest matching message that
+        /// holds the query, windowed around the hit (see searchHitLine), or
+        /// nil when no message shows the query (title-only match, or a hit
+        /// inside JSON structure the user never sees).
+        let matchSnippet: String?
+        /// Whether the title matched the query.
+        let titleMatched: Bool
+    }
+
+    // [T-search-hit-line] The line of `text` holding the first
+    // case-insensitive hit of a keyword, cut to at most `maxLength` characters
+    // that keep the hit visible: up to `lead` characters of context before
+    // it, the rest after, "…" marking every cut. nil when `text` contains
+    // none of `terms`. A search result shows THIS instead of the session's
+    // generic preview, so the user sees where the keyword was found.
+    // [T-search-multi-keyword] With several keywords the line is the one of
+    // the first keyword (in the order typed) that occurs at all; the row then
+    // highlights every keyword that falls inside the window.
+    static func searchHitLine(in text: String, terms: [String], maxLength: Int = 90, lead: Int = 18) -> String? {
+        guard let found = SearchKeywords.firstHit(in: text, terms: terms) else { return nil }
+        let hit = found.range
+        let q = found.term
+        let lineStart = text[..<hit.lowerBound].lastIndex(where: \.isNewline).map { text.index(after: $0) }
+            ?? text.startIndex
+        let lineEnd = text[hit.upperBound...].firstIndex(where: \.isNewline) ?? text.endIndex
+        let line = Array(text[lineStart..<lineEnd])
+        let hitStart = text.distance(from: lineStart, to: hit.lowerBound)
+        let hitLength = text.distance(from: hit.lowerBound, to: hit.upperBound)
+        var from = 0
+        var to = line.count
+        if line.count > maxLength {
+            // Always `lead` characters before the hit, even near the line's
+            // end: the row shows two lines, so a window that back-fills to
+            // maxLength before a late hit pushes the keyword out of view.
+            from = max(0, hitStart - lead)
+            to = min(line.count, max(from + maxLength, hitStart + hitLength))
+        }
+        var window = String(line[from..<to])
+        // Trim the window's own edge whitespace, but never into the hit.
+        let body = window.trimmingCharacters(in: .whitespaces)
+        if body.range(of: q, options: .caseInsensitive) != nil { window = body }
+        return (from > 0 ? "…" : "") + window + (to < line.count ? "…" : "")
+    }
+
+    /// [T-search-hit-line] The display line for a matched message: the first
+    /// hit in its visible text, then in its tool calls' inputs, then in their
+    /// outputs. Tool hits are prefixed with 🔧 (and the tool name where the
+    /// part carries it) so the user can tell a hit in a command or its
+    /// output from one in the conversation. Markdown syntax is stripped from
+    /// the line when that keeps a hit intact. nil when no part shows any
+    /// keyword — `parts_json LIKE` also matches JSON keys and escapes.
+    private func searchSnippet(fromPartsJSON json: String, terms: [String]) -> String? {
+        guard let data = json.data(using: .utf8),
+              let parts = try? JSONDecoder().decode([ContentPart].self, from: data) else { return nil }
+        func readable(_ line: String) -> String {
+            let plain = MarkdownStripper.plainText(line, inlinePassCap: MarkdownStripper.inlinePassCap)
+                .trimmingCharacters(in: .whitespaces)
+            return SearchKeywords.firstHit(in: plain, terms: terms) != nil ? plain : line
+        }
+        for part in parts {
+            guard case .text(var t) = part else { continue }
+            t = RawMessage.stripSystemReminders(t)
+            while let start = t.range(of: "<user-attached-files>") {
+                let endBound = t.range(of: "</user-attached-files>", range: start.upperBound..<t.endIndex)?.upperBound ?? t.endIndex
+                t = String(t[t.startIndex..<start.lowerBound] + t[endBound...])
+            }
+            t = RawMessage.stripAttachmentMarkers(t)
+            guard !RawMessage.isInternalBridgeText(t) else { continue }
+            if AgentCallback.isCallbackText(t) {
+                guard let callback = AgentCallback.parse(t) else { continue }
+                t = callback.title
+            }
+            if let line = Self.searchHitLine(in: t, terms: terms) {
+                // [FEAT-261019-05] A line from a code block is shown as written:
+                // stripping it alone would treat its "<br>" as prose.
+                if let hit = SearchKeywords.firstHit(in: t, terms: terms),
+                   MarkdownStripper.isInCodeBlock(t, byteOffset: t.utf8.distance(from: t.startIndex, to: hit.range.lowerBound)) {
+                    return line
+                }
+                return readable(line)
+            }
+        }
+        for part in parts {
+            guard case .toolUse(let tu) = part else { continue }
+            // Search the input's string values (what the tool card shows), so
+            // the line is real text rather than escaped JSON ("…\\n4. …");
+            // Search decoded values only. Do not surface serialized keys or credentials.
+            guard tu.name != "user_ask" else { continue }
+            for value in Self.toolInputStrings(tu.input) {
+                let text = RawMessage.stripSystemReminders(EnvVarRedactor.redactIfEnabled(value).0)
+                if let line = Self.searchHitLine(in: text, terms: terms) { return "🔧 \(tu.name): \(line)" }
+            }
+        }
+        for part in parts {
+            guard case .toolResult(let tr) = part else { continue }
+            let output = RawMessage.stripSystemReminders(EnvVarRedactor.redactIfEnabled(tr.output).0)
+            // Structured replies may include opaque details and internal ids.
+            let visible: [String]
+            if let first = output.first(where: { !$0.isWhitespace }), first == "{" || first == "[" {
+                visible = Self.toolInputStrings(output)
+            } else { visible = [output] }
+            guard let line = visible.lazy.compactMap({ Self.searchHitLine(in: $0, terms: terms) }).first else { continue }
+            return "🔧 \(line)"
+        }
+        return nil
+    }
+
+    /// [T-search-visible-only] The string values of a tool call's JSON input,
+    /// depth-first, keys in sorted order for determinism. Empty when the
+    /// input is not JSON.
+    static func toolInputStrings(_ input: String) -> [String] {
+        guard let data = input.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else { return [] }
+        var out: [String] = []
+        func walk(_ v: Any) {
+            if let s = v as? String { out.append(s) }
+            else if let a = v as? [Any] { a.forEach(walk) }
+            else if let d = v as? [String: Any] {
+                for k in d.keys.sorted() {
+                    let name = k.lowercased().filter { $0.isLetter }
+                    if ["password", "authorization", "cookie", "apikey", "privatekey", "secret", "token", "headers", "thoughtsignature", "tooluseid", "sessionid", "base64", "mediaref"].contains(where: { name.contains($0) }) { continue }
+                    if let x = d[k] { walk(x) }
+                }
+            }
+        }
+        walk(obj)
+        return out
+    }
+
+    /// [T-search-hit-line] When the newest matching message shows nothing
+    /// (its hit was in JSON structure), look further back through a few more
+    /// matching messages for a line that does.
+    private func olderSearchSnippet(sessionId: String, terms: [String], visibleOnly: Bool) -> String? {
+        let sql = SearchKeywords.olderSQL(termCount: terms.count, visibleOnly: visibleOnly)
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        Self.bindSearchPatterns(terms, to: stmt)
+        sqlite3_bind_text(stmt, Int32(terms.count + 1), sessionId, -1, Self.searchBindTransient)
+        var first = true
+        while !Task.isCancelled, sqlite3_step(stmt) == SQLITE_ROW {
+            // The newest one was already tried by the caller.
+            if first { first = false; continue }
+            guard let json = sqlite3_column_text(stmt, 0).map({ String(cString: $0) }) else { continue }
+            if let snippet = searchSnippet(fromPartsJSON: json, terms: terms) { return snippet }
+        }
+        return nil
+    }
+
+    // SQLITE_TRANSIENT: SQLite copies each pattern, so the temporary string
+    // backing it may go away before the statement steps.
+    private static let searchBindTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    /// [T-search-multi-keyword] Bind keyword k's LIKE pattern to ?k (1-based).
+    private static func bindSearchPatterns(_ terms: [String], to stmt: OpaquePointer?) {
+        for (i, term) in terms.enumerated() {
+            sqlite3_bind_text(stmt, Int32(i + 1), SearchKeywords.likePattern(term), -1, searchBindTransient)
+        }
+    }
+
+    func searchSessions(query: String, excluding excludedIds: Set<String>) -> [SearchResult] {
+        // [T-search-multi-keyword] Whitespace separates keywords; a session
+        // matching ANY of them is a result. Nothing but whitespace: no search.
+        let terms = SearchKeywords.terms(query)
+        guard !Task.isCancelled, !terms.isEmpty, !terms.contains(where: { $0.utf8.contains(0) }) else { return [] }
+        let visibleSQL = SearchKeywords.visibleSQL(termCount: terms.count)
+        let legacySQL = SearchKeywords.legacySQL(termCount: terms.count)
+        var stmt: OpaquePointer?
+        var results: [SearchResult] = []
+        var visibleOnly = true
+        if sqlite3_prepare_v2(db, visibleSQL, -1, &stmt, nil) != SQLITE_OK {
+            logger.warning("[Search] visible-field query unavailable (\(String(cString: sqlite3_errmsg(db)))) — raw-JSON fallback")
+            sqlite3_finalize(stmt)
+            stmt = nil
+            visibleOnly = false
+            guard sqlite3_prepare_v2(db, legacySQL, -1, &stmt, nil) == SQLITE_OK else {
+                sqlite3_finalize(stmt)
+                return []
+            }
+        }
+        Self.bindSearchPatterns(terms, to: stmt)
+
+        // [T-search-hit-line] Bound the look-further-back work: each attempt
+        // decodes up to 20 messages on this actor. Results are newest first,
+        // so the budget goes to the rows users see.
+        var fallbackBudget = 40
+        var dropped = 0
+        while !Task.isCancelled, sqlite3_step(stmt) == SQLITE_ROW {
+            let id = String(cString: sqlite3_column_text(stmt, 0))
+            guard !excludedIds.contains(id) else { continue }
+            let title = sqlite3_column_text(stmt, 1).map { String(cString: $0) }
+            let modelId = String(cString: sqlite3_column_text(stmt, 2))
+            let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3))
+            let updatedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
+            let category = sqlite3_column_text(stmt, 5).map { String(cString: $0) }
+            let matchedPartsJSON = sqlite3_column_text(stmt, 6).map { String(cString: $0) }
+
+            let titleMatched = title.map { SearchKeywords.firstHit(in: $0, terms: terms) != nil } ?? false
+            // [T-search-hit-line] The line that actually holds a keyword,
+            // not the matched message's generic preview (which often did
+            // not contain it, so nothing could be highlighted).
+            var snippet = matchedPartsJSON.flatMap { searchSnippet(fromPartsJSON: $0, terms: terms) }
+            if snippet == nil, matchedPartsJSON != nil, fallbackBudget > 0 {
+                fallbackBudget -= 1
+                snippet = olderSearchSnippet(sessionId: id, terms: terms, visibleOnly: visibleOnly)
+            }
+            // [T-search-visible-only] Every result must show why it is one:
+            // a highlighted title or a line holding a keyword. A session whose
+            // only hits are in text the user never sees (a <system-reminder>,
+            // an opaque field on the legacy path) is not a result.
+            guard titleMatched || snippet != nil else {
+                dropped += 1
+                continue
+            }
+
+            let session = ChatSession(
+                id: id, title: title, category: category, modelId: modelId,
+                createdAt: createdAt, updatedAt: updatedAt, lastMessage: snippet
+            )
+            results.append(SearchResult(session: session, matchSnippet: snippet, titleMatched: titleMatched))
+        }
+        sqlite3_finalize(stmt)
+        if dropped > 0 {
+            logger.info("[Search] dropped \(dropped) session(s) with no visible hit (visibleOnly=\(visibleOnly), budgetLeft=\(fallbackBudget))")
+        }
+        return results
+    }
 }

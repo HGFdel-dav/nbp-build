@@ -116,7 +116,7 @@ extension CacheAsyncHarness {
         let owner = fixtureOwner(instance, row: rowId, key: key)
         if let gate = await FixturePlan.shared.takeContext(rowId) { await gate.wait() }
         return Context(durableOwner: owner, rowId: rowId, root: instance.root, accountRoot: instance.root,
-                       key: key, token: nil, uid: nil, cookie: nil, owner: owner, isRelay: true, anthropic: false)
+                       key: key, token: nil, uid: nil, cookie: nil, owner: owner, isRelay: true, anthropic: false, vendor: nil)
     }
     static func collect(_ context: Context) async -> RelayQuotaProtocol.Snapshot {
         await FixturePlan.shared.didCollect(context.owner)

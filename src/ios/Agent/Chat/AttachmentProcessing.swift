@@ -360,24 +360,32 @@ struct ReadImageAnalysis: Sendable {
     let originalWidth: Int
     let originalHeight: Int
     let inference: Data
+    let mimeType: String
     let width: Int
     let height: Int
 }
 
 extension AttachmentImageCodec {
-    static func analyzeForRead(_ data: Data, maxEdge: Int = 2000) async -> ReadImageAnalysis? {
+    /// Never give undecodable bytes to a provider or guess the MIME type.
+    static func modelImage(_ data: Data, maxBytes: Int) async -> ModelImageGate.Result {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: ModelImageGate.prepare(data, maxBytes: maxBytes))
+            }
+        }
+    }
+
+    static func analyzeForRead(_ data: Data, maxBytes: Int) async -> ReadImageAnalysis? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let result: ReadImageAnalysis? = autoreleasepool {
                     guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary),
                           let (w, h) = pixelSize(source) else { return nil }
-                    let inference = jpeg(source, maxEdge: maxEdge, quality: 0.85)
-                        ?? encoded(data, maxEdge: maxEdge, quality: 0.85) ?? data
-                    let dims = (CGImageSourceCreateWithData(inference as CFData, sourceOptions as CFDictionary))
-                        .flatMap { pixelSize($0) } ?? (w, h)
+                    let image = ModelImageGate.prepare(data, maxBytes: maxBytes)
+                    guard let inference = image.data, let mime = image.mimeType else { return nil }
                     return ReadImageAnalysis(originalBytes: data.count,
-                                             originalWidth: w, originalHeight: h,
-                                             inference: inference, width: dims.0, height: dims.1)
+                        originalWidth: w, originalHeight: h, inference: inference, mimeType: mime,
+                        width: image.width, height: image.height)
                 }
                 continuation.resume(returning: result)
             }
@@ -449,31 +457,11 @@ enum AttachmentBatchProcessor {
                     guard attachment.kind == .image else { continue }
                     let image = autoreleasepool { () -> (Data, String)? in
                         guard batch.inlinedImages < inlineLimit,
-                              let source = CGImageSourceCreateWithURL(destination as CFURL, AttachmentImageCodec.sourceOptions as CFDictionary) else { return nil }
+                              let bytes = try? Data(contentsOf: destination, options: .mappedIfSafe) else { return nil }
                         let rawTarget = (perImageBase64Limit / 4) * 3
-                        let type = CGImageSourceGetType(source) as String?
-                        let originalMime: String?
-                        switch type {
-                        case UTType.jpeg.identifier: originalMime = "image/jpeg"
-                        case UTType.png.identifier: originalMime = "image/png"
-                        case UTType.gif.identifier: originalMime = "image/gif"
-                        case "org.webmproject.webp": originalMime = "image/webp"
-                        default: originalMime = nil
-                        }
-                        if let originalMime, let (w, h) = AttachmentImageCodec.pixelSize(source),
-                           max(w, h) <= 2000, fileSize <= rawTarget,
-                           let data = try? Data(contentsOf: destination, options: .mappedIfSafe) {
-                            return (data, originalMime)
-                        }
-                        let passes: [(Int, Double)] = [(2000, 0.85), (2000, 0.8), (1600, 0.75),
-                                                      (1280, 0.7), (1024, 0.65), (800, 0.55), (640, 0.45)]
-                        for (edge, quality) in passes {
-                            if let encoded = AttachmentImageCodec.jpeg(source, maxEdge: edge, quality: quality),
-                               encoded.count <= rawTarget {
-                                return (encoded, "image/jpeg")
-                            }
-                        }
-                        return nil
+                        let prepared = ModelImageGate.prepare(bytes, maxBytes: rawTarget)
+                        guard let data = prepared.data, let mime = prepared.mimeType else { return nil }
+                        return (data, mime)
                     }
                     try check()
                     if let (data, mime) = image {

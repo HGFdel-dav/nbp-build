@@ -138,6 +138,7 @@ struct BrowserManagementView: View {
                 }
         }
         .onAppear {
+            pool.reloadGlobalDefaultsForSettings()
             customUA = pool.customUserAgentString
         }
         .contextMenu (menuItems: {
@@ -171,6 +172,7 @@ struct BrowserManagementView: View {
             }
         }
         .onAppear {
+            pool.reloadGlobalDefaultsForSettings()
             if pool.customViewportWidth > 0 {
                 viewportWidthText = String(pool.customViewportWidth)
             }

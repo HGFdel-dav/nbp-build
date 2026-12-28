@@ -103,6 +103,7 @@ struct CollectionViewMessageListV3: UIViewControllerRepresentable {
     /// [T-115-chat-search] Pending jump-to-message request. The coordinator
     /// consumes it (nonce-gated) in updateUIViewController.
     var searchJump: MessageSearchJump? = nil
+    var searchLink: ChatSearchLink? = nil
 
     func makeUIViewController(context: Context) -> MessageListViewController {
         let vc = MessageListViewController()
@@ -119,6 +120,11 @@ struct CollectionViewMessageListV3: UIViewControllerRepresentable {
 
     func updateUIViewController(_ vc: MessageListViewController, context: Context) {
         let coord = context.coordinator
+        coord.searchLink = searchLink
+        searchLink?.sessionId = vm.sessionId
+        searchLink?.displayed = { [weak coord] in
+            coord?.displayedSearchItems() ?? []
+        }
         // [T-ios-scrollbtn-vm-split] The coordinator captured `vm` once in
         // makeUIViewController → attach. SwiftUI reuses this representable's
         // platform VC (and coordinator) across AIChatView re-creations, so when
@@ -150,6 +156,10 @@ struct CollectionViewMessageListV3: UIViewControllerRepresentable {
         // [T-115-chat-search] Consume search-jump requests. AIChatView sets
         // searchJump only after the sheet has fully dismissed, so the list is
         // visible and stable when the jump scrolls.
+        if searchJump == nil && coord.lastHandledSearchJump != nil {
+            coord.clearSearchMark()
+            coord.lastHandledSearchJump = nil
+        }
         if let jump = searchJump, jump != coord.lastHandledSearchJump {
             coord.lastHandledSearchJump = jump
             coord.handleSearchJump(jump)
@@ -530,6 +540,21 @@ private struct BridgedAssistantBlockV3: View {
     }
 }
 
+/// Small yellow marker shown only while the current model turn is retrying.
+/// Keep it on the typing row so it does not create a second status line.
+private struct RetryMarkerBadgeV3: View {
+    var body: some View {
+        Image(systemName: "arrow.triangle.2.circlepath")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(Color.black.opacity(0.75))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Color.yellow)
+            .clipShape(Capsule())
+            .accessibilityLabel(Text(AppLocalized("Minis: Retrying")))
+    }
+}
+
 /// Footer: typing indicator, error, resume banner, token usage.
 /// V3: No GeometryReader. Sheet moved to zero-size overlay to prevent
 /// inflated self-sizing from sheet-capable view modifiers.
@@ -564,7 +589,17 @@ private struct BridgedAssistantFooterV3: View {
             // Typing indicator — "request out, nothing back yet", evaluated per
             // ROUND. See `ChatMessage.shouldShowTypingIndicator`.
             if showsTypingIndicator {
-                TypingIndicator()
+                HStack(spacing: 6) {
+                    if bridge.retryMarkerVisible {
+                        Button { bridge.openRetryDetails?() } label: {
+                            RetryMarkerBadgeV3()
+                                .contentShape(Rectangle().inset(by: -6))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(Text(AppLocalized("Retry details")))
+                    }
+                    TypingIndicator()
+                }
             }
 
             // Inline error
@@ -891,6 +926,26 @@ private struct BridgedWholeMessageV3: View {
 struct MessageSearchJump: Equatable {
     let messageId: UUID
     let nonce: Int
+    let sessionId: String
+    let match: ChatSearchMatch
+    let query: String
+    let fraction: CGFloat
+
+    var item: MessageListItem {
+        if let block = match.key.blockId { return .assistantBlock(messageId, block) }
+        return match.key.field == .footerError ? .assistantFooter(messageId) : .wholeMessage(messageId)
+    }
+}
+
+extension UIView {
+    var owningChatSearchLink: ChatSearchLink? {
+        var parent = superview
+        while let view = parent {
+            if let cell = view as? AssistantBlockCellV3 { return cell.searchLink }
+            parent = view.superview
+        }
+        return nil
+    }
 }
 
 struct HeightCacheKey: Hashable {
@@ -966,10 +1021,26 @@ struct HeightLRU {
     }
 }
 
-private final class WholeMessageCellV3: SelfSizingCell {}
+private final class WholeMessageCellV3: SelfSizingCell {
+    override func prepareForReuse() {
+        contentView.viewWithTag(0x5EAC)?.removeFromSuperview()
+        super.prepareForReuse()
+    }
+}
 private final class AssistantHeaderCellV3: SelfSizingCell {}
-private final class AssistantBlockCellV3: SelfSizingCell {}
-private final class AssistantFooterCellV3: SelfSizingCell {}
+private final class AssistantBlockCellV3: SelfSizingCell {
+    weak var searchLink: ChatSearchLink?
+    override func prepareForReuse() {
+        contentView.viewWithTag(0x5EAC)?.removeFromSuperview()
+        super.prepareForReuse()
+    }
+}
+private final class AssistantFooterCellV3: SelfSizingCell {
+    override func prepareForReuse() {
+        contentView.viewWithTag(0x5EAC)?.removeFromSuperview()
+        super.prepareForReuse()
+    }
+}
 /// [T-115-collapse-tools] Cell for a folded "Ran N tools" summary row.
 private final class ToolCallGroupCellV3: SelfSizingCell {}
 
@@ -1556,6 +1627,8 @@ extension CollectionViewMessageListV3 {
         private weak var vm: AIChatViewModel?
         private var dataSource: UICollectionViewDiffableDataSource<Section, MessageListItem>!
         /// [T-115-chat-search] Last consumed jump request (nonce-gated).
+        weak var searchLink: ChatSearchLink?
+        private weak var searchMark: UIView?
         var lastHandledSearchJump: MessageSearchJump? = nil
         private var subscriptions = Set<AnyCancellable>()
         private var contentSizeObservation: NSKeyValueObservation?
@@ -1593,6 +1666,7 @@ extension CollectionViewMessageListV3 {
             }
             let blockReg = UICollectionView.CellRegistration<AssistantBlockCellV3, MessageListItem> {
                 [weak self] cell, indexPath, item in
+                cell.searchLink = self?.searchLink
                 self?.configureCell(cell, item: item, indexPath: indexPath)
             }
             let footerReg = UICollectionView.CellRegistration<AssistantFooterCellV3, MessageListItem> {
@@ -1817,12 +1891,14 @@ extension CollectionViewMessageListV3 {
                 let message = messages[msgIdx]
                 let bridge = getOrCreateBridge(for: message, in: messages)
                 cell.backgroundColor = .clear
+                let paint = searchPaint
                 let config = UIHostingConfiguration {
                     BridgedWholeMessageV3(
                         message: message,
                         bridge: bridge,
                         maxWidth: width
                     )
+                    .environment(\.chatSearchPaint, paint)
                     // Suppress SwiftUI async display-link geometry observation
                     // to prevent use-after-free in ViewGraphGeometryObservers
                     // when UICollectionView recycles the cell.
@@ -2164,6 +2240,14 @@ extension CollectionViewMessageListV3 {
             bridge.browserPool = vm.browserTabPool
             bridge.toolSnapshots = vm.toolSnapshots
             bridge.autoRetryAttempt = isLatestAssistant ? vm.autoRetryAttempt : 0
+            bridge.openRetryDetails = nil
+            if isLatestAssistant, let trace = vm.retryTrace {
+                bridge.openRetryDetails = { [weak vm, weak trace] in
+                    guard let vm, let trace, vm.retryTrace === trace, vm.retryMarkerVisible else { return }
+                    vm.retryDetailsRequested.send(trace)
+                }
+            }
+            bridge.retryMarkerVisible = isLatestAssistant && vm.retryMarkerVisible
             bridge.autoRetryCountdown = isLatestAssistant ? vm.autoRetryCountdown : 0
             bridge.autoRetryIsNetwork = isLatestAssistant && vm.autoRetryIsNetwork
             bridge.autoRetryNetworkHint = isLatestAssistant ? vm.autoRetryNetworkHint : ""
@@ -2298,6 +2382,7 @@ extension CollectionViewMessageListV3 {
             let canResume: Bool
             let showUsage: Bool
             let hasRetryRow: Bool
+            let hasRetryMarker: Bool
             // [T-ios-first-block-footer-gap] The typing indicator's OTHER
             // input. This shape once tracked only `isActiveMessage`, so when
             // the indicator stopped being drawn the shape still compared EQUAL,
@@ -2319,6 +2404,7 @@ extension CollectionViewMessageListV3 {
                 // Zero/non-zero only — see the note in updateBridge about the
                 // per-second countdown tick.
                 hasRetryRow = bridge.autoRetryAttempt != 0
+                hasRetryMarker = bridge.retryMarkerVisible
                 showsTypingIndicator = bridge.isActiveMessage
                     && message.shouldShowTypingIndicator
             }
@@ -2771,11 +2857,13 @@ extension CollectionViewMessageListV3 {
                 .store(in: &subscriptions)
 
             // 5. State changes → bridge updates
-            Publishers.CombineLatest4(
+            Publishers.CombineLatest5(
                 vm.$isProcessing, vm.$autoRetryAttempt,
-                vm.$autoRetryCountdown, vm.$canResume
+                vm.$autoRetryCountdown, vm.$canResume, vm.$retryMarkerVisible
             )
-            .removeDuplicates { a, b in a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3 }
+            .removeDuplicates { a, b in
+                a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3 && a.4 == b.4
+            }
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateLastCellBridge() }
             .store(in: &subscriptions)
@@ -4625,6 +4713,9 @@ extension CollectionViewMessageListV3 {
             var snapshot = NSDiffableDataSourceSnapshot<Section, MessageListItem>()
             snapshot.appendSections([.main])
             snapshot.appendItems(newItems, toSection: .main)
+            if let link = searchLink, !link.seed.isEmpty, newItems != dataSource.snapshot().itemIdentifiers {
+                DispatchQueue.main.async { [weak link] in link?.revision &+= 1 }
+            }
             let regroupedRows = changedToolGroupItems.filter { oldSet.contains($0) && snapshot.indexOfItem($0) != nil }
             if !regroupedRows.isEmpty { snapshot.reconfigureItems(regroupedRows) }
             changedToolGroupItems = []
@@ -5638,33 +5729,79 @@ extension CollectionViewMessageListV3 {
         /// [T-115-chat-search] Scroll the collection view to the message and
         /// flash its cell with a transient highlight. Consumers must change
         /// `jump.nonce` for every user tap (same-message re-jumps included).
-        func handleSearchJump(_ jump: MessageSearchJump) {
-            guard let ds = dataSource, let cv = viewController?.collectionView else { return }
-            let target = jump.messageId
-            let item = ds.snapshot().itemIdentifiers.first(where: {
-                Coordinator.messageId(of: $0) == target
-            })
-            guard let item, let ip = ds.indexPath(for: item) else {
-                AppLogger(category: "ChatSearch").warning("[ChatSearch] jump MISS msg=\(target.uuidString.prefix(8)) — not in snapshot")
-                return
+        func displayedSearchItems() -> Set<MessageListItem> {
+            Set(dataSource?.snapshot().itemIdentifiers ?? [])
+        }
+
+        let searchPaint = ChatSearchPaint()
+        func clearSearchMark() {
+            let paint = searchPaint
+            if paint.current != nil {
+                DispatchQueue.main.async { [weak paint] in paint?.current = nil }
             }
-            AppLogger(category: "ChatSearch").info("[ChatSearch] jump \(ip.section).\(ip.item) msg=\(target.uuidString.prefix(8))")
-            cv.scrollToItem(at: ip, at: .top, animated: true)
-            // Flash the cell after the scroll animation settles. The cell may
-            // be reused by then in pathological cases; the highlight is a
-            // best-effort visual cue, so a miss just skips it.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                guard let self, let cv = self.viewController?.collectionView else { return }
-                guard let cell = cv.cellForItem(at: ip) else { return }
-                cell.contentView.viewWithTag(0x5EAC)?.removeFromSuperview()
-                let overlay = UIView(frame: cell.bounds)
+            searchMark?.removeFromSuperview()
+            searchMark = nil
+        }
+
+        // Search only the rendered text in this block, never Markdown source offsets.
+        // Tables and code represented by attachments fall back to the containing cell.
+        private func searchRect(_ jump: MessageSearchJump, in root: UIView) -> CGRect? {
+            guard jump.match.key.field == .body else { return nil }
+            func find(_ view: UIView) -> SelectableMarkdownTextView? {
+                if let text = view as? SelectableMarkdownTextView { return text }
+                for child in view.subviews { if let text = find(child) { return text } }
+                return nil
+            }
+            guard let text = find(root), let string = text.text,
+                  !string.contains("\u{fffc}") else { return nil }
+            let matches = ChatSearchMatcher.nsRanges(of: jump.query, in: string, limit: ChatSearchEngine.perUnitLimit)
+            guard matches.indices.contains(jump.match.ordinal) else { return nil }
+            let match = matches[jump.match.ordinal]
+            guard let start = text.position(from: text.beginningOfDocument, offset: match.location),
+                  let end = text.position(from: start, offset: match.length),
+                  let range = text.textRange(from: start, to: end) else { return nil }
+            let rect = text.firstRect(for: range)
+            guard !rect.isNull, !rect.isEmpty else { return nil }
+            return text.convert(rect, to: root)
+        }
+
+        func handleSearchJump(_ jump: MessageSearchJump) {
+            clearSearchMark()
+            guard jump.sessionId == vm?.sessionId, ChatSearchLink.allowed(jump.sessionId),
+                  jump.match.key.messageId == jump.messageId,
+                  let ds = dataSource, let cv = viewController?.collectionView,
+                  let ip = ds.indexPath(for: jump.item) else { return }
+            scrollMode = .userBrowsing
+            cv.scrollToItem(at: ip, at: .centeredVertically, animated: false)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.lastHandledSearchJump == jump, self.vm?.sessionId == jump.sessionId,
+                      ChatSearchLink.allowed(jump.sessionId), let cv = self.viewController?.collectionView,
+                      let path = self.dataSource?.indexPath(for: jump.item),
+                      let cell = cv.cellForItem(at: path), !cv.isDragging else { return }
+                let root = cell.contentView
+                let rect = self.searchRect(jump, in: root)
+                let y = rect?.midY ?? root.bounds.height * jump.fraction
+                let targetY = root.convert(CGPoint(x: 0, y: y), to: cv).y
+                let inset = cv.adjustedContentInset
+                let center = (cv.bounds.height + inset.top - inset.bottom) / 2
+                let maximum = cv.contentSize.height - cv.bounds.height + inset.bottom
+                cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: max(-inset.top, min(maximum, targetY - center))), animated: false)
+                guard self.dataSource?.itemIdentifier(for: path) == jump.item, cv.cellForItem(at: path) === cell else { return }
+                if jump.match.key.blockId == nil, jump.match.key.field == .body {
+                    self.searchPaint.current = jump
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                        if self?.searchPaint.current == jump { self?.searchPaint.current = nil }
+                    }
+                    return
+                }
+                let overlay = UIView(frame: rect ?? root.bounds)
                 overlay.backgroundColor = UIColor.systemYellow.withAlphaComponent(0.28)
-                overlay.tag = 0x5EAC
-                overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 overlay.isUserInteractionEnabled = false
-                cell.contentView.addSubview(overlay)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    cell.contentView.viewWithTag(0x5EAC)?.removeFromSuperview()
+                overlay.tag = 0x5EAC
+                root.addSubview(overlay)
+                self.searchMark = overlay
+                DispatchQueue.main.asyncAfter(deadline: .now() + (rect == nil ? 1.0 : 3.0)) { [weak overlay] in
+                    overlay?.removeFromSuperview()
                 }
             }
         }

@@ -7,6 +7,7 @@
 
 #import "ISHKernel.h"
 #import "CurrentRoot.h"
+#import "Minis-Swift.h" // MinisContainerDns
 // [GH#175] For sizeof(sockaddr_un.sun_path) — the Darwin HOST limit that
 // iSH's unchecked sprintf in fs/sock.c writes into. Safe to include here:
 // this file does not pull in ish/fs/sock.h, so there is no clash with iSH's
@@ -590,6 +591,8 @@ static void install_jit_crash_handler(void) {
 // Forward declaration of private methods for C callbacks
 @interface ISHKernel()
 - (void)handleCommandOutputInternal:(NSString *)output;
+- (void)configureDnsSerialized;
+- (void)writeResolvConf:(NSString *)content;
 + (void)applyAOJIT;
 @end
 
@@ -1047,6 +1050,26 @@ static void handle_process_exit(struct task *task, int code) {
 
 /// Build resolv.conf content from iOS system resolver state.
 - (void)configureDns {
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSLock new]; });
+    [lock lock];
+    @try {
+        [self configureDnsSerialized];
+    } @finally {
+        [lock unlock];
+    }
+}
+
+- (void)configureDnsSerialized {
+    // Custom DNS is opt-in. In Auto mode (or Custom without valid saved
+    // servers), continue through the original system resolver path unchanged.
+    NSString *custom = [MinisContainerDns customResolvConfForKernel];
+    if (custom) {
+        NSLog(@"ISHKernel: [DNS] configured: mode=custom (user servers, system DNS ignored)");
+        [self writeResolvConf:custom];
+        return;
+    }
     // [T-ios-log-noise-reduction] This routine ran on every network change and
     // emitted ~10 NSLog lines each pass (~1.5k lines/day). Collapsed into a
     // single summary line at the end; the failure paths (res_ninit fail,

@@ -30,7 +30,7 @@ def need(cond, what):
 
 
 def send_body():
-    start = VM.index("func send(overrideText: String? = nil) {")
+    start = VM.index("func send(overrideText: String? = nil, overrideAttachments: [InputAttachment] = []) {")
     end = VM.index("\n    func retry() {", start)
     return VM[start:end]
 
@@ -59,13 +59,13 @@ retry = VM[retry_start:retry_end]
 need(retry.index("AttachmentBatchProcessor.prepare(") < retry.index("messages.removeSubrange"),
      "retry prepares replacements before truncating history")
 need("abandonRetryPreparation" in retry, "retry preparation is cancellable")
-need("retryPrepareToken = nil" in VM[VM.index("func cancel() {"):VM.index("private func resumeQueueAfterCancel")],
+need("retryPrepareToken = nil" in VM[VM.index("func cancel(scope: StopScope = .everything, userInitiated: Bool = true) {"):VM.index("private func resumeQueueAfterCancel")],
      "Stop abandons a retry that is still preparing")
 
 # Incomplete attachments are kept, never silently dropped.
-need("attachments.first(where: { $0.loadState != .ready })" in body,
+need("pendingAttachments.first(where: { $0.loadState != .ready })" in body,
      "send rejects non-ready attachments instead of pruning")
-need("guard attachments.allSatisfy({ $0.loadState == .ready })" in
+need("guard files.allSatisfy({ $0.loadState == .ready })" in
      (ROOT / "src/ios/Agent/Chat/AIChatViewModel+ProgrammaticPrompt.swift").read_text(),
      "programmatic submit rejects a not-ready batch")
 
@@ -126,12 +126,25 @@ need("batch.parts.append(.text(\"[attached image: \\(linuxPath)]\"))" in ATT,
 need("batch.inlinedImages >= inlineLimit" in ATT, "count budget preserved")
 need("messageBase64Limit - cumulativeBase64" in ATT, "message budget preserved")
 
-# Programmatic swap is synchronous and restores the composer selection.
+# Programmatic batches must not read or temporarily replace the live selection.
 PROG = (ROOT / "src/ios/Agent/Chat/AIChatViewModel+ProgrammaticPrompt.swift").read_text()
-need("let composerAttachments = attachments" in PROG, "programmatic keeps composer chips")
-need("defer {\n            if preparedAttachments != nil { attachments = composerAttachments }" in PROG,
-     "programmatic restores composer on every exit")
-need("attachments.allSatisfy({ $0.loadState == .ready })" in PROG,
+need("let files = preparedAttachments ?? []" in PROG and "attachments =" not in PROG,
+     "external batches never swap the live composer")
+need(PROG.count("overrideText: text, overrideAttachments: files)") == 2,
+     "immediate and queued prompts both forward only their own batch")
+need(all("usingComposer ? attachments : overrideAttachments" in f for f in (body, MISC)),
+     "both paths isolate external attachments")
+need("if usingComposer, let editIdx = editingMessageIndex" in body and
+     "if usingComposer { clearAttachments() }" in body,
+     "a background callback never applies a user edit or clears user chips")
+need(body.count('if usingComposer { inputText = ""; attachments = [] }') == 3 and
+     'if usingComposer { inputText = ""; attachments = [] }' in MISC,
+     "context prompts and queue leave live attachments intact")
+comp = (ROOT / 'src/ios/Agent/Chat/AIChatViewModel+Compaction.swift').read_text()
+need('send(overrideText: text, overrideAttachments: atts)' in comp and
+     'if fromComposer {\n                attachments = atts' in comp,
+     'short history fallback passes external attachments without touching draft')
+need("files.allSatisfy({ $0.loadState == .ready })" in PROG,
      "programmatic batch must be complete")
 need("preparedAttachments: staged" in
      (ROOT / "src/ios/Agent/Intents/QuickTaskIntent.swift").read_text(),
@@ -139,6 +152,40 @@ need("preparedAttachments: staged" in
 need("Self.discardStaged(staged)" in
      (ROOT / "src/ios/Agent/Intents/SendPromptIntent.swift").read_text(),
      "rejected staged batches are cleaned up")
+
+# Selecting a model on an empty draft must not create an empty database row.
+UI = (ROOT / 'src/ios/Views/Chat/AIChatView.swift').read_text()
+picker = (ROOT / 'src/ios/Views/Providers/SessionModelPicker.swift').read_text()
+persist = (ROOT / 'src/ios/Agent/Chat/AIChatViewModel+Persistence.swift').read_text()
+factory = (ROOT / 'src/ios/Agent/Chat/AIChatViewModel+ProviderFactory.swift').read_text()
+select = UI.split('SessionModelPicker(sessionId: vm.sessionId', 1)[1].split('.sheet(', 1)[0]
+need('vm.existingOrPendingSessionId()' in select and 'vm.chooseModelForDraft($0)' in select and
+     'ensureSessionReturningId' not in select and 'ensureSessionId' not in picker,
+     'picker cannot create a blank session')
+need(picker.count('guard !isBinding else') == 2 and picker.count('guard let sid = await existingSessionId()') == 2 and
+     'onDraftChoice(source)' in picker and 'onDraftChoice(.group(' in picker,
+     'model and group choices handle reentry and draft state')
+need(UI.count('SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId, draftEntryId: vm.draftEntryId)') == 4 and
+     'if sessionId == nil, let eid = draftEntryId' in factory,
+     'draft title, details and resolved provider see explicit model')
+make = persist.split('func ensureSessionReturningId() async -> String {',1)[1].split('private func createDraftSession()',1)[0]
+need(make.index('if let task = ensureSessionInFlight') < make.index('let task = Task') <
+     make.index('ensureSessionInFlight = task') < make.index('defer { ensureSessionInFlight = nil }') < make.rindex('return await task.value'),
+     'join an existing creation before trying to insert')
+bind = persist.split('private func createInitialBinding(',1)[1]
+need(bind.index('if let picked = draftModelSource') < bind.index('primarySource: picked') <
+     bind.index('store.setBinding(binding, for: sessionId)') < bind.index('let overrideGroupId = initialGroupId') and
+     'preserveThinkingLevel: preserveThinkingLevel' in bind,
+     'first explicit model selection precedes group fallback and preserves thinking')
+
+drain = VM.split('func drainQueuedPrompts() async {', 1)[1].split('private func drainQueuedPromptsInner()', 1)[0]
+need(drain.index('guard !self.isDrainingQueue') < drain.index('drainRequestedWhileBusy = true') <
+     drain.index('self.isDrainingQueue = false') < drain.index('self.drainRequestedWhileBusy = false') <
+     drain.index('self.startDrainIfIdle(reason: "drain-handover")') and
+     'if !self.promptQueue.isEmpty, !self.userDidCancel' in drain and
+     'guard !isQueueBlockedByCompaction, !isCompacting' in drain and
+     'await drainQueuedPromptsInner()' in drain,
+     'overlap hands off only after the previous drain exits, never past Stop or compact gates')
 
 if fails:
     print("❌ attachment send guard failed:")

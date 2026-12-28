@@ -163,8 +163,8 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
     }
 
     /// Volume (0.0–1.0). Default is 1.0.
-    @Published var speechVolume: Float = UserDefaults.standard.object(forKey: "speechVolume") as? Float ?? 1.0 {
-        didSet { UserDefaults.standard.set(speechVolume, forKey: "speechVolume") }
+    @Published var speechVolume: Float = ReadAloudVolume.read(.standard) {
+        didSet { ReadAloudVolume.write(speechVolume, to: .standard) }
     }
 
     /// Voice identifier for Chinese TTS. nil = system default.
@@ -897,20 +897,20 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
     /// Notification category for background task completion.
     private static let bgTaskCategoryId = "BACKGROUND_TASK"
 
-    /// Post a local notification when a background task completes.
-    /// - Parameters:
-    ///   - sessionTitle: Session/conversation title (shown as notification title)
-    ///   - responseSummary: Truncated assistant response text (shown as notification body)
-    ///   - sessionId: The session ID for tap-to-open navigation
-    ///   - isError: Whether the task ended with an error
-    /// [T-ios-live-activity-privacy-mode] Content-free notification body:
-    /// "1 task completed · 2m 15s". The duration is appended only when a start
-    /// time is available (a Live Activity run was in flight); otherwise the body
-    /// degrades to just the count, per spec — no extra time tracking is added.
-    private static func privacyNotificationBody(isError: Bool, startedAt: Date?) -> String {
-        let base = isError
-            ? AppLocalized("1 task failed")
-            : AppLocalized("1 task completed")
+    /// [T-bgnotif-outcome] The notification body never receives a prior turn's
+    /// error or answer; the caller passes the current-turn outcome and summary.
+    /// Privacy mode retains the same content-free count + duration contract.
+    private static func privacyNotificationBody(
+        outcome: BackgroundTaskNotificationOutcome,
+        startedAt: Date?
+    ) -> String {
+        let base: String
+        switch outcome {
+        case .completed: base = AppLocalized("1 task completed")
+        case .failed: base = AppLocalized("1 task failed")
+        case .userStopped: base = AppLocalized("1 task stopped")
+        case .interrupted: base = AppLocalized("1 task paused")
+        }
         guard let startedAt else { return base }
         let elapsed = Int(Date().timeIntervalSince(startedAt).rounded())
         guard elapsed > 0 else { return base }
@@ -925,7 +925,13 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         return "\(base) · \(formatted)"
     }
 
-    func postBackgroundTaskNotification(sessionTitle: String, responseSummary: String, sessionId: String, isError: Bool = false, wasBackground: Bool? = nil) {
+    func postBackgroundTaskNotification(
+        sessionTitle: String,
+        responseSummary: String,
+        sessionId: String,
+        outcome: BackgroundTaskNotificationOutcome,
+        wasBackground: Bool? = nil
+    ) {
         guard backgroundNotificationsEnabled else { return }
         // Use the caller-captured snapshot when available (the async Task in
         // endBackgroundProcessing may not run until the app is already active).
@@ -941,28 +947,46 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
             actions: [],
             intentIdentifiers: []
         )
-        center.setNotificationCategories([category])
+        // Merge only our category id; replacing the entire registered set
+        // silently removed UserAsk and other independent notification features.
+        center.getNotificationCategories { existing in
+            var categories = Set(existing.filter { $0.identifier != Self.bgTaskCategoryId })
+            categories.insert(category)
+            center.setNotificationCategories(categories)
+        }
 
         let content = UNMutableNotificationContent()
-        if liveActivityPrivacyMode {
-            // [T-ios-live-activity-privacy-mode] Neutral report only: no session
-            // title, no reply summary. sessionId stays in userInfo below so the
-            // tap-to-open jump keeps working, and the badge logic is untouched.
-            content.title = isError
-                ? AppLocalized("❌ Task failed")
-                : AppLocalized("✅ Task completed")
+        let mark: String
+        switch outcome {
+        case .completed: mark = "✅"
+        case .failed: mark = "❌"
+        case .userStopped: mark = "⏹"
+        case .interrupted: mark = "⏸"
+        }
+        let contentMustBeRedacted = liveActivityPrivacyMode
+            || (!sessionId.isEmpty && SessionLockStore.shared.isProtectionActive(for: sessionId))
+        if contentMustBeRedacted {
+            // [T-ios-live-activity-privacy-mode] Global privacy mode and an
+            // effectively locked conversation both suppress title, error,
+            // prompt and answer text. Keep only this session's tap target.
+            switch outcome {
+            case .completed: content.title = AppLocalized("✅ Task completed")
+            case .failed: content.title = AppLocalized("❌ Task failed")
+            case .userStopped: content.title = AppLocalized("⏹ Task stopped")
+            case .interrupted: content.title = AppLocalized("⏸ Task paused")
+            }
             content.body = Self.privacyNotificationBody(
-                isError: isError,
+                outcome: outcome,
                 startedAt: AgentLiveActivityManager.shared.taskStartTime
             )
         } else {
-            content.title = "\(isError ? "❌" : "✅") \(sessionTitle)"
+            content.title = "\(mark) \(sessionTitle)"
             content.body = responseSummary
         }
         content.sound = .default
         content.categoryIdentifier = Self.bgTaskCategoryId
         content.userInfo = ["sessionId": sessionId]
-        logger.info("[BackgroundNotification] posting notification title=\(content.title.debugDescription) bodyLength=\(content.body.count) sessionId=\(sessionId)")
+        logger.info("[BackgroundNotification] posting notification title=\(content.title.debugDescription) bodyLength=\(content.body.count) sessionId=\(sessionId) outcome=\(outcome)")
 
         // Increment app badge count
         let current = UIApplication.shared.applicationIconBadgeNumber

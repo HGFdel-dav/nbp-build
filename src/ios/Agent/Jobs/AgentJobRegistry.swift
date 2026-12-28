@@ -105,6 +105,10 @@ enum AgentJobState: String {
     case timeout
 }
 
+enum AgentJobTerminationReason: String {
+    case unknown, completed, budgetExceeded, parentStopped, userCancelled, failed
+}
+
 /// One registered job. A class so the registry can hand out a stable
 /// reference while fields mutate; all access is main-actor.
 @MainActor
@@ -150,6 +154,8 @@ final class AgentJob: Identifiable {
     /// the run was not continuous — its tool context was lost midway, and the
     /// elapsed/turn counts below cover only the resumed part.
     var wasResumed = false
+    var isContinuation = false
+    var keepParentAnswer = false
     /// [T-agent-model-identity] tier / resolved / effective model of a child
     /// job. Seeded by the producer at start, merged with the child's live
     /// `lastEffectiveModel` while it runs and once more at finish.
@@ -179,6 +185,8 @@ final class AgentJob: Identifiable {
     /// keeps whatever its group default gives it. Only an explicit flag
     /// overrides, so every existing job behaves exactly as before.
     var thinkingLevel: ThinkingLevel?
+    /// Preset tool call attached by `minis-scheduled`; nil preserves legacy jobs.
+    var presetToolCall: ScheduledPresetToolCall?
     /// Producer hook run by `finish` before `then` (background helpers use
     /// it to write the final JSON into the parent's tool block).
     var completionHook: ((AgentJob) -> Void)?
@@ -202,6 +210,12 @@ final class AgentJob: Identifiable {
     private(set) var finishedAt: Date?
     /// Final result text (last assistant message), filled by `finish`.
     private(set) var resultText: String?
+    /// One monotonic run clock shared by wait and background watchers.
+    var budgetClock: SubAgentBudgetClock?
+    var terminationReason: AgentJobTerminationReason = .unknown
+    /// One owner claims terminal publication. A wait-mode loop, its registered
+    /// loop-end observer and the background watcher can finish almost together.
+    var finishClaimed = false
 
     fileprivate init(id: String, label: String?, title: String, origin: AgentJobOrigin,
                      trigger: AgentJobTrigger, target: AgentJobTarget, prompt: String?, then: AgentJobThen,
@@ -229,6 +243,27 @@ final class AgentJob: Identifiable {
         firedCount += 1
         if let sessionId { runSessionId = sessionId }
         if let r = remaining { remaining = max(0, r - 1) }
+        appendFireLog(sessionId: sessionId, ok: nil)
+    }
+
+    /// One bounded in-memory row per fire. Persisted scheduled envelopes are
+    /// merged by the detail page; this log preserves rerun/failed/child fires
+    /// that have no envelope row to query from ChatStore.
+    struct FireLogEntry: Equatable {
+        let index: Int
+        let at: Date
+        let sessionId: String?
+        /// nil means the child run has started but has no final outcome yet.
+        let ok: Bool?
+    }
+    private(set) var fireLog: [FireLogEntry] = []
+    static let fireLogLimit = 500
+
+    private func appendFireLog(sessionId: String?, ok: Bool?) {
+        fireLog.append(FireLogEntry(index: firedCount, at: Date(), sessionId: sessionId, ok: ok))
+        if fireLog.count > Self.fireLogLimit {
+            fireLog.removeFirst(fireLog.count - Self.fireLogLimit)
+        }
     }
 
     fileprivate func recordFire(sessionId: String?, ok: Bool) {
@@ -237,12 +272,23 @@ final class AgentJob: Identifiable {
         if let sessionId { runSessionId = sessionId }
         if let r = remaining { remaining = max(0, r - 1) }
         startedAt = startedAt ?? Date()
+        appendFireLog(sessionId: sessionId, ok: ok)
     }
 
     fileprivate func markFinished(_ final: AgentJobState, result: String?) {
         state = final
         finishedAt = Date()
         resultText = result
+        // Child-target scheduled fires enter through markRunning, before their
+        // child finishes. Resolve that pending in-memory history row exactly
+        // once so the detail page can show the actual outcome.
+        if let index = fireLog.lastIndex(where: { $0.ok == nil }) {
+            let previous = fireLog[index]
+            fireLog[index] = FireLogEntry(index: previous.index, at: previous.at,
+                                          sessionId: runSessionId ?? previous.sessionId,
+                                          ok: final == .done)
+            lastFireOk = final == .done
+        }
         task?.cancel()
         task = nil
         progressTask?.cancel()
@@ -277,7 +323,7 @@ final class AgentJob: Identifiable {
 final class AgentJobRegistry: ObservableObject {
     static let shared = AgentJobRegistry()
 
-    /// Hard cap on concurrently running child-session jobs (design §4.3).
+    /// Per-parent cap on concurrently running child-session jobs (design §4.3).
     /// Helpers do not take `SessionConcurrencyManager` slots — a parent that
     /// is awaiting its helper holds one, so routing helpers through the same
     /// pool of 5 could deadlock every parent behind its own children.
@@ -306,6 +352,37 @@ final class AgentJobRegistry: ObservableObject {
 
     private(set) var queuedDelegations: [QueuedDelegation] = []
 
+    // Keep the gap between dequeue and markRunning accounted for. Tool IDs
+    // can repeat across conversations; stop followed by retry uses a new token.
+    struct ChildStart: Equatable {
+        let parent: String
+        let tool: String
+        let id = UUID()
+    }
+    private var starts: [UUID: ChildStart] = [:]
+
+    func hasSlot(parent: String) -> Bool {
+        let held = starts.values.filter { $0.parent == parent }.count
+        return runningCount(parent: parent) + held < Self.maxConcurrentChildJobs
+    }
+    func runningCount(parent: String) -> Int {
+        jobs.values.filter { $0.target.parentSessionId == parent && $0.state == .running }.count
+    }
+    func holds(_ slot: ChildStart) -> Bool { starts[slot.id] == slot }
+    func starting(parent: String, tool: String) -> Bool {
+        starts.values.contains { $0.parent == parent && $0.tool == tool }
+    }
+    func reserve(parent: String, tool: String) -> ChildStart? {
+        guard hasSlot(parent: parent), !starting(parent: parent, tool: tool) else { return nil }
+        let slot = ChildStart(parent: parent, tool: tool)
+        starts[slot.id] = slot
+        return slot
+    }
+    func release(_ slot: ChildStart) {
+        guard starts.removeValue(forKey: slot.id) != nil else { return }
+        drainQueuedDelegations()
+    }
+
     /// [T-sub-agents-queue-orphan] Is this tool call still in the queue?
     ///
     /// The queue lives only in memory, so after a restart a block persisted as
@@ -313,8 +390,8 @@ final class AgentJobRegistry: ObservableObject {
     /// can never start. The UI asks this to tell a live wait from that
     /// orphaned state, the same way a `running` block is checked against the
     /// job list.
-    func isQueued(toolUseId: String) -> Bool {
-        queuedDelegations.contains { $0.toolUseId == toolUseId }
+    func isQueued(toolUseId: String, parent: String? = nil) -> Bool {
+        queuedDelegations.contains { $0.toolUseId == toolUseId && (parent == nil || $0.parentSessionId == parent) }
     }
 
     /// How many are waiting for a slot in `parent`.
@@ -332,7 +409,9 @@ final class AgentJobRegistry: ObservableObject {
     static let maxQueuedDelegations = 10
 
     func enqueueDelegation(_ item: QueuedDelegation) -> Bool {
-        guard queuedDelegations.count < Self.maxQueuedDelegations else {
+        guard !starting(parent: item.parentSessionId, tool: item.toolUseId),
+              !queuedDelegations.contains(where: { $0.parentSessionId == item.parentSessionId && $0.toolUseId == item.toolUseId }),
+              queuedCount(parent: item.parentSessionId) < Self.maxQueuedDelegations else {
             logger.warning("[Jobs] delegation queue full (\(Self.maxQueuedDelegations)) — refusing \(item.toolUseId.prefix(12))")
             return false
         }
@@ -343,6 +422,7 @@ final class AgentJobRegistry: ObservableObject {
 
     /// Drop anything queued for `parentSessionId` (session deleted, user stop).
     func dropQueuedDelegations(parent parentSessionId: String, reason: String) {
+        starts = starts.filter { $0.value.parent != parentSessionId }
         let before = queuedDelegations.count
         queuedDelegations.removeAll { $0.parentSessionId == parentSessionId }
         if before != queuedDelegations.count {
@@ -411,6 +491,7 @@ final class AgentJobRegistry: ObservableObject {
         job.restoreCounters(firedCount: firedCount, lastFireOk: r.lastFireOk)
         job.modelEntryId = r.modelEntryId
         job.thinkingLevel = r.thinkingLevel.flatMap(ThinkingLevel.init(rawValue:))
+        job.presetToolCall = r.presetToolCall
         job.creatorSessionId = r.creatorSessionId
         job.isEnabled = r.isEnabled
         jobs[job.id] = job
@@ -487,6 +568,7 @@ final class AgentJobRegistry: ObservableObject {
         if let id = job.modelIdentity { d["modelIdentity"] = id.payload() }
         if let ok = job.lastFireOk { d["lastFireOk"] = ok }
         if let p = job.prompt { d["prompt"] = String(p.prefix(200)) }
+        if let preset = job.presetToolCall { d["prefillTool"] = preset.summary }
         return d
     }
 
@@ -513,6 +595,7 @@ final class AgentJobRegistry: ObservableObject {
     /// whole list rather than one session at a time.
     var parentsWithActiveChildren: Set<String> {
         var out = Set(queuedDelegations.map(\.parentSessionId))
+        out.formUnion(starts.values.map(\.parent))
         for job in jobs.values where job.state == .running || job.state == .pending {
             guard !job.looksStuck, let parent = job.target.parentSessionId else { continue }
             out.insert(parent)
@@ -523,7 +606,7 @@ final class AgentJobRegistry: ObservableObject {
     func hasActiveChildren(parent parentSessionId: String) -> Bool {
         // [T-sub-agents-queue] A queued delegation counts: it will start on its
         // own, so the conversation is not finished.
-        if queuedCount(parent: parentSessionId) > 0 { return true }
+        if queuedCount(parent: parentSessionId) > 0 || starts.values.contains(where: { $0.parent == parentSessionId }) { return true }
         return jobs.values.contains {
             $0.target.parentSessionId == parentSessionId
                 && ($0.state == .running || $0.state == .pending)
@@ -548,7 +631,7 @@ final class AgentJobRegistry: ObservableObject {
         jobs.values.filter { $0.target.isChildOfCurrent && $0.state == .running }.count
     }
 
-    var canStartChildJob: Bool { runningChildJobCount < Self.maxConcurrentChildJobs }
+
 
     // MARK: - Lifecycle
 
@@ -563,9 +646,50 @@ final class AgentJobRegistry: ObservableObject {
     /// Close a job with its final state. Runs `then` for successful
     /// completions, fires any `.onCompletion(ofJobId:)` dependents, and drops
     /// the session mapping. Idempotent.
-    func finish(_ jobId: String, state final: AgentJobState, result: String?,
+    func startBudget(jobId: String, minutes: Int, startedAt: Date, priorMinutes: Int = 0) -> Bool {
+        guard (0...59).contains(priorMinutes), minutes <= SubAgentBudgetClock.maxTotalMinutes - priorMinutes else { return false }
+        guard let job = jobs[jobId], job.state == .running, (1...60).contains(minutes) else { return false }
+        guard job.budgetClock == nil else { return false }
+        job.budgetClock = SubAgentBudgetClock(minutes: minutes, startedAt: startedAt)
+        job.budgetClock?.priorMinutes = priorMinutes
+        HelperRunLedger.shared.begin(job)
+        return true
+    }
+
+    func tickBudget(jobId: String, now: Date = Date()) -> SubAgentBudgetClock.Action {
+        guard let job = jobs[jobId], job.state == .running, var clock = job.budgetClock else { return .none }
+        let action = clock.tick(now: now)
+        if action == .cancel {
+            _ = clock.markCut()
+            job.terminationReason = .budgetExceeded
+        }
+        job.budgetClock = clock
+        return action
+    }
+
+    func markBudgetCut(jobId: String) -> Bool {
+        guard let job = jobs[jobId], job.state == .running, var clock = job.budgetClock else { return false }
+        if !clock.isCut && !clock.markCut() { return false }
+        job.budgetClock = clock
+        job.terminationReason = .budgetExceeded
+        return true
+    }
+
+    func extendBudget(jobId: String, minutes: Int, now: Date = Date()) -> Result<Date, SubAgentBudgetClock.ExtendError> {
+        guard let job = jobs[jobId], job.state == .running, var clock = job.budgetClock else { return .failure(.cutOff) }
+        let result = clock.extend(minutes: minutes, now: now)
+        job.budgetClock = clock
+        if case .success = result { HelperRunLedger.shared.update(job) }
+        return result
+    }
+
+    func finish(_ jobId: String, state requested: AgentJobState, result: String?,
                 keepIfChildRunning: Bool = false) {
         guard let job = jobs[jobId], job.state == .running || job.state == .pending else { return }
+        guard !job.finishClaimed else {
+            logger.info("[Jobs] FINISH raced with current owner — ignored duplicate for \(job.id.prefix(8))")
+            return
+        }
         // A timer whose last fire spawned a child that is still running must
         // stay open: the child's loop end closes it (and runs `then`).
         if keepIfChildRunning, job.state == .running, let sid = job.runSessionId,
@@ -573,6 +697,23 @@ final class AgentJobRegistry: ObservableObject {
             logger.info("[Jobs] finish deferred — child \(sid.prefix(8)) still running for \(job.id.prefix(8))")
             return
         }
+        job.finishClaimed = true
+        // Normalize all producers before publishing or releasing any resource.
+        let final: AgentJobState
+        if job.budgetClock?.isCut == true || job.terminationReason == .budgetExceeded {
+            job.terminationReason = .budgetExceeded
+            final = .timeout
+        } else if job.budgetClock != nil, let sid = job.runSessionId,
+                  let child = ViewModelCache.shared.get(for: sid), child.helperConfig?.jobId == job.id {
+            if job.terminationReason == .parentStopped { final = .cancelled }
+            else if child.userDidCancel || job.terminationReason == .userCancelled {
+                job.terminationReason = .userCancelled
+                final = .cancelled
+            } else if child.errorMessage != nil && requested == .done {
+                job.terminationReason = .failed
+                final = .failed
+            } else { final = requested }
+        } else { final = requested }
         // [T-sub-agents-steer] A steer the child never reached (it finished
         // first) has to be reported, not dropped: the parent was told "queued"
         // and would otherwise assume its correction was applied to this result.
@@ -589,7 +730,17 @@ final class AgentJobRegistry: ObservableObject {
         // minute rather than a line per run.
         PerfProbe.subAgentEnd(job: job.id, agent: job.subAgentName,
                               outcome: final.rawValue, started: job.startedAt)
+        if job.terminationReason == .unknown {
+            switch final {
+            case .done: job.terminationReason = .completed
+            case .failed: job.terminationReason = .failed
+            case .cancelled: job.terminationReason = .parentStopped
+            case .timeout: job.terminationReason = .budgetExceeded
+            case .pending, .running: break
+            }
+        }
         job.markFinished(final, result: result)
+        HelperRunLedger.shared.update(job, finished: true)
         if job.origin != .tool { ScheduledJobStore.shared.saveNow() }
         // [T-agent-model-identity] Last chance to read what the child really
         // ran on before the callback / completion hook serialise it.
@@ -648,35 +799,32 @@ final class AgentJobRegistry: ObservableObject {
     /// returns immediately unless there is both a free slot and something
     /// queued.
     func drainIfStalled() {
-        guard !queuedDelegations.isEmpty, canStartChildJob else { return }
-        logger.warning("[Jobs] queue stalled with a free slot (\(self.queuedDelegations.count) waiting) — draining")
+        guard queuedDelegations.contains(where: { hasSlot(parent: $0.parentSessionId) }) else { return }
         drainQueuedDelegations()
     }
 
     func drainQueuedDelegations() {
-        while canStartChildJob, let next = queuedDelegations.first {
-            queuedDelegations.removeFirst()
-            // The parent's VM may be gone (session deleted while this waited);
-            // whether the session row still exists is checked inside the Task,
-            // since that lookup is actor-isolated.
-            guard let parent = ViewModelCache.shared.get(for: next.parentSessionId) else {
-                logger.warning("[Jobs] queued delegation dropped — parent \(next.parentSessionId.prefix(8)) is gone")
-                continue
-            }
-            var args = next.args
-            args["wait"] = false
-            let item = next
-            logger.info("[Jobs] STARTING queued delegation tool=\(item.toolUseId.prefix(12)) waited=\(Int(Date().timeIntervalSince(item.queuedAt)))s")
+        guard !queuedDelegations.isEmpty else { return }
+        // Scan the whole queue: a full conversation must not block another.
+        var waiting: [QueuedDelegation] = []
+        var ready: [(QueuedDelegation, AIChatViewModel, ChildStart)] = []
+        for item in queuedDelegations {
+            let sid = item.parentSessionId
+            guard hasSlot(parent: sid) else { waiting.append(item); continue }
+            guard let parent = ViewModelCache.shared.get(for: sid),
+                  let slot = reserve(parent: sid, tool: item.toolUseId) else { continue }
+            ready.append((item, parent, slot))
+        }
+        queuedDelegations = waiting
+        for (item, parent, slot) in ready {
             Task { @MainActor in
-                guard await ChatStore.shared.sessionExists(id: item.parentSessionId) else {
-                    logger.warning("[Jobs] queued delegation dropped — session \(item.parentSessionId.prefix(8)) no longer exists")
-                    return
-                }
-                _ = await parent.executeDelegateTaskQueued(args: args, toolUseId: item.toolUseId)
+                defer { self.release(slot) }
+                guard await ChatStore.shared.sessionExists(id: slot.parent), self.holds(slot),
+                      parent.sessionId == slot.parent, !parent.delegationResultsAreMuted else { return }
+                var args = item.args
+                args["wait"] = false
+                _ = await parent.executeDelegateTaskQueued(args: args, toolUseId: item.toolUseId, slot: slot)
             }
-            // One per freed slot: the Task above only occupies it once it has
-            // registered, so stop here and let the next finish() drain again.
-            break
         }
     }
 
@@ -691,10 +839,11 @@ final class AgentJobRegistry: ObservableObject {
     ///   touched nothing. Stop means the conversation goes quiet.
     func cancel(jobId: String, reason: String, silent: Bool = false) {
         guard let job = jobs[jobId], job.state == .running || job.state == .pending else { return }
+        if job.terminationReason == .unknown { job.terminationReason = .parentStopped }
         logger.info("[Jobs] CANCEL \(job.logLabel) reason=\(reason)\(silent ? " (silent)" : "")")
         if job.state == .running, let sid = job.runSessionId,
            let vm = ViewModelCache.shared.get(for: sid), vm.isProcessing {
-            vm.cancel()
+            vm.cancel(userInitiated: false)
         }
         // Drop the follow-up before finishing: `finish` runs `then`, so the
         // callback has to be gone by the time it does.
@@ -786,6 +935,7 @@ final class AgentJobRegistry: ObservableObject {
 
     /// Cascade: the parent session stopped or was deleted.
     func cancelAll(parent parentSessionId: String, reason: String, silent: Bool = false) {
+        dropQueuedDelegations(parent: parentSessionId, reason: reason)
         for job in activeChildren(parent: parentSessionId) {
             cancel(jobId: job.id, reason: reason, silent: silent)
         }
@@ -852,6 +1002,7 @@ final class AgentJobRegistry: ObservableObject {
         logger.info("[Jobs] STOP SIBLINGS parent=\(parent.prefix(8)) via child=\(childSessionId.prefix(8)) targets=\(targets.count) — \(reason)")
         // Drop the backlog FIRST: cancelling a running job drains the queue,
         // which would start the very delegations the user just stopped.
+        ViewModelCache.shared.get(for: parent)?.muteDelegationResults(reason: reason)
         dropQueuedDelegations(parent: parent, reason: reason)
         var cancelled = 0
         // Snapshot before mutating: `cancel` calls `finish`, which mutates
@@ -889,6 +1040,9 @@ final class AgentJobRegistry: ObservableObject {
 
     private func sessionLoopDidEnd(_ sessionId: String) {
         guard let jobId = jobBySession[sessionId], let job = jobs[jobId], job.state == .running else { return }
+        // The wait-mode producer owns the terminal result and error mapping.
+        // Only background jobs are closed by this detached loop-end observer.
+        if job.budgetClock != nil, job.origin == .tool, job.target.isChildOfCurrent, job.then == .none { return }
         // The producer that awaits the run in-process (wait-mode helper)
         // finishes the job itself with the real status; this observer is the
         // backstop for background runs so a job never stays "running" after
@@ -898,7 +1052,11 @@ final class AgentJobRegistry: ObservableObject {
             guard let self, let job = self.jobs[jobId], job.state == .running else { return }
             let vm = ViewModelCache.shared.get(for: sessionId)
             let cancelled = vm?.userDidCancel ?? false
-            self.finish(jobId, state: cancelled ? .cancelled : .done, result: text)
+            let timedOut = job.terminationReason == .budgetExceeded || job.budgetClock?.isCut == true
+            let failed = vm?.errorMessage != nil
+            if cancelled, job.terminationReason == .unknown { job.terminationReason = .userCancelled }
+            else if failed, job.terminationReason == .unknown { job.terminationReason = .failed }
+            self.finish(jobId, state: timedOut ? .timeout : (cancelled ? .cancelled : (failed ? .failed : .done)), result: text)
         }
     }
 
@@ -972,6 +1130,7 @@ final class AgentJobRegistry: ObservableObject {
                 // would mint a fresh VM and the prompt would persist rows
                 // under an id that no longer exists.
                 guard await ChatStore.shared.sessionExists(id: parent) else {
+                    HelperRunLedger.shared.delivered(job, "parent_missing")
                     logger.warning("[Jobs] then.followUpParent \(job.id.prefix(8)) dropped — parent \(parent.prefix(8)) no longer exists")
                     return
                 }
@@ -985,10 +1144,16 @@ final class AgentJobRegistry: ObservableObject {
                 // Checked at delivery time, not at finish time: this hop is
                 // asynchronous, so the stop can arrive in between.
                 guard !vm.delegationResultsAreMuted else {
+                    HelperRunLedger.shared.delivered(job, "suppressed")
                     logger.info("[Jobs] then.followUpParent \(job.id.prefix(8)) dropped — parent \(parent.prefix(8)) was stopped by the user")
                     return
                 }
                 let outcome = vm.submitProgrammaticPrompt(payload, origin: .job(jobId: job.id), silent: true)
+                switch outcome {
+                case .sent: HelperRunLedger.shared.delivered(job, "sent")
+                case .queued: HelperRunLedger.shared.delivered(job, "queued")
+                case .rejected: HelperRunLedger.shared.delivered(job, "rejected")
+                }
                 logger.info("[Jobs] then.followUpParent \(job.id.prefix(8)) → parent \(parent.prefix(8)) outcome=\(String(describing: outcome))")
             }
         }
@@ -1101,3 +1266,161 @@ extension Notification.Name {
 }
 
 private let logger = AppLogger(category: "AgentJobRegistry")
+
+
+// [116] Parent-scoped run metadata only: no task text, answers, errors or tool arguments.
+// The live registry remains authoritative. A record is never itself work to enqueue.
+@MainActor
+final class HelperRunLedger {
+    static let shared = HelperRunLedger()
+    struct Row: Codable {
+        let child: String
+        let parent: String
+        let job: String
+        let started: Date
+        var ended: Date?
+        var status: String
+        var reason: String
+        var delivery: String
+        let initial: Int
+        var total: Int
+        var extensions: Int
+        var deadline: Date
+        // Optional so records already written by build 438 still decode.
+        var prior: Int?
+
+        var payload: [String: Any] {
+            ["job_id": job, "child_session_id": child, "termination_reason": reason,
+             "state": status == "completed" ? "done" : status, "status": status,
+             "delivery": delivery, "budget_initial_minutes": initial,
+             "budget_total_minutes": total, "budget_extension_count": extensions,
+             "budget_deadline": deadline.timeIntervalSince1970, "from_history": true]
+        }
+    }
+    private let file = AppDirectories.library.appendingPathComponent("helper-runs-438-v1.json")
+    private var rows: [String: Row] = [:]
+    private var pendingRemoval = Set<String>()
+    func removeDeletedSession(_ id: String) {
+        ChatFloatingStore.shared.discard(id)
+        pendingRemoval.insert(id)
+        load()
+        rows = rows.filter { $0.key != id && $0.value.parent != id }
+        if loaded, !pendingRemoval.isEmpty, save() { pendingRemoval.removeAll() }
+    }
+    private var loaded = false
+
+    // A protected file unavailable before unlock must never be replaced with an
+    // empty table. In-memory changes win when the file becomes readable again.
+    private func load() {
+        guard !loaded else { return }
+        do {
+            let data = try Data(contentsOf: file)
+            let disk = try JSONDecoder().decode([String: Row].self, from: data)
+            var changed = !rows.isEmpty || disk.count > 500
+            for (key, saved) in disk where key == saved.child && rows[key] == nil {
+                var row = saved
+                // Only records loaded from a previous process can be orphaned.
+                if row.status == "running" {
+                    row.status = "interrupted"
+                    row.reason = "interrupted"
+                    row.delivery = "not_sent"
+                    row.ended = Date()
+                    changed = true
+                } else if row.delivery == "pending" {
+                    row.delivery = "unconfirmed"
+                    changed = true
+                }
+                rows[key] = row
+            }
+            loaded = true
+            if changed || !pendingRemoval.isEmpty { save() }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            loaded = true
+        } catch { return }
+    }
+    @discardableResult private func save() -> Bool {
+        if !pendingRemoval.isEmpty {
+            rows = rows.filter { !pendingRemoval.contains($0.key) && !pendingRemoval.contains($0.value.parent) }
+        }
+        if rows.count > 500 {
+            let oldest = rows.values.filter { $0.status != "running" }.sorted { $0.started < $1.started }
+            for row in oldest.prefix(rows.count - 500) { rows[row.child] = nil }
+        }
+        guard loaded, let data = try? JSONEncoder().encode(rows) else { return false }
+        do {
+            try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            pendingRemoval.removeAll()
+            return true
+        } catch { return false }
+    }
+    // Never issue a model turn before a durable claim. A crash after the claim
+    // can lose a notice but cannot issue it twice on the next launch.
+    func claimNotice(_ previous: Row) -> Bool {
+        guard loaded, var row = rows[previous.child], row.parent == previous.parent,
+              row.job == previous.job, row.status == "interrupted", row.delivery == "not_sent" else { return false }
+        row.delivery = "notice_claimed"
+        rows[row.child] = row
+        if save() { return true }
+        rows[row.child] = previous
+        return false
+    }
+    func finishNotice(_ previous: Row, delivered: Bool) {
+        guard var row = rows[previous.child], row.job == previous.job, row.parent == previous.parent,
+              row.status == "interrupted", row.delivery == "notice_claimed" else { return }
+        row.delivery = delivered ? "notified" : "not_sent"
+        rows[row.child] = row
+        save()
+    }
+    private var starting = Set<String>()
+    func claimResume(_ child: String) -> Bool { starting.insert(child).inserted }
+    func releaseResume(_ child: String) { starting.remove(child) }
+    func isStarting(_ child: String) -> Bool { starting.contains(child) }
+    func canReadHistory() -> Bool {
+        load()
+        return loaded
+    }
+    func begin(_ job: AgentJob) {
+        guard job.origin == .tool, let child = job.runSessionId, let parent = job.target.parentSessionId,
+              let clock = job.budgetClock else { return }
+        load()
+        guard rows[child]?.job != job.id else { return }
+        rows[child] = Row(child: child, parent: parent, job: job.id, started: clock.startedAt,
+                          status: "running", reason: "unknown", delivery: "pending",
+                          initial: clock.initialMinutes, total: clock.lifetimeMinutes,
+                          extensions: clock.extensions, deadline: clock.deadline, prior: clock.priorMinutes)
+        save()
+    }
+    func update(_ job: AgentJob, finished: Bool = false) {
+        guard let child = job.runSessionId, let clock = job.budgetClock,
+              var row = rows[child], row.job == job.id, row.status == "running" else { return }
+        row.total = clock.lifetimeMinutes
+        row.extensions = clock.extensions
+        row.deadline = clock.deadline
+        if finished {
+            row.ended = job.finishedAt ?? Date()
+            let state = job.state == .done ? "completed" : job.state.rawValue
+            row.status = AIChatViewModel.resolvedStatus(state, result: job.resultText ?? "")
+            row.reason = row.status == "no_deliverable" ? row.status : job.terminationReason.rawValue
+            row.delivery = job.then != .none ? "pending" : (job.terminationReason == .parentStopped ? "suppressed" : "tool_result")
+        }
+        rows[child] = row
+        load(); save()
+    }
+    func delivered(_ job: AgentJob, _ state: String) {
+        guard let child = job.runSessionId, var row = rows[child], row.job == job.id,
+              row.parent == job.target.parentSessionId, row.status != "running" else { return }
+        row.delivery = state
+        rows[child] = row
+        load(); save()
+    }
+    func record(child: String, parent: String) -> Row? {
+        load()
+        guard let row = rows[child], row.parent == parent else { return nil }
+        return row
+    }
+    func history(parent: String, prefix: String) -> [Row] {
+        load()
+        return rows.values.filter { $0.parent == parent && $0.job.hasPrefix(prefix) && $0.status != "running" }
+            .sorted { $0.started > $1.started }
+    }
+}

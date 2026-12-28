@@ -688,6 +688,18 @@ private let logger = AppLogger(category: "ConfigOffload")
                 displayOld = "<image>"
             }
 
+            // Only explicitly opted-in, non-secret fields may render a
+            // human sentence. Use the already-redacted audit value on the new
+            // side; never pass an API key or inline image to the formatter.
+            let readableSummary: String? = {
+                guard field.path == "chat.speedTier",
+                      !ConfigValue.secretObjectKeys.contains(fieldLeaf),
+                      let readable = field.readable else { return nil }
+                if case .string(let value) = oldValue, SoulIconImage.isDataURI(value) { return nil }
+                if case .string(let value) = auditNewValue, SoulIconImage.isDataURI(value) { return nil }
+                return readable.summary(fieldLabel: field.displayName, old: oldValue, new: auditNewValue)
+            }()
+
             resolved.append(.fieldWrite(field: field, oldValue: oldValue, newValue: newValue, auditNewValue: auditNewValue))
             resolvedItems.append(PendingConfigChangeItem(
                 id: UUID().uuidString,
@@ -695,6 +707,7 @@ private let logger = AppLogger(category: "ConfigOffload")
                 path: displayPath,
                 oldDisplay: displayOld,
                 newDisplay: displayNew,
+                readableSummary: readableSummary,
                 verb: displayVerb,
                 risk: field.risk
             ))

@@ -125,11 +125,21 @@ struct EnhancedBackgroundSettingsView: View {
                     HStack {
                         Text("Volume")
                         Spacer()
-                        Text(String(format: "%.1f", keepAlive.speechVolume))
+                        Text(verbatim: "\(ReadAloudVolume.percent(keepAlive.speechVolume))%")
                             .foregroundColor(.secondary)
                             .monospacedDigit()
                     }
-                    Slider(value: $keepAlive.speechVolume, in: 0.0...1.0, step: 0.1)
+                    Slider(value: $keepAlive.speechVolume, in: 0.0...ReadAloudVolume.maxValue, step: 0.05)
+                        .onAppear {
+                            let current = ReadAloudVolume.read(.standard)
+                            if keepAlive.speechVolume != current { keepAlive.speechVolume = current }
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+                            .receive(on: DispatchQueue.main)) { _ in
+                            let current = ReadAloudVolume.read(.standard)
+                            if keepAlive.speechVolume != current { keepAlive.speechVolume = current }
+                        }
+                        .onChange(of: keepAlive.speechVolume) { value in VoiceOutputPlayer.shared.setVolume(value) }
                 }
             } header: {
                 Text("Speech")
@@ -267,7 +277,7 @@ struct EnhancedBackgroundSettingsView: View {
         utterance.voice = keepAlive.voiceForLanguage(lang)
         utterance.rate = keepAlive.speechRate
         utterance.pitchMultiplier = keepAlive.speechPitch
-        utterance.volume = keepAlive.speechVolume
+        utterance.volume = ReadAloudVolume.playerVolume(keepAlive.speechVolume)
         // Audio-session intent is declared through AudioSessionCoordinator inside
         // the player (begin on speak, end on didFinish/didCancel), matching the
         // real read-replies path instead of poking AVAudioSession directly.

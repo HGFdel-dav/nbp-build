@@ -291,6 +291,8 @@ struct ToolCallMetadata: @unchecked Sendable {
 
 /// Protocol for providers that support the agent loop (streaming + tool use).
 protocol AgentProvider {
+    /// True only when the existing adapter echoes assistant reasoning as text.
+    func echoesReasoningContent(thinkingLevel: ThinkingLevel) -> Bool
     var name: String { get }
     var model: LLMModel { get }
     /// Default max output tokens for this provider.
@@ -309,6 +311,8 @@ protocol AgentProvider {
 }
 
 extension AgentProvider {
+    func echoesReasoningContent(thinkingLevel: ThinkingLevel) -> Bool { false }
+
     func streamAgentMessage(
         messages: [AgentMessage],
         systemPrompt: String?,
@@ -365,6 +369,9 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
     var name: String { baseline.name }
     var model: LLMModel { baseline.model }
     var defaultMaxTokens: Int { baseline.defaultMaxTokens }
+    func echoesReasoningContent(thinkingLevel: ThinkingLevel) -> Bool {
+        baseline.echoesReasoningContent(thinkingLevel: thinkingLevel)
+    }
     var isAnthropic: Bool { baseline is AnthropicAgentProvider }
 
     init(instanceId: String, baseline: any AgentProvider, builder: @escaping Builder) {
@@ -649,5 +656,21 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                 if case .cancelled = termination { self?.clearNetworkRetryLease() }
             }
         }
+    }
+}
+
+
+extension OpenAIAgentProvider {
+    func echoesReasoningContent(thinkingLevel: ThinkingLevel) -> Bool {
+        provider.usesChatCompletionsAPI && !(provider.isMistral || provider.isCerebras)
+    }
+}
+
+
+extension AnthropicAgentProvider {
+    func echoesReasoningContent(thinkingLevel: ThinkingLevel) -> Bool {
+        let modelMayReason = model.supportsReasoning ?? true
+        let modelRequiresInterleave = model.interleavedReasoningField != nil
+        return modelMayReason && modelRequiresInterleave && !provider.isOfficialAnthropicEndpoint
     }
 }

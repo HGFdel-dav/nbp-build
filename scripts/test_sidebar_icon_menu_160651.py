@@ -42,8 +42,15 @@ class DirectMenuContracts(unittest.TestCase):
     def test_session_menu_available_outside_group_condition(self):
         menu = member(CONTENT, 'private struct SessionContextMenu: View')
         self.assertLess(menu.index('SidebarIconMenu(target: .session(key.sid)'), menu.index('if key.filed {'))
-        self.assertEqual(CONTENT.count('SessionContextMenu('), 2)
-        self.assertEqual(CONTENT.count('hasCustomIcon: sidebarIcons.icon('), 2)
+        # Compact, recent/unread and split rows must each snapshot the icon
+        # for the exact same ID that receives the action.
+        menus = CONTENT.split('SessionContextMenu(')[1:]
+        self.assertEqual(len(menus), 3)
+        for group, sid in zip(menus, ('session.id', 'session.id', 'menuSid')):
+            head = group.split('actions: menuActions', 1)[0][:760]
+            self.assertIn('MenuKey(sid: ' + sid + ',', head)
+            self.assertIn('hasCustomIcon: sidebarIcons.icon(for: ' + sid + ') != nil', head)
+        self.assertEqual(CONTENT.count('hasCustomIcon: sidebarIcons.icon('), 3)
         self.assertIn('let hasCustomIcon: Bool', member(CONTENT, 'private struct MenuKey: Equatable'))
 
     def test_empty_or_collapsed_folder_does_not_need_a_member(self):
@@ -170,7 +177,9 @@ class StorageAndRenderingContracts(unittest.TestCase):
         self.assertIn('let iconRevision: UInt64', row)
         self.assertIn('SessionPhotoIcon(sessionId: iconSessionId, category: session.category)', row)
         self.assertIn('@ObservedObject private var sidebarIcons = SessionIconStore.shared', CONTENT)
-        self.assertEqual(CONTENT.count('iconRevision: sidebarIcons.revision('), 2)
+        self.assertEqual(CONTENT.count('iconRevision: sidebarIcons.revision('), 3)
+        self.assertEqual(CONTENT.count('iconRevision: sidebarIcons.revision(for: session.id)'), 2)
+        self.assertIn('iconRevision: sidebarIcons.revision(for: Self.isNewSessionId(session.id) ? (newSessionRealId ?? session.id) : session.id)', CONTENT)
         self.assertNotIn('.id(iconRevision)', CONTENT)
 
     def test_promoted_draft_uses_real_icon_id_without_changing_tag(self):

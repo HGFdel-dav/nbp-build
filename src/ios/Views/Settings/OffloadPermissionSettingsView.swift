@@ -109,15 +109,15 @@ private struct CommandPermissionRow: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(command.displayLabel)
-                Text(command.description)
+                Text(AppLocalized(command.displayLabel))
+                Text(AppLocalized(command.description))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
             Picker("", selection: $level) {
                 ForEach(OffloadPermissionLevel.allCases, id: \.self) { lvl in
-                    Text(lvl.displayName).tag(lvl)
+                    Text(AppLocalized(lvl.displayName)).tag(lvl)
                 }
             }
             .pickerStyle(.menu)

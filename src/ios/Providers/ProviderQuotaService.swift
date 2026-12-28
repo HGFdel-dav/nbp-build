@@ -175,6 +175,7 @@ final class ProviderQuotaService: ObservableObject {
         let displayText: String
         let amountUSD: Double?
         let balanceUSD: Double?
+        let secondaryText: String?
         let kindIsBalance: Bool
         let highlighted: Bool
         let fetchedAt: Date
@@ -196,12 +197,9 @@ final class ProviderQuotaService: ObservableObject {
     /// came back. This module had no logging at all, so "the balance is slow"
     /// could not be traced to a step; now a slow relay is visible by name.
     static func logRefresh(instanceId: String, rowId: String, info: QuotaInfo?, note: String?) {
-        let amount: String
-        if let usd = info?.amountUSD ?? info?.balanceUSD { amount = String(format: "%.2f USD", usd) }
-        else if let text = info?.displayText { amount = text }
-        else { amount = "none" }
+        // Do not put account amounts, per-key identifiers or response data in logs.
         let kind = info?.kind == .balance ? "balance" : (info == nil ? "missing" : "used")
-        logger.info("balance query instance=\(instanceId.prefix(8)) row=\(rowId) kind=\(kind) value=\(amount) note=\(note ?? "-")")
+        logger.info("balance query kind=\(kind) issue=\(note != nil)")
     }
 
     private static func store(_ info: QuotaInfo?, instanceId: String,
@@ -210,7 +208,7 @@ final class ProviderQuotaService: ObservableObject {
         guard let info else { UserDefaults.standard.removeObject(forKey: key); return }
         let value = StoredQuota(origin: origin, displayText: info.displayText,
                                 amountUSD: info.amountUSD, balanceUSD: info.balanceUSD,
-                                kindIsBalance: info.kind == .balance, highlighted: info.highlighted,
+                                secondaryText: info.secondaryText, kindIsBalance: info.kind == .balance, highlighted: info.highlighted,
                                 fetchedAt: date, observedAt: info.observedAt)
         guard let data = try? JSONEncoder().encode(value) else { return }
         UserDefaults.standard.set(data, forKey: key)
@@ -224,7 +222,7 @@ final class ProviderQuotaService: ObservableObject {
         let info = QuotaInfo(displayText: value.displayText, highlighted: false,
                              kind: value.kindIsBalance ? .balance : .used,
                              balanceUSD: value.balanceUSD, amountUSD: value.amountUSD,
-                             observedAt: value.observedAt, isStale: true, owner: processOwner)
+                             observedAt: value.observedAt, isStale: true, owner: processOwner, secondaryText: value.secondaryText)
         return (info, value.fetchedAt)
     }
     private static func storedCurrent(_ instanceId: String) -> ProviderQuotaCurrentKeyPolicy.Origin? {
@@ -524,7 +522,7 @@ final class ProviderQuotaService: ObservableObject {
             // points is NOT money. Showing "11817571.00 quota" in the row read
             // as a life-changing balance; say plainly that it is unconverted.
             let number = primary.unit.isUSD ? String(format: "$%.2f", value)
-                : "额度点未换算"
+                : (primary.unit == .quota ? "额度点未换算" : String(format: "%.2f %@", value, primary.unit.label))
             text = (hasRemaining ? primary.label : "已用") + " " + number
         } else if primary.unlimited { text = primary.label + " · 不限量" }
         else if let total = primary.total {
@@ -790,7 +788,8 @@ final class ProviderQuotaService: ObservableObject {
             let observed = String(entry?.info?.observedAt?.timeIntervalSince1970 ?? 0)
             let stale = String(entry?.info?.isStale ?? true)
             let failure = failureNotes[failureKey(instanceId, id)] ?? ""
-            return [id, display, observed, stale, failure].joined(separator: ":")
+            let secondary = entry?.info?.secondaryText ?? ""
+            return [id, display, secondary, observed, stale, failure].joined(separator: ":")
         }
         let rows = rowTexts.joined(separator: "|")
         let origin = currentOrigins[instanceId]
@@ -969,6 +968,21 @@ final class ProviderQuotaService: ObservableObject {
         let owner: String
         let isRelay: Bool
         let anthropic: Bool
+        let vendor: [RelayQuotaProtocol.Source]?
+    }
+
+    /// nil keeps a custom relay on its existing per-key path; [] means no vendor API.
+    static func vendorRoute(_ instance: ProviderInstance) -> [RelayQuotaProtocol.Source]? {
+        if instance.isOpenCodeChannel { return [] }
+        if let raw = instance.effectiveCustomBaseURL {
+            guard let host = URL(string: raw)?.host else { return nil }
+            return RelayQuotaProtocol.vendorSources(host: host)
+        }
+        switch instance.providerType {
+        case .openRouter: return [.routerCredits, .routerLimit]
+        case .xAI: return []
+        default: return nil
+        }
     }
     private static func context(for instance: ProviderInstance, key: String, rowId: String) async -> Context? {
         guard instance.isEnabled, instance.credentialType == .apiKey, !key.isEmpty else { return nil }
@@ -976,17 +990,33 @@ final class ProviderQuotaService: ObservableObject {
         switch instance.providerType {
         case .openAI, .openAIResponses: fallback = "https://api.openai.com"
         case .anthropic: fallback = "https://api.anthropic.com"
+        case .openRouter: fallback = "https://openrouter.ai"
         default: return nil
         }
-        guard let root = RelayQuotaProtocol.root(instance.effectiveCustomBaseURL ?? fallback),
-              let accountRoot = RelayQuotaProtocol.root(balanceRoot(instanceId: instance.id, apiBase: root)) else { return nil }
-        let rawToken = ProviderKeychainHelper.resolvedQuotaAccessToken(instanceId: instance.id, keyId: rowId)
-        let token = rawToken?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let uid = userID(instanceId: instance.id, keyId: rowId)
-        let cookie = token?.isEmpty == false ? nil : await sessionCookieHeader(for: accountRoot)
+        let vendor = vendorRoute(instance)
+        guard vendor?.isEmpty != true,
+              let root = RelayQuotaProtocol.root(instance.effectiveCustomBaseURL ?? fallback) else { return nil }
+        let accountRoot: String
+        let token: String?, uid: String?, cookie: String?
+        if let vendor {
+            guard let c = URLComponents(string: root), c.scheme == "https", c.port == nil || c.port == 443,
+                  let host = c.host?.lowercased(), RelayQuotaProtocol.vendorSources(host: host) == vendor else { return nil }
+            // A vendor account is not a relay management panel. Never use panel credentials here.
+            accountRoot = "https://" + host
+            token = nil; uid = nil; cookie = nil
+        } else {
+            guard instance.providerType != .openRouter,
+                  let panel = RelayQuotaProtocol.root(balanceRoot(instanceId: instance.id, apiBase: root)) else { return nil }
+            accountRoot = panel
+            let rawToken = ProviderKeychainHelper.resolvedQuotaAccessToken(instanceId: instance.id, keyId: rowId)
+            token = rawToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+            uid = userID(instanceId: instance.id, keyId: rowId)
+            cookie = token?.isEmpty == false ? nil : await sessionCookieHeader(for: accountRoot)
+        }
         // Length-prefix parts: no delimiter ambiguity. Salt limits correlation.
-        let parts = [salt, instance.id, rowId, instance.providerType.rawValue, root, accountRoot,
+        var parts: [String] = [salt, instance.id, rowId, instance.providerType.rawValue, root, accountRoot,
                      key, token ?? "", uid ?? "", cookie ?? ""]
+        if vendor != nil { parts.append("vendor-v1") }
         let input = parts.map { "\($0.utf8.count):" + $0 }.joined()
         let owner = SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
         let host = URL(string: root)?.host?.lowercased() ?? ""
@@ -994,7 +1024,7 @@ final class ProviderQuotaService: ObservableObject {
         let durableOwner = SHA256.hash(data: Data(durableInput.utf8)).map { String(format: "%02x", $0) }.joined()
         return Context(durableOwner: durableOwner, rowId: rowId, root: root, accountRoot: accountRoot, key: key, token: token, uid: uid,
                        cookie: cookie, owner: owner, isRelay: host != "api.openai.com" && host != "api.anthropic.com",
-                       anthropic: instance.providerType == .anthropic)
+                       anthropic: instance.providerType == .anthropic, vendor: vendor)
     }
     static func fetchQuota(for instance: ProviderInstance) async -> QuotaInfo? {
         let key: String?
@@ -1036,6 +1066,28 @@ final class ProviderQuotaService: ObservableObject {
     private static func collect(_ ctx: Context) async -> RelayQuotaProtocol.Snapshot {
         var readings: [RelayQuotaProtocol.Reading] = []
         var attempts: [RelayQuotaProtocol.Attempt] = []
+        if let vendor = ctx.vendor {
+            guard let host = URL(string: ctx.accountRoot)?.host,
+                  RelayQuotaProtocol.vendorSources(host: host) == vendor else {
+                return .init(owner: ctx.owner, readings: [], attempts: [])
+            }
+            for source in vendor {
+                guard !Task.isCancelled else { break }
+                let endpoint = ctx.accountRoot + source.path
+                do {
+                    if ctx.retry.retryAfter != nil { throw RelayQuotaProtocol.Failure.http(429) }
+                    let request = try RelayQuotaProtocol.request(root: ctx.accountRoot, source: source,
+                        chatKey: ctx.key, accountToken: nil, userID: nil)
+                    guard request.url?.absoluteString == endpoint else { throw RelayQuotaProtocol.Failure.invalidURL }
+                    let data = try await get(request, retry: ctx.retry)
+                    readings += try RelayQuotaProtocol.parseVendor(data, source: source, host: host, now: Date())
+                    attempts.append(.init(source: source, endpoint: endpoint, attemptedAt: Date(), succeeded: true, failureNote: nil))
+                } catch {
+                    attempts.append(.init(source: source, endpoint: endpoint, attemptedAt: Date(), succeeded: false, failureNote: failure(error)))
+                }
+            }
+            return .init(owner: ctx.owner, readings: readings, attempts: attempts)
+        }
         // User-saved management token + user ID always get their own query.
         // Account success does NOT short-circuit the independent chat-key probe.
         if ctx.token?.isEmpty == false || ctx.cookie != nil {
@@ -1111,7 +1163,8 @@ final class ProviderQuotaService: ObservableObject {
             return try await fetchOpenAIBillingQuota(data, request: req, root: ctx.root, observedAt: observedAt, retry: ctx.retry)
         case .anthropic:
             return try RelayQuotaProtocol.parseAnthropic(data, root: ctx.root, now: observedAt)
-        case .newAPIAccount: throw RelayQuotaProtocol.Failure.unsupported
+        case .newAPIAccount, .deepSeek, .moonshot, .siliconFlow, .routerCredits, .routerLimit:
+            throw RelayQuotaProtocol.Failure.unsupported
         }
     }
     private static func fetchOpenAIBillingQuota(_ subscription: Data, request: URLRequest, root: String,

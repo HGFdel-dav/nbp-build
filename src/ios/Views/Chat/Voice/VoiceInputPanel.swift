@@ -244,6 +244,7 @@ final class VoiceInputViewModel: ObservableObject {
     deinit {
         idleTimer?.invalidate()
         backgroundTimer?.invalidate()
+        finishPollTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -389,7 +390,9 @@ final class VoiceInputViewModel: ObservableObject {
     }
 
     func stopListening() {
+        abandonFinishForSend(.cancelled)
         vad.stop()
+        speechAwaitingSegment = false
         state = .waiting
         listeningLabelToken &+= 1
         cancelTipCycle()
@@ -405,6 +408,8 @@ final class VoiceInputViewModel: ObservableObject {
     /// (continuous dictation) — segments transcribe as silence is detected while
     /// capture keeps running, so we never stop it just to transcribe.
     func handleMainButtonTap() {
+        // Starting capture again means the user took the pending Send back.
+        abandonFinishForSend(.recordingRestarted)
         VoiceLog.log("[VoiceInputDebug] handleMainButtonTap called, state=\(state), vad.isRunning=\(vad.isRunning), isSpeaking=\(vad.isSpeaking), runningDuration=\(String(format: "%.1f", vad.runningDuration))s, ttsPlaying=\(VoiceOutputPlayer.shared.isPlaying), micPerm=\(VoiceActivityDetector.microphonePermission)")
         // [T-voice-interrupt-cannot-restart] `isCapturing`, not `isRunning`: an
         // interruption that never delivered its `.ended` (answering a FaceTime
@@ -464,7 +469,9 @@ final class VoiceInputViewModel: ObservableObject {
     /// Leaving it lets the text carry over; the next voice-mode entry re-seeds
     /// the transcript from inputText anyway (InlineVoiceInputView.onAppear).
     func reset(clearTranscript: Bool = true) {
+        abandonFinishForSend(.voiceDismissed)
         vad.stop()
+        speechAwaitingSegment = false
         if clearTranscript { transcript = "" }
         // [T-voice-panel-gap-after-edit] Leaving voice mode (mic/"T" toggle) while
         // the transcript editor was open used to leave this flag TRUE, so the next
@@ -610,12 +617,29 @@ final class VoiceInputViewModel: ObservableObject {
         }
     }
 
+    // Direct voice-input send waits. The pure gate is tested independently;
+    // the panel owns timer, transcript, retries and cancellation.
+    @Published private(set) var isFinishingForSend = false
+    private var sendGate = VoiceSendGate()
+    private var finishCompletion: (@MainActor (Bool) -> Void)?
+    private var finishPollTimer: Timer?
+    static let finishForSendTimeout: TimeInterval = 60
+
+    /// Anything captured has not become transcript text yet.
+    var hasUntranscribedAudio: Bool {
+        (vad.isCapturing && speechAwaitingSegment) || !pendingSegments.isEmpty || pendingTranscriptions > 0
+    }
+    private var speechAwaitingSegment = false
+
     /// Count of in-flight transcription tasks. Drives the `isTranscribing`
     /// loading indicator WITHOUT changing the capture state — so the waveform
     /// keeps showing (mic never stops) while a loading ring spins over it.
     private var pendingTranscriptions = 0 {
         didSet { isTranscribing = pendingTranscriptions > 0 }
     }
+    /// Monotonic failures let a pending Send distinguish this attempt from an
+    /// older error still shown in the retry UI.
+    private var transcriptionFailureCount = 0
     /// True while ≥1 transcription is running — overlays a spinner on the mic.
     @Published var isTranscribing = false
     private var pendingTranscriptionTasks: [Task<Void, Never>] = []
@@ -650,7 +674,15 @@ final class VoiceInputViewModel: ObservableObject {
     /// meets the minimum-length gate; otherwise the short audio is discarded
     /// and the panel simply returns to idle.
     private func handleSegment(_ audioData: Data, reason: SegmentEndReason) {
-        guard !audioData.isEmpty else { return }
+        let hadSpeech = speechAwaitingSegment
+        speechAwaitingSegment = false
+        guard !audioData.isEmpty else {
+            if hadSpeech {
+                transcriptionFailureCount &+= 1
+                report(.noSpeechRecognized)
+            }
+            return
+        }
         if isEditingTranscript { return }
 
         pendingSegments.append(audioData)
@@ -672,6 +704,7 @@ final class VoiceInputViewModel: ObservableObject {
             guard totalSeconds >= Self.minSegmentSeconds else {
                 VoiceLog.log("silence auto-stop: below min threshold, discarding \(String(format: "%.1f", totalSeconds))s")
                 pendingSegments.removeAll(keepingCapacity: true)
+                transcriptionFailureCount &+= 1
                 // [T-voice-input-failure-feedback] (#134) Speaking under
                 // minSegmentSeconds then falling silent used to discard the
                 // audio with no UI change at all — the single likeliest cause of
@@ -826,6 +859,72 @@ final class VoiceInputViewModel: ObservableObject {
         transcribeMerged(merged)
     }
 
+    /// Stops capture, flushes the last spoken segment and leaves queued ASR
+    /// work alive for `finishCaptureForSend` to await. Unlike a user pause,
+    /// there is no raw-buffer fallback: the active send owns the final segment.
+    private func stopCaptureForSend() {
+        vad.flush()
+        DispatchQueue.main.async { [weak self] in self?.flushPendingSegments() }
+        vad.stop()
+        state = .waiting
+        listeningLabelToken &+= 1
+        cancelTipCycle()
+        recordingTipIndex = 0
+        VoiceModePreference.shared.isCapturing = false
+        cancelTotalRecordingTimer()
+    }
+
+    /// Stop the mic and do not continue until every queued transcription has
+    /// reached its terminal state. A failed or timed-out transcription means
+    /// send is cancelled; its audio remains available in the retry UI.
+    func finishCaptureForSend(completion: @escaping @MainActor (Bool) -> Void) {
+        guard !sendGate.isWaiting else { return }
+        guard hasUntranscribedAudio else { completion(true); return }
+        guard let attempt = sendGate.begin() else { return }
+        isFinishingForSend = true
+        finishCompletion = completion
+        let failuresBefore = transcriptionFailureCount
+        let started = Date()
+        if vad.isCapturing { stopCaptureForSend() }
+        else { flushPendingSegments() }
+        var idleTicks = 0
+        finishPollTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
+            Task { @MainActor in
+                guard let self, self.sendGate.isCurrent(attempt) else { timer.invalidate(); return }
+                if !self.pendingSegments.isEmpty && !self.vad.isCapturing { self.flushPendingSegments() }
+                let verdict = VoiceSendGate.verdict(
+                    queuedSegments: self.pendingSegments.count, inFlight: self.pendingTranscriptions,
+                    failedSinceStart: self.transcriptionFailureCount > failuresBefore,
+                    elapsed: Date().timeIntervalSince(started), timeout: Self.finishForSendTimeout,
+                    idleTicks: &idleTicks)
+                if case .end(let end) = verdict { self.concludeFinishForSend(attempt: attempt, end) }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        finishPollTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.finishForSendTimeout + 2) { [weak self] in
+            self?.concludeFinishForSend(attempt: attempt, .timedOut)
+        }
+    }
+
+    private func concludeFinishForSend(attempt: Int, _ end: VoiceSendGate.End) {
+        guard sendGate.conclude(attempt) else { return }
+        finishPollTimer?.invalidate(); finishPollTimer = nil
+        isFinishingForSend = false
+        let completion = finishCompletion; finishCompletion = nil
+        if end == .timedOut {
+            MinisToast.show(AppLocalized("Still transcribing. Tap Send again when the text appears."),
+                            duration: 3, systemImage: "hourglass")
+        }
+        completion?(end == .send)
+    }
+
+    func abandonFinishForSend(_ end: VoiceSendGate.End) {
+        guard let attempt = sendGate.pending else { return }
+        concludeFinishForSend(attempt: attempt, end)
+    }
+
     /// [T-voice-input-failure-feedback] (#144) Send a merged utterance, or say
     /// so when the merge produced nothing.
     ///
@@ -834,6 +933,7 @@ final class VoiceInputViewModel: ObservableObject {
     /// no `else`, so that outcome discarded the utterance in total silence.
     private func transcribeMerged(_ merged: Data?) {
         guard let merged else {
+            transcriptionFailureCount &+= 1
             report(.noSpeechRecognized)
             return
         }
@@ -919,6 +1019,7 @@ final class VoiceInputViewModel: ObservableObject {
                 }
                 VoiceLog.log("ERROR transcription failed: \(error.localizedDescription)")
                 self.logger.error("Transcription failed: \(error.localizedDescription)")
+                self.transcriptionFailureCount &+= 1
                 self.transcribeError = error.localizedDescription
                 attemptFailed = true
                 // [T-voice-input-failure-feedback] (#144) The error pill this
@@ -1041,6 +1142,7 @@ final class VoiceInputViewModel: ObservableObject {
     }
 
     func cancelTranscription() {
+        abandonFinishForSend(.cancelled)
         for task in pendingTranscriptionTasks { task.cancel() }
         pendingTranscriptionTasks.removeAll()
         transcriptGeneration &+= 1
@@ -1052,10 +1154,12 @@ final class VoiceInputViewModel: ObservableObject {
     /// user stays in voice mode (the inline panel remains), but the mic is no
     /// longer listening — they tap the mic again to dictate the next message.
     func clearAndRearm() {
+        abandonFinishForSend(.cancelled)
         // Invalidate any in-flight transcription so a late result can't refill the
         // field after the send (residual-text bug).
         transcriptGeneration &+= 1
         transcript = ""
+        speechAwaitingSegment = false
         if isEditingTranscript { VoiceLog.log("[voice-edit-site] clearAndRearm(send) true→false") }
         isEditingTranscript = false
         // The message was sent — drop any sub-threshold audio still pending so it
@@ -1073,6 +1177,7 @@ final class VoiceInputViewModel: ObservableObject {
 
     /// Enter keyboard-edit mode: pause VAD so manual edits aren't overwritten.
     func beginEditing() {
+        abandonFinishForSend(.textEdited)
         // [T-voice-bg-fg-gap] Idempotency guard + site log. The only caller is
         // the read-only transcript's double-tap, but the device-log flap
         // (isEditingTranscript true→false→true, 12:12:41→43) needs every entry
@@ -1124,17 +1229,20 @@ final class VoiceInputViewModel: ObservableObject {
 
     /// Sync external (input-box) edits back into the transcript.
     func setTranscript(_ text: String) {
+        if text != transcript { abandonFinishForSend(.textEdited) }
         transcript = text
     }
 
     /// Delete the last character of the transcript (backspace).
     func deleteLastCharacter() {
+        abandonFinishForSend(.textEdited)
         guard !transcript.isEmpty else { return }
         transcript.removeLast()
     }
 
     /// Clear the whole transcript (the "clear all" affordance).
     func clearTranscript() {
+        abandonFinishForSend(.textEdited)
         guard !transcript.isEmpty else { return }
         transcript = ""
     }
@@ -1147,6 +1255,7 @@ extension VoiceInputViewModel: VoiceActivityDelegate {
         VoiceLog.log("delegate voiceActivityDidStart (state=\(state), editing=\(isEditingTranscript))")
         // Ignore detected speech while the user is hand-editing the transcript.
         guard !isEditingTranscript else { return }
+        speechAwaitingSegment = true
         state = .recording
         // Speech detected — push the no-speech idle deadline back out.
         resetIdleTimer()
@@ -1163,8 +1272,10 @@ extension VoiceInputViewModel: VoiceActivityDelegate {
     /// Capture was interrupted (call/Siri/route) and couldn't auto-resume — reset
     /// to idle so the mic button reflects "stopped" instead of a frozen waveform.
     func voiceActivityInterrupted() {
+        abandonFinishForSend(.cancelled)
         // Flush any audio captured before the interruption, then return to idle.
         flushPendingSegments()
+        speechAwaitingSegment = false
         state = .waiting
         listeningLabelToken &+= 1
         cancelTipCycle()

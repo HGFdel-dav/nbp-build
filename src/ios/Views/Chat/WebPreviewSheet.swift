@@ -724,8 +724,8 @@ struct MinisSafariView: View {
 
     @State private var showShareSheet: Bool = false
 
-    init(url: URL, localFile: Bool, onCollapse: (() -> Void)? = nil) {
-        _holder = StateObject(wrappedValue: WebViewHolder(url: url, localFile: localFile))
+    init(url: URL, localFile: Bool, onCollapse: (() -> Void)? = nil, holder: WebViewHolder? = nil) {
+        _holder = StateObject(wrappedValue: holder ?? WebViewHolder(url: url, localFile: localFile))
         self.shareURL = url
         self.isLocalFile = localFile
         self.onCollapse = onCollapse
@@ -866,11 +866,11 @@ struct MinisLinkPreviewView: View {
     @State private var showShareSheet = false
     @State private var desktopMode: Bool = false
 
-    init(url: URL, browserPool: BrowserTabPool?, onExpand: ((WebViewHolder) -> Void)? = nil) {
+    init(url: URL, browserPool: BrowserTabPool?, onExpand: ((WebViewHolder) -> Void)? = nil, holder: WebViewHolder? = nil) {
         self.url = url
         self.browserPool = browserPool
         self.onExpand = onExpand
-        _holder = StateObject(wrappedValue: WebViewHolder(url: url, localFile: false))
+        _holder = StateObject(wrappedValue: holder ?? WebViewHolder(url: url, localFile: false))
     }
 
     var body: some View {

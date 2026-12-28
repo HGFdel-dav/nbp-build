@@ -245,6 +245,7 @@ extension AIChatViewModel {
                 let iid = instance.id
                 return AnthropicProvider(
                     oauthTokenProvider: { try await ClaudeOAuthManager.shared.validAccessToken(instanceId: iid) },
+                    quotaObservation: SubscriptionObservation(instance),
                     model: entry.model,
                     basePath: customBase,
                     appendV1Suffix: appendV1
@@ -294,6 +295,7 @@ extension AIChatViewModel {
                     model: entry.model
                 )
                 provider.codexAccountId = CodexOAuthManager.shared.accountId(instanceId: iid)
+                provider.quotaObservation = SubscriptionObservation(instance)
                 return provider
             }
         case .antigravity:
@@ -449,6 +451,10 @@ extension AIChatViewModel {
 
     func resolveCurrentEntry() -> ModelEntry? {
         let store = ProviderConfigStore.shared
+        // Draft IDs do not participate in the shared resolution cache.
+        if sessionId == nil, let eid = draftEntryId, let entry = store.entry(for: eid) {
+            return entry
+        }
         let key = ResolveCacheKey(
             sessionId: sessionId ?? "",
             cachedModelId: cachedSessionModelId,

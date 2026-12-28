@@ -67,18 +67,19 @@ extension AIChatViewModel {
     ///   it. A programmatic caller passes its text here so the user's in-flight
     ///   draft is never read, written, or cleared.
     func enqueuePrompt(silent: Bool = false, deferUntilIdle: Bool = false,
-                       overrideText: String? = nil) {
+                       overrideText: String? = nil, overrideAttachments: [InputAttachment] = []) {
         let usingComposer = overrideText == nil
         queuePreparationBlocked = false
         let text = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !attachments.isEmpty, isProcessing else { return }
+        let pendingAttachments = usingComposer ? attachments : overrideAttachments
+        guard !text.isEmpty || !pendingAttachments.isEmpty, isProcessing,
+              pendingAttachments.allSatisfy({ $0.loadState == .ready }) else { return }
         // [T-user-ask] The user's own message typed while a question card is
         // up replaces that question (official superseded_by_user_message).
         if usingComposer { supersedePendingUserAskForNewUserMessage() }
         if !silent {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
-        let pendingAttachments = attachments
         // [T-paste-live-bubble-card] Same birth-time card plan as send(): the
         // queued bubble keeps the [Pasted#N] literal in its text and is born
         // with the chip-style cards; the drain writes the files to the
@@ -98,8 +99,7 @@ extension AIChatViewModel {
         // Only the composer's own send empties the composer. A programmatic
         // prompt carried its text in `overrideText` and must leave the user's
         // draft exactly as they left it.
-        if usingComposer { inputText = "" }
-        attachments = []
+        if usingComposer { inputText = ""; attachments = [] }
         logger.info("Enqueued prompt (\(text.count)ch, \(pendingAttachments.count) attachments), queue size=\(self.promptQueue.count)")
         // [T-ios-queued-candidate-not-onscreen] Log the queued candidate text
         // (prefix 100) + a queue/messages snapshot so we can later correlate a
@@ -112,6 +112,7 @@ extension AIChatViewModel {
     func removeQueuedPrompt(id: UUID) {
         promptQueue.removeAll { $0.id == id }
         messages.removeAll { $0.queuedPromptId == id }
+        dropPresetsOfStoppedTurn()
     }
 
     /// Withdraw a queued message from the chat before it gets injected into the agent loop.
@@ -121,6 +122,7 @@ extension AIChatViewModel {
         let cached = promptQueue.first(where: { $0.id == promptId })?.attachments.map(\.cacheURL) ?? []
         promptQueue.removeAll { $0.id == promptId }
         messages.removeAll { $0.id == messageId }
+        dropPresetsOfStoppedTurn()
         if !cached.isEmpty {
             Task { await AttachmentIO.remove(cached) }
         }

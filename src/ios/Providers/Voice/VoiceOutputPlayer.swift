@@ -34,22 +34,9 @@ enum VoiceOutputPreferences {
         set { UserDefaults.standard.set(newValue, forKey: mutedKey) }
     }
 
-    private static let volumeKey = "voice.output.volume"
-
-    /// Playback volume (0.0–1.0) for read-replies TTS (cloud + system paths).
-    /// Default 1.0. Persisted so it survives across replies.
-    /// [T-115-volume-slider] App Store 1.15 "朗读新增音量滑块": the floating
-    /// speech capsule's expanded mode carries a compact volume slider; both the
-    /// cloud AVAudioPlayer path and the AVSpeechSynthesizer path read this value
-    /// so a single control affects every TTS route. The System path used to read
-    /// `SystemVoicePreferences.volume` ("speechVolume") — the capsule now writes
-    /// BOTH keys for migration safety (see SpeechPlayerControl).
     static var volume: Float {
-        get {
-            let v = UserDefaults.standard.object(forKey: volumeKey) as? Float ?? 1.0
-            return min(max(v, 0), 1)
-        }
-        set { UserDefaults.standard.set(min(max(newValue, 0), 1), forKey: volumeKey) }
+        get { ReadAloudVolume.read(.standard) }
+        set { ReadAloudVolume.write(newValue, to: .standard) }
     }
 
     private static let offXKey = "voiceCapsule.anchorOffset.dx"
@@ -142,7 +129,7 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
     /// yet) AND nothing is currently playing (so it reads as "loading", not as a
     /// background prefetch behind active playback).
     private func refreshSynthesizingState() {
-        let generating = queue.contains { $0.task != nil && $0.audio == nil && !$0.failed }
+        let generating = queue.contains { $0.boosting != nil || ($0.task != nil && $0.audio == nil && !$0.failed) }
         let next = generating && player == nil
         if next != isSynthesizing { isSynthesizing = next }
     }
@@ -160,6 +147,9 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
         let ownerSessionId: String
         var audio: Data?          // nil until synthesize completes
         var failed = false        // synthesize errored → skip on playback
+        var boosting: Task<Data?, Never>?
+        var preparedGain: Float?
+        var boostedAudio: Data?
         var task: Task<Void, Never>?
         init(seq: Int, text: String, ownerSessionId: String) {
             self.seq = seq; self.text = text; self.ownerSessionId = ownerSessionId
@@ -293,7 +283,7 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
 
     /// Stop everything: cancel in-flight synth, clear the queue, stop playback.
     func stopAll() {
-        for u in queue { u.task?.cancel() }
+        for u in queue { u.task?.cancel(); u.boosting?.cancel() }
         queue.removeAll()
         player?.stop()
         player = nil
@@ -313,7 +303,7 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
     func stopSession(_ sessionId: String) {
         let owned = queue.filter { $0.ownerSessionId == sessionId }
         guard !owned.isEmpty || playingSessionId == sessionId else { return }
-        for u in owned { u.task?.cancel() }
+        for u in owned { u.task?.cancel(); u.boosting?.cancel() }
         queue.removeAll { $0.ownerSessionId == sessionId }
         VoiceLog.log("TTS stopSession owner=\(String(sessionId.prefix(8))) cleared=\(owned.count) remaining=\(queue.count) playingWasOurs=\(playingSessionId == sessionId)")
         if playingSessionId == sessionId {
@@ -324,6 +314,7 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
             isPaused = false
             pumpPlayback()   // continue with other sessions' queued content
         }
+        if player == nil, !queue.isEmpty { pumpPlayback() }
         refreshSynthesizingState()
         if queue.isEmpty && player == nil {
             isPlaying = false
@@ -353,7 +344,8 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
     /// VoiceOutputPreferences.volume in `pumpPlayback`. No-op when nothing is
     /// playing.
     func setVolume(_ volume: Float) {
-        player?.volume = min(max(volume, 0), 1)
+        // The waveform above 100% is prepared once per unit, not in the slider callback.
+        player?.volume = ReadAloudVolume.playerVolume(volume)
     }
 
     /// Pause the currently-playing cloud audio (queue keeps filling in background).
@@ -372,6 +364,7 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
     /// ALWAYS kicks the pump so a queue that drained its player while paused
     /// (external recording stopped our AVAudioPlayer) starts its next unit.
     func resume() {
+        AudioSessionCoordinator.shared.clearExternalPauseLatch()
         guard isPaused else { return }
         isPaused = false
         if let p = player { p.play() } else { pumpPlayback() }
@@ -603,12 +596,38 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
         }
         guard let audio = front.audio else { return }  // front not generated yet
 
+        let volume = VoiceOutputPreferences.volume
+        let gain = ReadAloudVolume.boostGain(volume)
+        guard front.boosting == nil else { return }
+        if gain > 1.0001, front.preparedGain != gain {
+            // Keep the unit in the queue so pause, stop and owner changes still apply.
+            front.boostedAudio = nil
+            let worker = Task.detached(priority: .userInitiated) {
+                ReadAloudBoost.amplified(audio, gain: gain)
+            }
+            front.boosting = worker
+            refreshSynthesizingState()
+            Task { @MainActor [weak self, weak front] in
+                let data = await worker.value
+                guard let self, let front, self.queue.first === front, !worker.isCancelled else { return }
+                front.preparedGain = gain
+                front.boostedAudio = data
+                front.boosting = nil
+                self.pumpPlayback()
+                self.refreshSynthesizingState()
+            }
+            return
+        }
+        let playable = front.preparedGain == gain ? (front.boostedAudio ?? audio) : audio
         queue.removeFirst()
         playingSeq = front.seq
         playingSessionId = front.ownerSessionId
         do {
             try activatePlaybackSession()
-            let p = try AVAudioPlayer(data: audio)
+            let p: AVAudioPlayer
+            if front.boostedAudio != nil, front.preparedGain == gain,
+               let boosted = try? AVAudioPlayer(data: playable) { p = boosted }
+            else { p = try AVAudioPlayer(data: audio) }
             p.delegate = self
             // Real-time variable speed: rate is applied at PLAYBACK (not synthesis),
             // so changing speed takes effect on the CURRENTLY-playing audio.
@@ -616,9 +635,9 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
             p.rate = VoiceOutputPreferences.speedMultiplier
             // [T-115-volume-slider] Volume applied at playback like rate, so a
             // slider change takes effect on the currently-playing unit too.
-            p.volume = VoiceOutputPreferences.volume
+            p.volume = ReadAloudVolume.playerVolume(volume)
             p.prepareToPlay()
-            p.play()
+            guard p.play() else { throw CocoaError(.fileReadCorruptFile) }
             player = p
             isPlaying = true
             VoiceLog.log(String(format: "TTS ▶︎ play #%d owner=%@ dur=%.2fs rate=%.2f queueAhead=%d bufferedAfter=%.2fs",
@@ -668,3 +687,146 @@ extension VoiceOutputPlayer: AVAudioPlayerDelegate {
         }
     }
 }
+
+// BEGIN ReadAloudVolume
+/// [T-readaloud-volume] Read-aloud volume, 0...2, default 1.0 (= the behaviour
+/// before the slider existed).
+///
+/// It is a GAIN on this app's own speech signal, which the system then scales by
+/// the single media volume every app shares. Up to 1.0 the player's own volume
+/// does it. [T-readaloud-boost] Above 1.0 (the slider goes to 200%) the player
+/// cannot go: AVAudioPlayer and AVSpeechUtterance both stop at 1.0. The part
+/// above is applied to the samples before they are played
+/// (`ReadAloudBoost`), with a soft limiter so loud passages are rounded off
+/// rather than clipped. (Other apps' audio is already ducked while reading
+/// aloud: the replyTTS session profile carries `.duckOthers`.)
+///
+/// Stored under the existing "speechVolume" key, which the System voice already
+/// read and the Settings > Enhanced Background > Speech > Volume slider (and the
+/// `speech.volume` config path) already wrote - one value, so a user's earlier
+/// choice carries over and the two controls never disagree or multiply.
+/// Read through NSNumber: `as? Float` on a value stored as a Double (e.g. by a
+/// config write) fails and silently fell back to 1.0.
+enum ReadAloudVolume {
+    static let key = "speechVolume"
+    static let legacyKey = "voice.output.volume"
+    static let defaultValue: Float = 1.0
+    /// 200%. A value stored by an older build (0...1) reads as it was.
+    static let maxValue: Float = 2.0
+
+    /// 0...2; NaN / infinity fall back to the default.
+    static func clamp(_ v: Float) -> Float {
+        guard v.isFinite else { return defaultValue }
+        return min(maxValue, max(0, v))
+    }
+
+    /// The part a player's (or an utterance's) own `volume` carries: 0...1.
+    static func playerVolume(_ v: Float) -> Float {
+        min(1, clamp(v))
+    }
+
+    /// The part applied to the samples: 1 (nothing to do) up to 2.
+    static func boostGain(_ v: Float) -> Float {
+        max(1, clamp(v))
+    }
+
+    static func read(_ defaults: UserDefaults) -> Float {
+        guard let n = (defaults.object(forKey: key) ?? defaults.object(forKey: legacyKey)) as? NSNumber else { return defaultValue }
+        return clamp(n.floatValue)
+    }
+
+    static func write(_ v: Float, to defaults: UserDefaults) {
+        let value = clamp(v)
+        if (defaults.object(forKey: key) as? NSNumber)?.floatValue != value { defaults.set(value, forKey: key) }
+        // Old readers did not understand gain above unity.
+        if (defaults.object(forKey: legacyKey) as? NSNumber)?.floatValue != playerVolume(value) {
+            defaults.set(playerVolume(value), forKey: legacyKey)
+        }
+    }
+
+    /// Whole percent for the slider's label / accessibility value.
+    static func percent(_ v: Float) -> Int {
+        Int((clamp(v) * 100).rounded())
+    }
+}
+// END ReadAloudVolume
+
+// BEGIN ReadAloudBoost
+/// [T-readaloud-boost] Read-aloud louder than 100%: the samples themselves are
+/// amplified, since no player volume goes above 1.0.
+///
+/// A plain multiply would clip every peak that passes full scale, which is
+/// heard as crackle. So the gain is followed by a soft limiter: below the knee
+/// the signal is exactly `gain x sample`; above it the excess is folded into
+/// the remaining headroom with tanh, approaching but never reaching full
+/// scale. Speech synthesised by TTS models peaks well below full scale most
+/// of the time, so most of it gets the full gain and only the loudest
+/// syllables are rounded.
+enum ReadAloudBoost {
+    /// Where the limiter starts to bend, as a fraction of full scale.
+    static let knee: Float = 0.8
+
+    /// One sample through gain and limiter. Always within -1...1.
+    static func shaped(_ sample: Float, gain: Float) -> Float {
+        let x = sample * gain
+        let magnitude = abs(x)
+        guard magnitude > knee else { return x }
+        let headroom = 1 - knee
+        let folded = knee + headroom * tanh((magnitude - knee) / headroom)
+        return x < 0 ? -folded : folded
+    }
+
+    /// `audio` (any format AVAudioFile reads: WAV, MP3, AAC...) amplified by
+    /// `gain`, as 16-bit WAV at the same sample rate and channel count. `nil`
+    /// when nothing is to be done (gain <= 1) or the audio cannot be decoded -
+    /// the caller then plays the original, at 100%.
+    static func amplified(_ audio: Data, gain: Float) -> Data? {
+        guard gain > 1.0001, !Task.isCancelled else { return nil }
+        let directory = FileManager.default.temporaryDirectory
+        let stem = "readaloud-boost-\(UUID().uuidString)"
+        let source = directory.appendingPathComponent(stem + ".in")
+        let target = directory.appendingPathComponent(stem + ".wav")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: target)
+        }
+        do {
+            try audio.write(to: source, options: .completeFileProtectionUnlessOpen)
+            let input = try AVAudioFile(forReading: source)
+            let format = input.processingFormat          // deinterleaved Float32
+            guard !Task.isCancelled, input.length > 0, format.channelCount > 0,
+                  input.length <= 8_000_000 / Int64(format.channelCount) else { return nil }
+            let frames = AVAudioFrameCount(input.length)
+            guard frames > 0,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
+            try input.read(into: buffer)
+            guard !Task.isCancelled, buffer.frameLength > 0, let channels = buffer.floatChannelData else { return nil }
+            for channel in 0..<Int(format.channelCount) {
+                let samples = channels[channel]
+                for i in 0..<Int(buffer.frameLength) {
+                    if i.isMultiple(of: 8192), Task.isCancelled { return nil }
+                    samples[i] = shaped(samples[i], gain: gain)
+                }
+            }
+            let settings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: format.sampleRate,
+                AVNumberOfChannelsKey: format.channelCount,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
+            ]
+            // Scoped so the file is closed (its header finalised) before it
+            // is read back.
+            do {
+                let output = try AVAudioFile(forWriting: target, settings: settings,
+                                             commonFormat: .pcmFormatFloat32, interleaved: false)
+                try output.write(from: buffer)
+            }
+            return try Data(contentsOf: target)
+        } catch {
+            return nil
+        }
+    }
+}
+// END ReadAloudBoost

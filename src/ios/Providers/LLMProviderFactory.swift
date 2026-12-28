@@ -239,6 +239,7 @@ enum LLMProviderFactory {
             let iid = instance.id
             return AnthropicProvider(
                 oauthTokenProvider: { try await ClaudeOAuthManager.shared.validAccessToken(instanceId: iid) },
+                quotaObservation: SubscriptionObservation(instance),
                 model: model,
                 basePath: customBase,
                 appendV1Suffix: appendV1
@@ -310,6 +311,7 @@ enum LLMProviderFactory {
                 model: model
             )
             provider.codexAccountId = CodexOAuthManager.shared.accountId(instanceId: iid)
+            provider.quotaObservation = SubscriptionObservation(instance)
             return provider
         }
     }

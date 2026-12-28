@@ -5089,7 +5089,7 @@ private final class AudioTapGesture: UITapGestureRecognizer {
         guard let url = fileURL else { return }
         guard let presenter = self.view?.nearestViewController() else { return }
         // Playback continues seamlessly — global player is shared with preview
-        let preview = MinisAudioPreviewView(fileURL: url)
+        let preview = MinisAudioPreviewView(fileURL: url, sourceSession: view?.owningChatSearchLink?.sessionId)
         let hosting = UIHostingController(rootView: preview)
         if let sheet = hosting.sheetPresentationController {
             sheet.detents = [.large()]
@@ -5105,6 +5105,9 @@ private final class InlineAudioController: NSObject {
 
     private let fileURL: URL?
     private weak var playButton: UIButton?
+    @MainActor private var audioSession: String? {
+        playButton?.owningChatSearchLink?.sessionId ?? AIChatViewModel.activeSessionId
+    }
     private weak var slider: UISlider?
     private weak var durationLabel: UILabel?
     private var cancellables = Set<AnyCancellable>()
@@ -5147,7 +5150,7 @@ private final class InlineAudioController: NSObject {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] playing, activeURL in
                     guard let self, let url = self.fileURL else { return }
-                    let isActive = activeURL == url
+                    let isActive = activeURL == url && gp.playbackSession == self.audioSession
                     let icon = isActive && playing ? "pause.circle.fill" : "play.circle.fill"
                     self.playButton?.setImage(UIImage(systemName: icon, withConfiguration: iconConfig), for: .normal)
                 }
@@ -5157,7 +5160,7 @@ private final class InlineAudioController: NSObject {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] time, activeURL in
                     guard let self, let url = self.fileURL else { return }
-                    if activeURL == url {
+                    if activeURL == url && gp.playbackSession == self.audioSession {
                         self.slider?.value = Float(time)
                     }
                 }
@@ -5167,7 +5170,7 @@ private final class InlineAudioController: NSObject {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] dur, activeURL in
                     guard let self, let url = self.fileURL else { return }
-                    if activeURL == url {
+                    if activeURL == url && gp.playbackSession == self.audioSession {
                         self.slider?.maximumValue = Float(dur)
                         self.durationLabel?.text = Self.formatTime(dur)
                     }
@@ -5179,17 +5182,17 @@ private final class InlineAudioController: NSObject {
     @MainActor @objc private func togglePlayPause() {
         guard let url = fileURL else { return }
         let gp = GlobalAudioPlayer.shared
-        if gp.isActive(url: url) {
+        if gp.isActive(url: url, session: audioSession) {
             gp.togglePlayPause()
         } else {
-            gp.play(url: url)
+            gp.play(url: url, session: audioSession)
         }
     }
 
     @MainActor @objc private func sliderChanged() {
         guard let url = fileURL, let slider else { return }
         let gp = GlobalAudioPlayer.shared
-        if gp.isActive(url: url) {
+        if gp.isActive(url: url, session: audioSession) {
             gp.seek(to: TimeInterval(slider.value))
         }
     }
@@ -7312,6 +7315,9 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
             || action == #selector(copyScreenshotFromMenu(_:)) {
             return true
         }
+        if action == #selector(searchCurrentChat(_:)) {
+            return selectedRange.length > 0 && owningChatSearchLink != nil
+        }
         if action == #selector(addSelectionToChatInput(_:)) {
             return selectedRange.length > 0
         }
@@ -7322,6 +7328,14 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
     /// via the `chatInputAppendRequested` notification. AIChatView listens
     /// and routes to `AIChatViewModel.appendToInputText`, which handles the
     /// `<existing> <selected> ` / `<selected> ` formatting.
+    @objc private func searchCurrentChat(_ sender: Any?) {
+        guard let range = selectedTextRange, let phrase = text(in: range),
+              !phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let link = owningChatSearchLink, ChatSearchLink.allowed(link.sessionId) else { return }
+        resignFirstResponder()
+        link.selectedText = phrase
+    }
+
     @objc func addSelectionToChatInput(_ sender: Any?) {
         guard selectedRange.length > 0,
               let range = Range(selectedRange, in: text) else { return }
@@ -7511,6 +7525,10 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
             ]
         )
         var extras: [UIMenuElement] = [copyFull]
+        if selectedRange.length > 0, owningChatSearchLink != nil {
+            extras.append(UICommand(title: AppLocalized("Search Messages"), image: UIImage(systemName: "magnifyingglass"),
+                                    action: #selector(searchCurrentChat(_:))))
+        }
         if onCopyScreenshot != nil {
             extras.append(UICommand(
                 title: AppLocalized("Copy Screenshot"),
@@ -11873,7 +11891,15 @@ struct SelectableMarkdownView: UIViewRepresentable {
                 let openAction = UIAction(title: AppLocalized("Open in Safari"), image: UIImage(systemName: "safari")) { _ in
                     UIApplication.shared.open(url)
                 }
-                let menu = UIMenu(children: [copyAction, openAction])
+                var actions = [copyAction, openAction]
+                if let sid = textView.owningChatSearchLink?.sessionId, ChatFloatingStore.allowed(sid),
+                   ChatFloatingStore.Source.web(url).valid {
+                    actions.append(UIAction(title: "在浮窗打开", image: UIImage(systemName: "pip.enter")) { [weak textView] _ in
+                        guard textView?.owningChatSearchLink?.sessionId == sid else { return }
+                        ChatFloatingStore.shared.minimize(.web(url), session: sid)
+                    })
+                }
+                let menu = UIMenu(children: actions)
                 return UITextItem.MenuConfiguration(preview: nil, menu: menu)
             case .textAttachment(let attachment):
                 // [D1 T-ios-table-attachment-tap-preview-ios18] On iOS 18 and
@@ -11911,7 +11937,15 @@ struct SelectableMarkdownView: UIViewRepresentable {
                         }
                     }
                 }
-                let menu = UIMenu(children: [copyAction, saveAction])
+                var actions = [copyAction, saveAction]
+                if let sid = textView.owningChatSearchLink?.sessionId, ChatFloatingStore.allowed(sid) {
+                    let item = GalleryItem(id: imageAttach.source, title: "图片", load: { image })
+                    actions.append(UIAction(title: "在浮窗打开", image: UIImage(systemName: "pip.enter")) { [weak textView] _ in
+                        guard textView?.owningChatSearchLink?.sessionId == sid else { return }
+                        ChatFloatingStore.shared.minimize(.gallery(item), session: sid)
+                    })
+                }
+                let menu = UIMenu(children: actions)
                 return UITextItem.MenuConfiguration(preview: nil, menu: menu)
             @unknown default:
                 return nil

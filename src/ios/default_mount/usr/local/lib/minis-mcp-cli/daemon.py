@@ -38,6 +38,8 @@ from transport.http import HTTPTransport, MCPError, expand_env  # noqa: E402
 from utils import config  # noqa: E402
 from utils import deps  # noqa: E402
 
+MAX_STDIO_SERVERS = 3
+SLOT_WAIT_SECONDS = 60.0
 TTL_SECONDS = 600          # per-server idle TTL: 10 minutes
 WATCHDOG_INTERVAL = 30     # TTL scan cadence
 DAEMON_EXIT_GRACE = 60     # after the pool is empty, wait this long before exit
@@ -59,6 +61,7 @@ class MCPServerProcess:
         self.proc = None
         self._lock = threading.Lock()
         self._id = 0
+        self.inflight = 0
         self.last_activity = time.time()
 
     def _next_id(self):
@@ -215,6 +218,7 @@ class MCPHTTPSession:
         self.name = name
         self._transport = HTTPTransport(cfg, name)
         self._lock = threading.Lock()
+        self.inflight = 0
         self.last_activity = time.time()
 
     def is_alive(self):
@@ -248,7 +252,13 @@ class MCPPool:
 
     def __init__(self, on_empty, on_active=None):
         self._pool = {}
-        self._lock = threading.Lock()
+        # [T-mcp-pool-stdio-cap] Re-entrant: get() evicts the LRU server through
+        # evict() while still holding the lock, so the old server is gone before
+        # the new one is spawned and no other request can slip in between.
+        self._lock = threading.RLock()
+        # Signalled whenever a lease is released or a session leaves the pool,
+        # i.e. whenever a full pool may have become able to make room.
+        self._slot_freed = threading.Condition(self._lock)
         self._on_empty = on_empty
         # [T-mcp-daemon-idle-selfkill] GH#233. Notified whenever the pool holds
         # a live session again, so the daemon can clear its exit-grace stamp.
@@ -290,13 +300,62 @@ class MCPPool:
             return session
         return MCPHTTPSession(name, cfg)
 
-    def get(self, name):
+    def _stdio_cap(self):
+        cap, warning = config.resolve_max_stdio_servers(MAX_STDIO_SERVERS)
+        if warning:
+            log.warning("[pool] %s", warning)
+        return cap
+
+    def _make_room(self, name):
+        """[T-mcp-pool-stdio-cap] Called with the lock held, before a new STDIO
+        session for `name` is created: evict least-recently-used idle STDIO
+        servers until starting one more stays within the cap.
+
+        A server serving a request (inflight > 0) is never evicted. If every
+        live STDIO server is busy, wait for one to finish (the condition
+        releases the lock meanwhile) for up to SLOT_WAIT_SECONDS, then fail
+        the request rather than exceed the cap."""
+        cap = self._stdio_cap()
+        deadline = time.monotonic() + SLOT_WAIT_SECONDS
+        while True:
+            stdio = [(n, s) for n, s in self._pool.items()
+                     if isinstance(s, MCPServerProcess) and n != name]
+            if len(stdio) < cap:
+                return
+            # A server whose process already died still holds a slot until gc;
+            # free those before evicting a live one.
+            dead = [n for n, s in stdio if s.inflight == 0 and not s.is_alive()]
+            if dead:
+                log.warning("[%s] process died, evicting", dead[0])
+                self.evict(dead[0])
+                continue
+            idle = [(s.last_activity, n) for n, s in stdio if s.inflight == 0]
+            if idle:
+                _, victim = min(idle)
+                log.info("[pool] evicting %s (LRU, cap=%d)", victim, cap)
+                self.evict(victim)
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MCPError("POOL_FULL", (
+                    "all %d STDIO MCP server slots are busy serving requests; "
+                    "retry when one finishes (raise the limit with %s)"
+                    % (cap, config.MAX_STDIO_SERVERS_ENV)))
+            log.info("[pool] %d STDIO servers busy (cap=%d), %s waiting for a slot",
+                     len(stdio), cap, name)
+            self._slot_freed.wait(remaining)
+
+    def get(self, name, lease=False):
+        """Return the live session for `name`, creating it if needed. With
+        lease=True the session is marked in use until release(session), which
+        protects it from LRU eviction (call_with_retry always leases)."""
         with self._lock:
             session = self._pool.get(name)
             if session is not None and not session.is_alive():
                 log.warning("[%s] process died, evicting", name)
                 session.stop()
                 del self._pool[name]
+                self._slot_freed.notify_all()
                 session = None
             if session is None:
                 cfg = config.get_server(name)
@@ -304,9 +363,17 @@ class MCPPool:
                     raise MCPError("NOT_FOUND", "server '%s' not found" % name)
                 if not cfg.get("enabled", True):
                     raise MCPError("DISABLED", "server '%s' is disabled" % name)
+                if config.is_stdio(cfg):
+                    self._make_room(name)
+                    # _make_room may have waited with the lock released; another
+                    # request for the same server could have created it then.
+                    session = self._pool.get(name)
+            if session is None:
                 log.info("[%s] creating new session", name)
                 session = self._make_session(name, cfg)
                 self._pool[name] = session
+            if lease:
+                session.inflight += 1
             self._was_empty = False
         # [T-mcp-daemon-idle-selfkill] Outside the lock: the pool now holds a
         # live session, so cancel any pending exit grace. This is THE fix — the
@@ -314,9 +381,17 @@ class MCPPool:
         self._on_active()
         return session
 
+    def release(self, session):
+        """End a lease taken by get(lease=True). The session counts as used
+        now, so a long request finishing does not leave it looking stale."""
+        with self._lock:
+            session.inflight = max(0, session.inflight - 1)
+            session.last_activity = time.time()
+            self._slot_freed.notify_all()
+
     def call_with_retry(self, name, fn):
         for attempt in range(2):
-            session = self.get(name)
+            session = self.get(name, lease=True)
             try:
                 return fn(session)
             except MCPError as exc:
@@ -325,10 +400,17 @@ class MCPPool:
                     self.evict(name)
                     continue
                 raise
+            finally:
+                self.release(session)
 
     def evict(self, name):
+        """Remove `name` from the pool and stop it. When called from get()
+        (lock already held) the stop completes before the caller goes on to
+        spawn a replacement."""
         with self._lock:
             session = self._pool.pop(name, None)
+            if session is not None:
+                self._slot_freed.notify_all()
         if session:
             session.stop()
 
@@ -336,17 +418,17 @@ class MCPPool:
         """TTL scan: evict idle-too-long or dead servers. Returns the live count
         and fires on_empty when the pool just became empty."""
         now = time.time()
-        to_evict = []
+        retired = []
         with self._lock:
             for name, session in list(self._pool.items()):
-                if now - session.last_activity > TTL_SECONDS:
-                    log.info("[%s] TTL expired, killing", name)
-                    to_evict.append(name)
-                elif not session.is_alive():
-                    log.warning("[%s] process died, evicting", name)
-                    to_evict.append(name)
-        for name in to_evict:
-            self.evict(name)
+                if session.inflight:
+                    continue
+                if now - session.last_activity > TTL_SECONDS or not session.is_alive():
+                    retired.append(self._pool.pop(name))
+            if retired:
+                self._slot_freed.notify_all()
+        for session in retired:
+            session.stop()
         # [T-mcp-daemon-idle-selfkill] GH#233. Fire on_empty only on a genuine
         # non-empty -> empty transition (what the docstring always claimed).
         # Firing on every scan of an already-empty pool started the exit grace

@@ -312,42 +312,135 @@ final class BrowserWindowPlacement {
 /// Navigation starts headless. Cross-origin child frames inherit the parent's
 /// state through a source-checked message; late frames ask again. No page data/logs.
 enum BrowserWindowMediaScript {
+    private static let channel = UUID().uuidString
     static func call(_ hidden: Bool) -> String {
         let flag = hidden ? "true" : "false"
-        return "window.__minisBrowserWindow && window.__minisBrowserWindow.setHidden(\(flag));"
+        return "window.__minisBrowserWindow && window.__minisBrowserWindow.setHidden('\(channel)', \(flag)); undefined"
     }
     static func userScript() -> WKUserScript {
         WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false)
     }
-    static let source = #"""
+    static let source = template.replacingOccurrences(of: "__MINIS_WINDOW_CHANNEL__", with: channel)
+    private static let template = #"""
 (function () {
     if (window.__minisBrowserWindow) return;
     var hidden = true;
+    var channel = '__MINIS_WINDOW_CHANNEL__';
     var setKind = 'minis-browser-window-set-v1';
     var askKind = 'minis-browser-window-ask-v1';
     function setHidden(value) {
-        hidden = value === true;
-        if (hidden) document.querySelectorAll('audio,video').forEach(function (m) { m.pause(); });
+        if (typeof value !== 'boolean') return;
+        hidden = value;
+        if (hidden) { try { document.querySelectorAll('audio,video').forEach(function (m) { m.pause(); }); } catch (_) {} }
         for (var i = 0; i < window.frames.length; i++) {
-            try { window.frames[i].postMessage({ kind: setKind, hidden: hidden }, '*'); } catch (_) {}
+            try { window.frames[i].postMessage({ kind: setKind, channel: channel, hidden: hidden }, '*'); } catch (_) {}
         }
     }
-    window.__minisBrowserWindow = { setHidden: setHidden };
+    Object.defineProperty(window, '__minisBrowserWindow', {
+        value: Object.freeze({ setHidden: function (tag, value) {
+            if (window === window.top && tag === channel) setHidden(value);
+        } })
+    });
     addEventListener('message', function (event) {
         var data = event.data;
-        if (!data || typeof data !== 'object') return;
+        if (!data || typeof data !== 'object' || data.channel !== channel) return;
+        event.stopImmediatePropagation();
         if (data.kind === setKind && window !== window.top && event.source === window.parent) {
             setHidden(data.hidden);
         } else if (data.kind === askKind && event.source) {
             // Only answer direct children, never an unrelated window or the opener.
             for (var i = 0; i < window.frames.length; i++) {
                 if (event.source === window.frames[i]) {
-                    event.source.postMessage({ kind: setKind, hidden: hidden }, '*'); break;
+                    event.source.postMessage({ kind: setKind, channel: channel, hidden: hidden }, '*'); break;
                 }
             }
         }
+    }, true);
+    if (window !== window.top) window.parent.postMessage({ kind: askKind, channel: channel }, '*');
+    function report(kind) {
+      try { window.webkit.messageHandlers.minisHeadlessUI.postMessage(kind); } catch (e) {}
+    }
+    var GP = window.Geolocation && Geolocation.prototype;
+    if (GP) {
+      var origGet = GP.getCurrentPosition;
+      var origWatch = GP.watchPosition;
+      var origClear = GP.clearWatch;
+      var nextFakeWatch = -1;
+      var deniedError = function (error) {
+        if (typeof error !== 'function') { return; }
+        setTimeout(function () {
+          try {
+            error({ code: 1, message: 'User denied Geolocation',
+                    PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 });
+          } catch (e) {}
+        }, 0);
+      };
+      GP.getCurrentPosition = function (success, error) {
+        if (hidden) { report('geolocation'); deniedError(error); return; }
+        return origGet.apply(this, arguments);
+      };
+      GP.watchPosition = function (success, error) {
+        if (hidden) { report('geolocation'); deniedError(error); return nextFakeWatch--; }
+        return origWatch.apply(this, arguments);
+      };
+      GP.clearWatch = function (id) {
+        if (typeof id === 'number' && id < 0) { return; }
+        return origClear.apply(this, arguments);
+      };
+    }
+    function notAllowed() {
+      var err;
+      try { err = new DOMException('Permission denied', 'NotAllowedError'); }
+      catch (e) { err = new Error('Permission denied'); err.name = 'NotAllowedError'; }
+      return Promise.reject(err);
+    }
+    var MDP = window.MediaDevices && MediaDevices.prototype;
+    ['getUserMedia', 'getDisplayMedia'].forEach(function (name) {
+      var orig = MDP && MDP[name];
+      if (typeof orig !== 'function') { return; }
+      MDP[name] = function () {
+        if (hidden) { report('media'); return notAllowed(); }
+        return orig.apply(this, arguments);
+      };
     });
-    if (window !== window.top) window.parent.postMessage({ kind: askKind }, '*');
+    ['DeviceOrientationEvent', 'DeviceMotionEvent'].forEach(function (name) {
+      var C = window[name];
+      var orig = C && C.requestPermission;
+      if (typeof orig !== 'function') { return; }
+      C.requestPermission = function () {
+        if (hidden) { report('motion'); return Promise.resolve('denied'); }
+        return orig.apply(C, arguments);
+      };
+    });
+    // A detached input never dispatches through window. Handle that case too.
+    var click = window.HTMLInputElement && HTMLInputElement.prototype.click;
+    if (typeof click === 'function') HTMLInputElement.prototype.click = function () {
+      if (hidden && isFileInput(this)) { report('file_picker'); return; }
+      return click.apply(this, arguments);
+    };
+    function isFileInput(el) {
+      return el instanceof HTMLInputElement && String(el.type).toLowerCase() === 'file';
+    }
+    window.addEventListener('click', function (e) {
+      if (hidden && isFileInput(e.composedPath ? e.composedPath()[0] : e.target)) { e.preventDefault(); report('file_picker'); }
+    }, true);
+    var IP = window.HTMLInputElement && HTMLInputElement.prototype;
+    var origShowPicker = IP && IP.showPicker;
+    if (typeof origShowPicker === 'function') {
+      IP.showPicker = function () {
+        if (hidden && isFileInput(this)) { report('file_picker'); return; }
+        return origShowPicker.apply(this, arguments);
+      };
+    }
+    var CP = window.Clipboard && Clipboard.prototype;
+    ['read', 'readText'].forEach(function (name) {
+      var orig = CP && CP[name];
+      if (typeof orig !== 'function') { return; }
+      CP[name] = function () {
+        if (hidden) { report('clipboard'); return notAllowed(); }
+        return orig.apply(this, arguments);
+      };
+    });
     function gate(proto, key) {
         var original = proto && proto[key];
         if (typeof original !== 'function') return;

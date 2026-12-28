@@ -12,6 +12,9 @@ extension AIChatViewModel {
     struct CommandResult {
         let output: String
         let exitCode: Int
+        // The normal output is already stripped of terminal control sequences.
+        // Preserve just the requests, not raw terminal text, for final delivery.
+        var previewCaptures: [MinisURLMarker.Capture] = []
     }
 
     /// Execute a command via ISHExecutionCoordinator (serialized, mount-safe).
@@ -121,7 +124,7 @@ extension AIChatViewModel {
         guard let reminder else { return result }
         let shouldAppend = result.exitCode != 0 || silentClass
         guard shouldAppend else { return result }
-        return CommandResult(output: result.output + "\n\n" + reminder, exitCode: result.exitCode)
+        return CommandResult(output: result.output + "\n\n" + reminder, exitCode: result.exitCode, previewCaptures: result.previewCaptures)
     }
 
     /// The original coordinator call + output sanitation/truncation, factored
@@ -185,7 +188,8 @@ extension AIChatViewModel {
         // every update is captured verbatim, ballooning the output with hundreds of redundant lines.
         // We replay each \r as a real terminal would: later text on the same line overwrites earlier text,
         // so only the final state of each line is kept — matching what you would actually see on screen.
-        var output = Self.sanitizeTerminalOutput(result.output)
+        let (text, captures) = MinisURLMarker.extractCaptures(from: result.output)
+        var output = Self.sanitizeTerminalOutput(text)
 
         // Apply truncation — keep head + tail so the model sees both the beginning and end
         if output.count > Self.kMaxToolResultChars {
@@ -201,7 +205,7 @@ extension AIChatViewModel {
                 + "\nUse file_read tool to read specific sections."
         }
 
-        return CommandResult(output: output, exitCode: result.exitCode)
+        return CommandResult(output: output, exitCode: result.exitCode, previewCaptures: captures)
     }
 
     /// Sanitize raw shell output so it matches what a user would actually see on a terminal.

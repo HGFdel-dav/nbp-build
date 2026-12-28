@@ -265,7 +265,7 @@ final class SystemVoiceProvider: NSObject, VoiceInputCapable, VoiceOutputCapable
         utterance.rate  = mapSpeed(request.speed ?? 1.0)
         utterance.voice = Self.resolveVoice(request: request, fallbackLocale: locale)
         utterance.pitchMultiplier = SystemVoicePreferences.pitch
-        utterance.volume = SystemVoicePreferences.volume
+        utterance.volume = ReadAloudVolume.playerVolume(SystemVoicePreferences.volume)
 
         // A dedicated synthesizer per write() call — the shared `synthesizer` is
         // used for live speak(); mixing write() onto it can drop callbacks.

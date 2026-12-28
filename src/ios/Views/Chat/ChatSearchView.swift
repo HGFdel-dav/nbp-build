@@ -1,12 +1,44 @@
 import SwiftUI
 
-/// Selective 1.16 search on build426: keep the existing sheet, callback and
-/// single-file V3 renderer. Search the current VM's copied text first; only
-/// fall back to a strictly session-scoped store read when no VM exists.
-/// Occurrence highlighting lives in this sheet, not the old chat renderer.
+/// A per-window link, not a process-wide query or a persisted search index.
+@MainActor final class ChatSearchLink: ObservableObject {
+    var displayed: (() -> Set<MessageListItem>)?
+    var seed: String = ""
+    var sessionId: String?
+    @Published var revision = 0
+    @Published var selectedText: String?
+    static func allowed(_ sid: String?) -> Bool {
+        let locks = SessionLockStore.shared
+        guard let sid, !locks.appIsLocked, !locks.showPrivacyScreen else { return false }
+        return !locks.isVisuallyLocked(sid)
+    }
+}
+
+/// Inline and full results share one occurrence matcher and the same read boundary.
 struct ChatSearchView: View {
     let sessionId: String?
     let onSelect: (MessageSearchJump) -> Void
+    @EnvironmentObject private var link: ChatSearchLink
+    @ObservedObject private var locks = SessionLockStore.shared
+    @FocusState private var fieldFocused: Bool
+    var inline: Bool = false
+    var close: (() -> Void)? = nil
+    var showList: (() -> Void)? = nil
+    var clearMark: (() -> Void)? = nil
+    private var allowed: Bool {
+        !locks.appIsLocked && !locks.showPrivacyScreen && ChatSearchLink.allowed(sessionId)
+    }
+
+    init(sessionId: String?, inline: Bool = false, close: (() -> Void)? = nil,
+         showList: (() -> Void)? = nil, clearMark: (() -> Void)? = nil,
+         onSelect: @escaping (MessageSearchJump) -> Void) {
+        self.sessionId = sessionId
+        self.inline = inline
+        self.close = close
+        self.showList = showList
+        self.clearMark = clearMark
+        self.onSelect = onSelect
+    }
 
     @State private var query = ""
     @State private var hits: [Hit] = []
@@ -34,9 +66,49 @@ struct ChatSearchView: View {
         let role: String
         let createdAt: Date
         let snippet: String
+        let fraction: CGFloat
     }
 
     var body: some View {
+        Group {
+            if !allowed { Color.clear.frame(height: 0) }
+            else if inline {
+                VStack(spacing: 0) {
+                    HStack(spacing: 4) {
+                        searchField
+                        Button { showList?() } label: { Image(systemName: "list.bullet") }
+                            .accessibilityLabel(AppLocalized("Results"))
+                        Button(AppLocalized("Done")) { invalidateSearch(); close?() }.padding(.horizontal, 10)
+                    }
+                    if !hits.isEmpty { navigationBar }
+                    else if isSearching { ProgressView() }
+                    else if searched { Text("0/0").font(.caption).padding(.bottom, 6) }
+                }.background(Color(UIColor.systemBackground))
+            } else { sheetContent }
+        }
+        .onAppear {
+            isActive = true
+            if allowed { query = link.seed; fieldFocused = true; runSearch() }
+        }
+        .onChange(of: allowed) { ok in
+            if !ok { invalidateSearch(); query = ""; link.seed = ""; if inline { close?() } else { dismiss() } }
+        }
+        .onChange(of: link.selectedText) { value in
+            if inline, let value, allowed { query = value }
+        }
+        .onChange(of: link.revision) { _ in if isActive && allowed { runSearch(keepingPosition: true) } }
+        .onDisappear {
+            isActive = false
+            invalidateSearch()
+        }
+        .onChange(of: sessionId) { _ in
+            invalidateSearch()
+            query = ""
+            link.seed = ""
+        }
+    }
+
+    private var sheetContent: some View {
         NavigationView {
             VStack(spacing: 0) {
                 searchField
@@ -56,15 +128,6 @@ struct ChatSearchView: View {
             }
         }
         .navigationViewStyle(.stack)
-        .onAppear { isActive = true }
-        .onDisappear {
-            isActive = false
-            invalidateSearch()
-        }
-        .onChange(of: sessionId) { _ in
-            invalidateSearch()
-            query = ""
-        }
     }
 
     // MARK: - Field
@@ -77,7 +140,12 @@ struct ChatSearchView: View {
                 .disableAutocorrection(true)
                 .submitLabel(.search)
                 .onSubmit { runSearch() }
-                .onChange(of: query) { _ in runSearch() }
+                .focused($fieldFocused)
+                .onChange(of: query) { value in
+                    guard isActive, allowed else { return }
+                    link.seed = value
+                    runSearch()
+                }
             if !query.isEmpty {
                 Button {
                     invalidateSearch()
@@ -108,9 +176,11 @@ struct ChatSearchView: View {
         isSearching = false
     }
 
-    private func runSearch() {
+    private func runSearch(keepingPosition: Bool = false) {
+        let previous = keepingPosition ? currentHitId : nil
         invalidateSearch()
-        guard isActive,
+        if !keepingPosition { clearMark?() }
+        guard isActive, allowed, sessionId == link.sessionId,
               let request = ChatSearchRequest(generation: generation, sessionId: sessionId, query: query) else { return }
         searched = true
         isSearching = true
@@ -122,7 +192,8 @@ struct ChatSearchView: View {
             let pending: [Snapshot]
             if let vm = ViewModelCache.shared.get(for: request.sessionId), vm.sessionId == request.sessionId {
                 // MainActor: copy observable models before background matching.
-                pending = Self.snapshot(messages: vm.messages, canJump: true)
+                let displayed = link.displayed?() ?? []
+                pending = Self.snapshot(messages: vm.messages, canJump: true, displayed: displayed)
             } else {
                 let rows = await ChatStore.shared.loadMessages(sessionId: request.sessionId)
                 guard request.accepts(generation: generation, sessionId: sessionId, query: query,
@@ -159,18 +230,25 @@ struct ChatSearchView: View {
             guard let (result, units) = output,
                   request.accepts(generation: generation, sessionId: sessionId, query: query,
                                   isActive: isActive, isCancelled: Task.isCancelled) else { return }
+            guard allowed else { return }
+            guard request.sessionId == link.sessionId else { return }
             let metadata = Dictionary(uniqueKeysWithValues: pending.map { ($0.key, $0) })
             let textByKey = Dictionary(uniqueKeysWithValues: units.map { ($0.key, $0.text) })
-            let rangesByKey = Dictionary(uniqueKeysWithValues: units.map {
+            let matchingKeys = Set(result.matches.map(\.key))
+            let rangesByKey = Dictionary(uniqueKeysWithValues: units.filter { matchingKeys.contains($0.key) }.map {
                 ($0.key, ChatSearchMatcher.ranges(of: request.query, in: $0.text, limit: ChatSearchEngine.perUnitLimit))
             })
             hits = result.matches.compactMap { match in
                 guard let meta = metadata[match.key], let text = textByKey[match.key],
                       let ranges = rangesByKey[match.key], ranges.indices.contains(match.ordinal) else { return nil }
                 return Hit(id: match, messageId: meta.jumpId, role: meta.role, createdAt: meta.createdAt,
-                           snippet: Self.snippet(text, range: ranges[match.ordinal]))
+                           snippet: Self.snippet(text, range: ranges[match.ordinal]),
+                           fraction: CGFloat(ranges[match.ordinal].lowerBound.utf16Offset(in: text)) / CGFloat(max(1, text.utf16.count)))
             }
-            currentIndex = ChatSearchNavigation.initialIndex(count: hits.count)
+            currentIndex = previous.flatMap { old in hits.firstIndex { $0.id == old } }
+                ?? ChatSearchNavigation.initialIndex(count: hits.count)
+            if previous == nil || previous != currentHitId { activateCurrent() }
+            if hits.isEmpty { clearMark?() }
             truncated = result.truncated
             isSearching = false
             searchTask = nil
@@ -178,27 +256,123 @@ struct ChatSearchView: View {
     }
 
     @MainActor
-    private static func snapshot(messages: [ChatMessage], canJump: Bool) -> [Snapshot] {
+    private static func snapshot(messages: [ChatMessage], canJump: Bool,
+                                 displayed: Set<MessageListItem>? = nil) -> [Snapshot] {
         var out: [Snapshot] = []
+        var seen = Set<ChatSearchUnitKey>()
         for message in messages where !message.isInternalBridge {
             let jumpId = canJump ? message.id : nil
             let role = message.role == .user ? "user" : "assistant"
-            func append(_ text: String, blockId: UUID? = nil, markdown: Bool = false) {
-                guard !text.isEmpty else { return }
-                out.append(Snapshot(key: ChatSearchUnitKey(messageId: message.id, blockId: blockId, field: .body),
-                                    text: text, markdown: markdown, role: role,
+            func append(_ text: String, blockId: UUID? = nil, field: ChatSearchField = .body, markdown: Bool = false) {
+                let key = ChatSearchUnitKey(messageId: message.id, blockId: blockId, field: field)
+                guard !text.isEmpty, seen.insert(key).inserted else { return }
+                out.append(Snapshot(key: key, text: text, markdown: markdown, role: role,
                                     createdAt: message.timestamp, jumpId: jumpId))
             }
-            if message.role == .assistant && !message.blocks.isEmpty {
-                // Text only: thinking, tool output and question-card JSON stay hidden.
-                for block in message.blocks where block.kind == .text {
-                    append(block.content, blockId: block.id, markdown: true)
+            if message.role != .assistant {
+                guard displayed?.contains(.wholeMessage(message.id)) != false else { continue }
+                if let callback = message.agentCallback { append(callback.title, field: .title); continue }
+                var text = RawMessage.stripSystemReminders(message.content)
+                if message.role == .user {
+                    if AgentCallback.isCallbackText(message.content) { continue }
+                    for (i, file) in message.attachments.enumerated() where !file.isImage && !file.isVideo && file.pastedId == nil {
+                        append(file.fileName, field: .attachmentName(i))
+                    }
+                    while let start = text.range(of: "<user-attached-files>") {
+                        let end = text.range(of: "</user-attached-files>", range: start.upperBound..<text.endIndex)
+                        text.removeSubrange(start.lowerBound..<(end?.upperBound ?? text.endIndex))
+                    }
+                    append(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                } else { append(CompactionCopy.localize(text)) }
+                continue
+            }
+            for block in message.displayBlocks {
+                guard displayed?.contains(.assistantBlock(message.id, block.id)) != false else { continue }
+                if block.kind == .text {
+                    append(RawMessage.stripSystemReminders(block.content), blockId: block.id, markdown: true)
+                    continue
                 }
-            } else {
-                append(RawMessage.stripSystemReminders(message.content), markdown: message.role == .assistant)
+                // A database preview has no expansion state or live tool cards.
+                guard canJump else { continue }
+                switch block.kind {
+                case .text, .thinking: continue
+                case .info:
+                    if let notice = block.turnContinuation { append(notice.label, blockId: block.id, field: .title); continue }
+                    let lines = block.content.components(separatedBy: "\n").filter { !$0.isEmpty }
+                    let reasons = lines.filter { $0.hasPrefix("⚠️") }
+                    let shown = reasons.count > 9 ? Array(reasons.prefix(4)) + Array(reasons.suffix(4)) : reasons
+                    for (i, line) in shown.enumerated() { append(line, blockId: block.id, field: .line(i)) }
+                    if let line = lines.first(where: { !$0.hasPrefix("⚠️") }) {
+                        append(line, blockId: block.id, field: .line(shown.count))
+                    }
+                case .questionCard:
+                    addUserAsk(block, messageId: message.id) { _, bid, field, text in
+                        append(text, blockId: bid, field: field)
+                    }
+                case .delegateTool(let title):
+                    append(HelperBlockInfo.controlSummary(block) ?? title, blockId: block.id, field: .title)
+                default:
+                    let summary = block.toolSummary ?? ""
+                    append(HelperBlockInfo.controlSummary(block) ?? (summary.isEmpty ? block.toolDescription : summary),
+                           blockId: block.id, field: .title)
+                }
+            }
+            if let error = message.error, displayed?.contains(.assistantFooter(message.id)) == true {
+                append(RawMessage.stripSystemReminders(error), field: .footerError)
             }
         }
         return out
+    }
+
+    @MainActor
+    private static func addUserAsk(_ block: AssistantBlock, messageId: UUID,
+                                   add: (UUID, UUID?, ChatSearchField, String) -> Void) {
+        guard UserAskNotSentStore.shared.role(block.id) == .none else { return }
+        if UserAskCardModel.isLegacyPayload(block.content) {
+            // Mirror QuestionCardView. Never include drafts or unselected options.
+            guard let data = block.content.data(using: .utf8),
+                  let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  object["status"] as? String == "answered",
+                  let rows = object["questions"] as? [[String: Any]] else { return }
+            let answers = object["answers"] as? [String: String] ?? [:]
+            for (i, row) in rows.enumerated() {
+                guard let key = row["id"] as? String, let question = row["question"] as? String else { continue }
+                add(messageId, block.id, .question(i), question)
+                if let value = answers[key] { add(messageId, block.id, .line(i), value) }
+            }
+            return
+        }
+        let live = UserAskCenter.shared.ask(forToolUseId: block.toolUseId)
+        let request = UserAskCardModel.request(block)
+        let phase = UserAskCardPhase.resolve(
+            livePending: live?.state == .pending,
+            liveTerminal: live?.state.isTerminal == true,
+            hasContent: !block.content.isEmpty,
+            requestParses: request != nil,
+            callEnded: UserAskCardPhase.callEnded(block.toolStatus))
+        let questions: [UserAskQuestion]
+        let results: [UserAskCardModel.Result]
+        let dismissed: Bool
+        switch phase {
+        case .resolvedLive:
+            guard let live else { return }
+            questions = live.questions
+            results = UserAskCardModel.results(live.resultJSON ?? "")
+            dismissed = live.dismissReason != nil
+        case .resolvedStored:
+            guard let request else { return }
+            questions = request.questions
+            results = UserAskCardModel.results(block.content)
+            dismissed = false
+        case .pending, .notAsked, .waiting:
+            return
+        }
+        let bid = block.id
+        add(messageId, bid, .title, UserAskCardText.topic(questions))
+        add(messageId, bid, .activity, UserAskCardText.digest(results, dismissed: dismissed))
+        if block.isThinkingExpanded {
+            for (i, q) in questions.enumerated() { add(messageId, bid, .question(i), q.question) }
+        }
     }
 
     private static func snippet(_ text: String, range: Range<String.Index>) -> String {
@@ -230,14 +404,27 @@ struct ChatSearchView: View {
 
     private func move(forward: Bool) {
         currentIndex = ChatSearchNavigation.step(from: currentIndex, count: hits.count, forward: forward)?.index
+        activateCurrent()
+    }
+
+    private func activateCurrent() {
+        guard inline, let currentIndex, hits.indices.contains(currentIndex) else { return }
+        select(hits[currentIndex])
+    }
+
+    private func select(_ hit: Hit) {
+        guard let messageId = hit.messageId else { return }
+        guard isActive, allowed, let sid = sessionId, sid == link.sessionId, query == link.seed else { return }
+        onSelect(MessageSearchJump(messageId: messageId, nonce: Int.random(in: 1...Int.max),
+                                   sessionId: sid, match: hit.id, query: ChatSearchMatcher.normalizedQuery(query),
+                                   fraction: hit.fraction))
     }
 
     private var resultList: some View {
         ScrollViewReader { proxy in
             List(hits) { hit in
                 Button {
-                    guard let messageId = hit.messageId else { return }
-                    onSelect(MessageSearchJump(messageId: messageId, nonce: Int.random(in: 1...Int.max)))
+                    select(hit)
                 } label: {
                     row(hit)
                 }

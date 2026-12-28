@@ -225,10 +225,25 @@ RETRY_LAYER = {
 
 
 BUILD438_RESUME_LAYER = FIXTURE.parent / 'build438_resume_layer.projection.json'
-BUILD438_RESUME_LAYER_SHA = 'fe72fede75f448e2adf6a578ff2ba88e66b0654f3b229a42dc82a09751ea6ed1'
+BUILD438_RESUME_LAYER_SHA = '181191222be45d446f323c4a25efb2590d56d902723d2243430f9dd8c5571e77'
 
 def project_build438_to_resume_layer(path, text):
     """Remove only exact feature/API/turn-limit overlays above ordinary recovery."""
+    # Exact image resend layer, inverted in memory before the earlier pins.
+    if path == VM and digest(text) == '390d78845e767ee520c71ee3d9e01d6f2aaac1a655088a67fe932b54e690dc87':
+        lines = text.splitlines(keepends=True)
+        for start, end, original in [(8321, 8322, []), (8281, 8282, []), (7981, 7983, []), (7941, 7942, []), (7918, 7919, []), (7878, 7890, []), (7858, 7872, ['                guard let step, let ordinary,\n', '                      try await waitForOrdinaryStep(step, attempt: ordinary, run: learnedRun,\n', '                                                    committed: committedBlockCount, error: error, incomplete: incomplete)\n']), (2848, 2870, ['    nonisolated(unsafe) static var activeSessionId: String?\n'])]:
+            lines[start:end] = original
+        text = ''.join(lines)
+        assert digest(text) == '20c2d342268adbff10fabf66ed8b50ee46afbbfef04b6b9069b002d6ff4a8a5d', 'image layer must restore the entire meter VM'
+    # Strip only the reviewed 438 meter update before checking the original
+    # resume/retry overlays. Any other byte change still fails the pins.
+    if path == VM and digest(text) == '20c2d342268adbff10fabf66ed8b50ee46afbbfef04b6b9069b002d6ff4a8a5d':
+        current = text.splitlines(keepends=True)
+        for start, end, original in [(8531, 8532, []), (8004, 8008, []), (7973, 7976, []), (7789, 7790, ['            let dispatchInputTokens = recordContextDispatch(history: contextHistory, model: activeModel)\n']), (7493, 7495, []), (7287, 7289, []), (7223, 7224, ['            let afterTokens = ContextSizeMeter.estimateTokens(history)\n']), (7177, 7179, ['            let beforeTokens = ContextSizeMeter.estimateTokens(beforeHistory)\n']), (6858, 6860, []), (828, 830, [])]:
+            current[start:end] = original
+        text = ''.join(current)
+        assert digest(text) == '89168c6b58971cea9e3e94089bb9d10e16b99d5a3d290f345d321397500366de', path
     raw = BUILD438_RESUME_LAYER.read_bytes()
     assert digest(raw) == BUILD438_RESUME_LAYER_SHA, 'Unreviewed build438 resume-layer projection'
     layer = json.loads(raw)
@@ -311,6 +326,8 @@ def main():
     new_rejected = 0
     for path, row in fixture()['files'].items():
         candidate = (ROOT / path).read_bytes().decode('utf-8')
+        if path == VM:
+            assert digest(candidate) == '390d78845e767ee520c71ee3d9e01d6f2aaac1a655088a67fe932b54e690dc87', 'unexpected live VM' 
         if path in RETRY_LAYER:
             live = before_ordinary_retry(path, candidate)
             for bad in (live, candidate + ' ', candidate.replace('\n', '\r\n'), candidate[:-8]):
