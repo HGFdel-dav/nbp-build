@@ -104,14 +104,12 @@ class OfficialToolFoldingSource(unittest.TestCase):
             'Shows each tool call': '显示每次工具调用',
             'Hides the tool calls': '收起工具调用',
         }
-        found = {}
-        with CATALOG.open() as f:
-            for line in f:
-                for key in expected:
-                    marker = '    "' + key + '" : '
-                    if line.startswith(marker):
-                        obj = json.loads(line[len(marker):].rstrip().rstrip(','))
-                        found[key] = obj['localizations']['zh-Hans']['stringUnit']['value']
+        catalog = json.loads(CATALOG.read_text())
+        found = {
+            key: catalog['strings'][key]['localizations']['zh-Hans']['stringUnit']['value']
+            for key in expected
+            if key in catalog.get('strings', {})
+        }
         self.assertEqual(found, expected)
 
 
@@ -271,11 +269,12 @@ def _write_evidence(directory, name, record):
                 (directory / (name + '.' + stream + '.log')).write_text(record[stream])
 
 
-def _native_process(command, phase, mode, timeout, directory):
+def _native_process(command, phase, mode, timeout, directory, cwd=None):
     record = {'phase': phase, 'requested_mode': mode, 'actual_mode': None,
               'command': command, 'timeout_seconds': timeout}
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
+                                cwd=cwd)
         record.update(returncode=result.returncode, stdout=result.stdout, stderr=result.stderr, timed_out=False)
     except subprocess.TimeoutExpired as exc:
         decode = lambda s: s.decode(errors='replace') if isinstance(s, bytes) else (s or '')
@@ -332,9 +331,9 @@ class OfficialToolFoldingRealSwift(unittest.TestCase):
                 for mode in ('5', '6'):
                     binary = Path(tmp) / ('toolfold-swift' + mode)
                     built = _native_process(native_compile_command(swift, mode, src, binary),
-                                            'compile', mode, 120, directory)
+                                            'compile', mode, 120, directory, cwd=Path(tmp))
                     self.assertEqual(built['returncode'], 0, 'Swift ' + mode + ' compile: ' + built['stderr'])
-                    ran = _native_process([str(binary)], 'run', mode, 60, directory)
+                    ran = _native_process([str(binary)], 'run', mode, 60, directory, cwd=Path(tmp))
                     # A compile success or an attempted spawn is not execution.
                     # A started process may fail or time out; a launch error may not.
                     summary['native_execution'] = summary['native_execution'] or not ran.get('launch_error', False)
