@@ -60,12 +60,17 @@ struct OffloadPermissionManager {
 }
 struct Log { func info(_ text: String) {} }
 struct Block { var content = "" }
+final class MarkerBatch { var wasCancelled = false }
 struct Message { var blocks = [Block()] }
 struct Tool { let name = "shell_execute" }
 final class Runner {
     var messages = [Message()]
     var userDidCancel = false
+    var commandCancelledByUser = false
     var sessionId = "main"
+    let markerBatch = MarkerBatch()
+    let fsSessionId: String? = "main"
+    var openerSession: String { fsSessionId ?? sessionId }
     func run(_ command: String, stopLate: Bool) async throws -> Bool {
         let ctLogger = Log(), tu = Tool(), argsJson = "{}"
         let msgIdx = 0, blockIdx = 0
