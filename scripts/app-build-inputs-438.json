@@ -11768,7 +11768,7 @@
       "mode": "100644"
     },
     "scripts/test_auto_compact_continue_20261213.py": {
-      "git_blob": "55224b2c17a567a84f146439bc1da69a9f8e54d4",
+      "git_blob": "2e879b421166a495f86552320417ed0537776832",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11853,7 +11853,7 @@
       "mode": "100644"
     },
     "scripts/test_build438_integrated_contract_20261225.py": {
-      "git_blob": "3b2a5626b7e1444ce6c798cd9810cfa6b5c8ebd6",
+      "git_blob": "5cb5302f944ceae80ffdadb9a51a4a90792e0bd2",
       "kind": "blob",
       "mode": "100644"
     },
@@ -23408,6 +23408,6 @@
       "mode": "100644"
     }
   },
-  "parent": "95bb056c7286d247e92798aa1022172eea3469f7",
+  "parent": "660fe849d3fcbb06d44f277e8847108ba398976e",
   "schema": 1
 }
