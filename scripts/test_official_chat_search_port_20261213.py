@@ -32,6 +32,9 @@ _BROWSER_MENU_ONLY = (
 
 def before_build438_chat_features(data):
     """Project only this exact 438 view back to its immutable 437 input."""
+    if hashlib.sha256(data).hexdigest() == '8dd65369eea8ce7adf051b21239a17bc41fe52e79a9f88f357b92c0888b5ef6e':
+        data = subprocess.check_output(['git','show','44d5c57c2cb3338a98d54ee8a0cedf802232c784:'+FILES['chat']],cwd=ROOT)
+        assert hashlib.sha256(data).hexdigest() == '6b8887cc5e35b50d6e3aead1157c46d70a17b83476dfaa5fd75c48b9358d482a'
     if hashlib.sha256(data).hexdigest() != "6b8887cc5e35b50d6e3aead1157c46d70a17b83476dfaa5fd75c48b9358d482a":
         return data
     baseline = subprocess.check_output(
@@ -217,6 +220,13 @@ def main():
         # A mutant is a normal check invocation that MUST fail (exit 1).
         return 1 if intended in failed else 2
     results = guards(s)
+    jump = code(s['v3']).split('func handleSearchJump(_ jump: MessageSearchJump)',1)[1].split('func scrollToLastItem',1)[0]
+    results['438 fresh live target; missing or locked item returns before scrolling'] = all(part in jump for part in (
+        'jump.sessionId == vm?.sessionId', 'jump.match.key.messageId == jump.messageId',
+        'let ip = ds.indexPath(for: jump.item) else { return }', 'self.lastHandledSearchJump == jump',
+        'self.vm?.sessionId == jump.sessionId','self.dataSource?.itemIdentifier(for: path) == jump.item',
+        'self.searchPaint.current = jump','overlay.tag = 0x5EAC')) and jump.count('ChatSearchLink.allowed(jump.sessionId)')==2
+
     for k in ('chat', 'v3', 'store'):
         baseline = subprocess.run(['git','show','46c1180a5f6aa7b0a8ecc6a440794bd26251b367:'+FILES[k]],
                                   cwd=ROOT, capture_output=True)
@@ -245,6 +255,8 @@ def main():
             # 433 only adds official user_ask history classification here.
             # Remove that exact pinned delta before comparing with the 426 baseline.
             from test_completion_projection_20261215 import fixture433, undo_layer
+            from test_completion_projection_20261215 import project_build438_chat
+            actual = project_build438_chat(FILES[k],actual.decode()).encode()
             row = fixture433()['files'][FILES[k]]
             approved = undo_layer(FILES[k], actual.decode(), row, 'completion433', check_file=True).encode()
             actual = approved
@@ -252,13 +264,16 @@ def main():
     behavior = synthetic_checks()
     # Transparent migration control: execute the UNMODIFIED 13-test suite from
     # pinned 426 twice. Original 426 inputs must pass 13/13; current inputs must
-    # fail EXACTLY the three retired Done/SQLite/DB-UUID wiring tests (not skip).
+    # fail exactly the retired wiring + message-position tests (not skip).
     import unittest
     import io
     oldbytes = subprocess.check_output(['git','show','46c1180a5f6aa7b0a8ecc6a440794bd26251b367:scripts/test_chat_search_160651.py'], cwd=ROOT)
     offset = oldbytes.index(b'class ChatSearchViewSource')
     oldtests = oldbytes[offset:].split(b"if __name__ == '__main__':", 1)[0]
-    expected = {'test_sheet_exists_and_contract', 'test_uses_existing_store_search_only', 'test_result_maps_to_uuid_jump'}
+    expected = {'test_sheet_exists_and_contract', 'test_uses_existing_store_search_only', 'test_result_maps_to_uuid_jump',
+                # The anchored, session-checked occurrence jump replaced the
+                # old top-of-message target and the old logging-only miss.
+                'test_handler_scrolls_and_flashes', 'test_handler_miss_is_graceful'}
     for mode in ('original426', 'current116'):
         ns = {'__name__':'migration_'+mode, 'unittest':unittest}
         for symbol, key in [('SEARCH','view'), ('CHAT','chat'), ('V3','v3')]:

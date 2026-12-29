@@ -75,8 +75,13 @@ def definition(tree, name):
 for name in ('LowRisk115Contracts','body','sql'):
  check('original lowrisk assertions/scanners unchanged '+name,definition(oldtree,name)==definition(newtree,name))
 base=json.loads(subprocess.check_output(['git','show','46c1180a5f6aa7b0a8ecc6a440794bd26251b367:src/ios/Localizable.xcstrings'],cwd=ROOT))
-current=json.loads((IOS/'Localizable.xcstrings').read_text())
-projected=copy.deepcopy(current)
+# Reuse only the approved readers, never the new TestCase. Original code runs below.
+readers={'ROOT':ROOT,'json':json,'subprocess':subprocess}
+parts=[n for n in newtree.body if isinstance(n,ast.FunctionDef) and n.name in ('before_438_additions','before_438_form','body')]
+assert len(parts)==3
+exec(compile(ast.Module(parts,type_ignores=[]),str(oldtest),'exec'),readers)
+# A new parse is already private; avoid a third full catalogue on constrained hosts.
+projected=json.loads(readers['before_438_additions']((IOS/'Localizable.xcstrings').read_text()))
 for key,obj in base['strings'].items():
  got=projected['strings'][key]
  extra=set(got.get('localizations',{}))-set(obj.get('localizations',{}))
@@ -94,8 +99,9 @@ def projected_source(path,ref=None):
  if path=='Localizable.xcstrings' and ref is None: return json.dumps(projected)
  return real_source(path,ref)
 ns['source']=projected_source
+ns['UI']=readers['before_438_form'](ns['UI'])
 result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(ns['LowRisk115Contracts']))
-check('all 15 original assertions pass after exact locale-only projection',result.wasSuccessful())
+check('all 15 original assertions pass after pinned locale and deep-link form inverse',result.wasSuccessful())
 for name,sha in [('dotenv-cases.json','e2f6f07b64a0401bb542e826e015a5418d709074e00220804f3b08a321b82298'),('export-cases.json','c8b818455889fd0bcc87d8f408e270bf2b2c760613df27882529914191c2ad77')]:
  check('official vector SHA256 '+name,hashlib.sha256((ROOT/'src/shared/envvars'/name).read_bytes()).hexdigest()==sha)
 print('SOURCE + ORIGINAL PYTHON/SQL ONLY; Swift parser/export/store/Keychain/UI tests NOT RUN')

@@ -26,6 +26,40 @@ parser.add_argument('--strict-catalog', dest='approved_ar_fa_projection', action
 args, remaining = parser.parse_known_args()
 
 
+def before_438_additions(text):
+    import hashlib
+    if hashlib.sha256(text.encode()).hexdigest() != '44202065599e3115ea2a87d4efac6e2bae712e5823a93cc19a945e93f58b05cb':
+        raise AssertionError('unexpected live 438 catalogue')
+    prior = subprocess.check_output(['git','show','44d5c57c2cb3338a98d54ee8a0cedf802232c784:src/ios/Localizable.xcstrings'], cwd=ROOT)
+    assert hashlib.sha256(prior).hexdigest() == '5ccef23c3b6039979a7fcdc977ca8248612dafa4bfaacff914988cdd77eee4c7'
+    old, now = json.loads(prior), json.loads(text)
+    assert {k:v for k,v in old.items() if k!='strings'} == {k:v for k,v in now.items() if k!='strings'}
+    for key, row in old['strings'].items():
+        live = now['strings'][key].copy()
+        if row == live: continue
+        locs = live['localizations']
+        live['localizations'] = {k:locs[k] for k in row['localizations']}
+        if key in {'Cancelled','Completed','Copied','Current'}:
+            assert live.pop('extractionState') == 'stale' and 'extractionState' not in row
+        if key == 'Close':
+            assert live.pop('comment') == 'Close button' and 'comment' not in row
+        assert row == live, '438 changed preexisting translation: ' + key
+        now['strings'][key] = live
+    return json.dumps(now, ensure_ascii=False)
+
+
+def before_438_form(text):
+    # Only project the independently tested deep-link form, not its callers.
+    import hashlib
+    assert hashlib.sha256(text.encode()).hexdigest() == '555b384a2c63ad9b7b4c894d381ef6e11781edface1fe31ab8b31eb5e24fdb22'
+    prior = subprocess.check_output(['git','show','44d5c57c2cb3338a98d54ee8a0cedf802232c784:src/ios/Views/Settings/EnvironmentVariablesView.swift'], cwd=ROOT)
+    assert hashlib.sha256(prior).hexdigest() == '20672496fac1f16c128f0fdadc29a081e603fe4daa06c13f8b98e98d1be76945'
+    marker = 'private struct EnvVarFormSheet:'
+    new = body(text, marker)
+    assert text.count(new)==1 and 'var initialEnabled: Bool? = nil' in new and 'var highlightEnabled: Bool = false' in new
+    return text.replace(new, body(prior.decode(), marker), 1)
+
+
 def approved_locale_projection(text, baseline):
     """Additive approved delta only. Never normalize or drop an old field/key."""
     import copy
@@ -57,7 +91,7 @@ def source(path, ref=None):
     if path == 'Localizable.xcstrings' and args.approved_ar_fa_projection:
         baseline = subprocess.check_output(
             ['git', 'show', '46c1180a5f6aa7b0a8ecc6a440794bd26251b367:' + IOS + path], cwd=ROOT, text=True)
-        text = approved_locale_projection(text, baseline)
+        text = approved_locale_projection(before_438_additions(text), baseline)
         print('APPROVED AR/FA PROJECTION: all 2633 pinned-426 old catalog objects and outer metadata exact; only new ar/fa removed for ORIGINAL 15 tests', flush=True)
     return text
 
@@ -82,6 +116,8 @@ def sql(text, marker):
 
 ENV = source("Shared/EnvVarStore.swift", args.ref)
 UI = source("Views/Settings/EnvironmentVariablesView.swift", args.ref)
+if not args.ref:
+    UI = before_438_form(UI)
 SKILLS = source("Agent/Session/SkillStore.swift", args.ref)
 MENU = source("Views/Skills/SkillsManagementView.swift", args.ref)
 MCP = source("Agent/Session/MCPStore.swift", args.ref)

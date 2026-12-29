@@ -35,9 +35,11 @@ ORDER=('try Task.checkCancellation()', 'if self.userDidCancel { throw Cancellati
        'throw CancellationError()', 'try await Task.sleep(',
        'if commandCancelledByUser || Task.isCancelled {', 'throw CancellationError()',
        'await Self.snapshotMinisFilesAsync(', 'try Task.checkCancellation()',
-       'if self.userDidCancel { throw CancellationError() }',
+       'if self.userDidCancel || self.commandCancelledByUser || markerBatch.wasCancelled || fsSessionId != openerSession {',
+       'throw CancellationError()',
        'MiniSightSignal.shared.update(sightToken, phase: .executing)',
-       'result = try await executeCommand(command, timeout: timeout)')
+       'result = try await withTaskCancellationHandler(operation: {',
+       'try await executeCommand(command, timeout: timeout) { [weak self] line in')
 
 def positions(body):
     last=0

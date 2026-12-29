@@ -69,6 +69,8 @@ def official_contract(test):
             # 433 only adds the official user_ask history classifier here.
             # Strip exactly that pinned change, then keep the original 426-byte identity check.
             from test_completion_projection_20261215 import fixture433, undo_layer
+            from test_completion_projection_20261215 import project_build438_chat
+            actual = project_build438_chat(path,actual.decode()).encode()
             row = fixture433()['files'][path]
             projected = undo_layer(path, actual.decode(), row, 'completion433', check_file=True).encode()
             test.assertEqual(projected, old, path + ' has unapproved changes outside the 433 fixture')
@@ -150,13 +152,22 @@ class MessageListJumpSource(unittest.TestCase):
         self.assertIn('func handleSearchJump(_ jump: MessageSearchJump)', V3)
 
     def test_handler_scrolls_and_flashes(self):
-        self.assertIn('Coordinator.messageId(of: $0) == target', V3)
-        self.assertIn('cv.scrollToItem(at: ip, at: .top, animated: true)', V3)
+        jump = V3.split('func handleSearchJump(_ jump: MessageSearchJump)',1)[1].split('func scrollToLastItem',1)[0]
+        self.assertIn('jump.match.key.messageId == jump.messageId', jump)
+        self.assertIn('cv.scrollToItem(at: ip, at: .centeredVertically, animated: false)', jump)
+        self.assertIn('self.lastHandledSearchJump == jump', jump)
+        self.assertIn('self.searchRect(jump, in: root)', jump)
+        self.assertIn('self.searchPaint.current = jump', jump)
+        self.assertIn('self.dataSource?.itemIdentifier(for: path) == jump.item', jump)
         self.assertIn('0x5EAC', V3)          # flash overlay tag
         self.assertIn('systemYellow.withAlphaComponent(0.28)', V3)
 
     def test_handler_miss_is_graceful(self):
-        self.assertIn('jump MISS', V3)
+        jump = V3.split('func handleSearchJump(_ jump: MessageSearchJump)',1)[1].split('func scrollToLastItem',1)[0]
+        self.assertLess(jump.index('let ip = ds.indexPath(for: jump.item) else { return }'), jump.index('cv.scrollToItem('))
+        self.assertIn('self.vm?.sessionId == jump.sessionId',jump)
+        self.assertEqual(jump.count('ChatSearchLink.allowed(jump.sessionId)'),2)
+        self.assertIn('!cv.isDragging else { return }',jump)
 
 
 class ChatViewIntegrationSource(unittest.TestCase):
