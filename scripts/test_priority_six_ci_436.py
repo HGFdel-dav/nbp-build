@@ -38,6 +38,9 @@ class Wiring(unittest.TestCase):
         self.assertEqual(new_inputs['publish_release']['default'],'false')
         publish=dict(current['jobs']['publish'])
         publish['if']=publish['if'].replace(' && inputs.publish_release == true','',1)
+        checkout=next(s for s in publish['steps'] if s.get('uses','').startswith('actions/checkout@'))
+        checkout['with']['fetch-depth']='0'
+        checkout['with'].pop('fetch-tags',None)
         self.assertEqual(prior['jobs']['publish'],publish)
         self.assertEqual(len(self.steps),len(prior['jobs']['build']['steps'])+6)
         names=[s.get('name') for s in self.steps]

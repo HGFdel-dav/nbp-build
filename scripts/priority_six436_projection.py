@@ -277,6 +277,10 @@ def reviewed435_workflow(raw):
     # 437 workflow inverse; every unreviewed change is still rejected by hash.
     if hashlib.sha256(raw).hexdigest() in (PRIOR_SHA, CURRENT_SHA):
         return _reviewed435_workflow_437(raw)
+    bounded_checkout = b'          fetch-depth: 2000\n          fetch-tags: false'
+    if raw.count(bounded_checkout) != 3:
+        raise ValueError('bounded main-only checkout configuration missing/duplicate')
+    raw = raw.replace(bounded_checkout, b'          fetch-depth: 0')
     source_gate_chunk = b'''          # Runtime JIT must be rooted in the exact TrollStore-gated source patch;\n          # verify the patch recipe before the native iSH build applies it.\n          python3 scripts/test_runtime_jit_integration.py\n          python3 scripts/test_ish_runtime_jit_patch.py --source-only\n'''
     if raw.count(source_gate_chunk) != 1:
         raise ValueError('build438 source JIT gate missing/duplicate')

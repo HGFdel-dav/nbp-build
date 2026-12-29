@@ -49,6 +49,19 @@ class Workflow(unittest.TestCase):
             self.assertNotIn('xcodebuild',run)
             self.assertNotIn('dispatches',run)
             self.assertNotIn('workflow_run',run)
+    def test_checkout_keeps_main_history_without_scanning_every_ref(self):
+        # The current main lineage has fewer than 2,000 commits; retain every
+        # ancestor for exact historical gates, but avoid fetching all branches/tags.
+        for name in ('preflight-linux', 'build', 'publish'):
+            checkout = next(s for s in self.jobs[name]['steps']
+                            if s.get('uses', '').startswith('actions/checkout@'))
+            self.assertEqual(checkout['with']['fetch-depth'], '2000', name)
+            self.assertEqual(checkout['with']['fetch-tags'], 'false', name)
+        history = int(subprocess.check_output(['git', 'rev-list', '--count', 'HEAD'], cwd=ROOT, text=True))
+        self.assertLess(history, 2000, 'increase bounded checkout depth before main history reaches the cap')
+        ancestor = subprocess.run(['git', 'merge-base', '--is-ancestor',
+                                   '46c1180a5f6aa7b0a8ecc6a440794bd26251b367', 'HEAD'], cwd=ROOT)
+        self.assertEqual(ancestor.returncode, 0, 'mandatory historical gate baseline must remain available')
     def test_mode_and_exact_artifact_ids_cross_jobs(self):
         outputs=self.jobs['build']['outputs']
         self.assertEqual(outputs,{'mode':'${{ steps.prepare.outputs.mode }}','ipa_artifact_id':'${{ steps.original_ipa.outputs.artifact-id }}','evidence_artifact_id':'${{ steps.evidence.outputs.artifact-id }}'})
