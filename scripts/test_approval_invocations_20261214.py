@@ -13,8 +13,12 @@ SHELL=T.split('case "shell_execute":',1)[1].split('case "file_read":',1)[0]
 def extracted():
     a=SHELL.index('            try Task.checkCancellation()', SHELL.index('// One owned indicator token'))
     b=SHELL.index('            // Delay execution.',a)
-    c=SHELL.rindex('                try Task.checkCancellation()',b,SHELL.index('result = try await executeCommand('))
-    d=SHELL.index('                result = try await executeCommand(',c)
+    execution_anchor = '                result = try await withTaskCancellationHandler(operation: {'
+    if execution_anchor not in SHELL:
+        execution_anchor = '                result = try await executeCommand('
+    execution_start = SHELL.index(execution_anchor)
+    c=SHELL.rindex('                try Task.checkCancellation()',b,execution_start)
+    d=execution_start
     return SHELL[a:b]+'            if stopLate { self.userDidCancel = true }\n'+SHELL[c:d]
 
 def offline():
