@@ -18,6 +18,7 @@ class Workflow(unittest.TestCase):
     def test_one_public_workflow_and_one_compiler(self):
         self.assertEqual(set(self.w['on']),{'workflow_dispatch'})
         self.assertEqual(set(self.jobs),{'preflight-linux','build','publish'})
+        self.assertEqual(self.jobs['build']['runs-on'],'macos-15-intel')
         self.assertEqual(self.text.count('CODE_SIGNING_ALLOWED=NO'),1)
         self.assertFalse((ROOT/'.github/workflows/openminis-cloud-release.yml').exists())
         self.assertTrue((ROOT/'.github/archived-workflows/openminis-cloud-release.yml.disabled').is_file())

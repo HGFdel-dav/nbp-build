@@ -281,6 +281,10 @@ def reviewed435_workflow(raw):
     if raw.count(bounded_checkout) != 3:
         raise ValueError('bounded main-only checkout configuration missing/duplicate')
     raw = raw.replace(bounded_checkout, b'          fetch-depth: 0')
+    runner_switch = b'    runs-on: macos-15-intel\n    environment: private-build'
+    if raw.count(runner_switch) != 1:
+        raise ValueError('Intel macOS build runner configuration missing/duplicate')
+    raw = raw.replace(runner_switch, b'    runs-on: macos-15\n    environment: private-build', 1)
     source_gate_chunk = b'''          # Runtime JIT must be rooted in the exact TrollStore-gated source patch;\n          # verify the patch recipe before the native iSH build applies it.\n          python3 scripts/test_runtime_jit_integration.py\n          python3 scripts/test_ish_runtime_jit_patch.py --source-only\n'''
     if raw.count(source_gate_chunk) != 1:
         raise ValueError('build438 source JIT gate missing/duplicate')
