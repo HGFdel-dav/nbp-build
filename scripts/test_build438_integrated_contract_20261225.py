@@ -44,7 +44,7 @@ core_start = vm_source.find('private func runAgentLoopCore(')
 run_core = vm_source[core_start:] if core_start >= 0 else ''
 footer_typing = between(footer_source, 'if showsTypingIndicator {', '// Inline error')
 checks = {
-    'build438 repair commit is a fresh overlay above the published candidate': manifest['build'] == 438 and manifest['parent'] == '1865de692a4b69461642b644c2e26733319df9ab' and len(manifest['files']) == 4681 and all(path in manifest['files'] and (R / path).is_file() for path in ('scripts/test_search_parity_20261227.py', 'scripts/test_provider_templates_20261227.py', 'scripts/test_subscription_quota_20261227.py', 'scripts/test_subagent_budget_clock_20261226.py')) and 'scripts/test_startup_parity_20261227.py' in manifest['files'] and (R / 'scripts/test_startup_parity_20261227.py').is_file(),
+    'build438 repair commit is a fresh overlay above the published candidate': manifest['build'] == 438 and manifest['parent'] == 'bf82612008205bc44d9c4bafd1c92d2480772813' and len(manifest['files']) == 4681 and all(path in manifest['files'] and (R / path).is_file() for path in ('scripts/test_search_parity_20261227.py', 'scripts/test_provider_templates_20261227.py', 'scripts/test_subscription_quota_20261227.py', 'scripts/test_subagent_budget_clock_20261226.py')) and 'scripts/test_startup_parity_20261227.py' in manifest['files'] and (R / 'scripts/test_startup_parity_20261227.py').is_file(),
     'headless source, page tests and both config surfaces reach the source gate': all(
         path in manifest['files'] and (R / path).is_file() for path in (
             'scripts/test_browser_headless_ui_20261226.js', 'scripts/test_config_readable_summary_20261226.py',
