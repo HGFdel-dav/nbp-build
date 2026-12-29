@@ -80,7 +80,11 @@ def harness(texts):
     sched = texts['sched'].split('struct ScheduledJobRecord: Codable, Equatable {',1)[1].split('// END ScheduledJobPersistence',1)[0]
     secret = texts['secrets'].split('struct BackupSecrets: Codable, Sendable {',1)[1].split('/// Shared export/restore ownership check.',1)[0]
     fixture = ROOT/'scripts/fixtures/priority_six_local_native_20261220.swift'
-    return ('import Foundation\nstruct ScheduledJobRecord: Codable, Equatable {' + sched +
+    # Include the production preset model: it is a Codable field of the record.
+    preset = (ROOT / PREFIX / 'Agent/Jobs/ScheduledPresetToolCall.swift').read_text()
+    assert preset.count('struct ScheduledPresetToolCall: Codable, Equatable, Sendable {') == 1
+    assert 'var presetToolCall: ScheduledPresetToolCall?' in sched
+    return (preset + '\nstruct ScheduledJobRecord: Codable, Equatable {' + sched +
             '\nstruct BackupSecrets: Codable, Sendable {' + secret + '\n' + fixture.read_text())
 
 def execute_native(unit):
