@@ -16,16 +16,25 @@ def keys(text):
 def main():
  raw=CAT.read_bytes(); catalog=json.loads(raw)['strings']; receipt=json.loads(RECEIPT.read_text())
  base=subprocess.check_output(['git','show',BASE_COMMIT+':src/ios/Localizable.xcstrings'],cwd=ROOT)
+ # Later 438 localization layers are independently pinned by the completion
+ # projection. Remove only those exact layers before checking the 433 UserAsk
+ # insertion; do not compare the 433 baseline against the live merged catalog.
+ from test_completion_projection_20261215 import project_build438_localizable
+ projected=project_build438_localizable('src/ios/Localizable.xcstrings',raw)
+ if isinstance(projected,str): projected=projected.encode('utf-8')
+ approved=subprocess.check_output(['git','show','661a40471aa8b534a51dd108fe7735e5d79b5973:src/ios/Localizable.xcstrings'],cwd=ROOT)
+ assert projected==approved,'approved later localization layers changed'
+ check_raw=projected
  assert receipt['official_commit']=='57175b9857124d18e942a7040641f81a3be67a12'
  assert receipt['official_catalog_sha256']=='1e28855a1e3974a86aecad442b990f61b18b6b97579f353d01ded349a41c3444'
  assert hashlib.sha256(base).hexdigest()==receipt['host_base_sha256'],'host localization base changed'
- marker=b'  },\n  "version"'; bp=base.rfind(marker); cp=raw.rfind(marker); assert bp>=0 and cp>=0
+ marker=b'  },\n  "version"'; bp=base.rfind(marker); cp=check_raw.rfind(marker); assert bp>=0 and cp>=0
  expected_prefix=base[:bp]
  assert expected_prefix.endswith(b'}\n')
  expected_prefix=expected_prefix[:-2]+b'},\n'
- assert raw.startswith(expected_prefix),'host catalog prefix changed beyond trailing comma'
- assert raw[cp:]==base[bp:],'host catalog suffix changed'
- added_lines=raw[len(expected_prefix):cp].splitlines(); added={}
+ assert check_raw.startswith(expected_prefix),'host catalog prefix changed beyond trailing comma'
+ assert check_raw[cp:]==base[bp:],'host catalog suffix changed'
+ added_lines=check_raw[len(expected_prefix):cp].splitlines(); added={}
  for line in added_lines:
   m=ROW.match(line)
   assert m is not None,line[:100]
