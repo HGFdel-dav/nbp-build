@@ -5,6 +5,11 @@ struct BrowserActionResult { var text: String; var tabId: Int? = nil; var failed
     static func error(_ value: String) -> Self { Self(text: value, failed: true) }
 }
 enum UserAgentProfile: String { case mobileSafari, desktopSafari, custom
+    static func parse(_ raw: String?) -> UserAgentProfile? {
+        guard let raw else { return nil }
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: "-", with: "_")
+        switch key { case "desktop": return .desktopSafari; case "mobile": return .mobileSafari; default: return UserAgentProfile(rawValue: key) }
+    }
     var userAgentString: String? { self == .custom ? nil : rawValue }
     var viewportSize: (width:Int,height:Int) { self == .desktopSafari ? (1440,900) : (390,844) }
 }
