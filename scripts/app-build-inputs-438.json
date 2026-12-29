@@ -9903,7 +9903,7 @@
       "mode": "100644"
     },
     "scripts/fixtures/auto_compact_continue_20261213.swift": {
-      "git_blob": "7c00bf0ee751a139ee24c54809f9cac89a110c45",
+      "git_blob": "48a5ebec72c93249e2568630b635156f15954547",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11768,7 +11768,7 @@
       "mode": "100644"
     },
     "scripts/test_auto_compact_continue_20261213.py": {
-      "git_blob": "acc35289a3139052581b6783fc81b0726c82987d",
+      "git_blob": "2435829f7a7cf7d0aa8058c3a2dddc6464bb6f7b",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11853,7 +11853,7 @@
       "mode": "100644"
     },
     "scripts/test_build438_integrated_contract_20261225.py": {
-      "git_blob": "d8c32a8cccfc449fe5c76b91f0ef595fcb08ea8e",
+      "git_blob": "d39e4ef93333cd999374502371a470484df26ab3",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12043,7 +12043,7 @@
       "mode": "100644"
     },
     "scripts/test_compaction_progress_20261219.py": {
-      "git_blob": "1afbdcd59e82c4a0b3cd83a436116326c5dd256b",
+      "git_blob": "25d45e3e9d0b252a22eb8af7dd4819b859a274dc",
       "kind": "blob",
       "mode": "100644"
     },
@@ -23408,6 +23408,6 @@
       "mode": "100644"
     }
   },
-  "parent": "b20f77212e21cb4b251b0c43ecd4299616434484",
+  "parent": "53d3ee2c966f9f6e74eda1139527c552f380e81e",
   "schema": 1
 }

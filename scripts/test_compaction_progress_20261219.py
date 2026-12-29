@@ -86,7 +86,7 @@ def main():
     for name,source in sources.items():
      f=d/name;exe=d/'probe';f.write_text(source)
      for stage,cmd in [('compile',[compiler,'-swift-version',version,'-parse-as-library',str(f),'-o',str(exe)]),('run',[str(exe)])]:
-      r=subprocess.run(cmd,capture_output=True,text=True,timeout=150)
+      r=subprocess.run(cmd,capture_output=True,text=True,timeout=150,cwd=d)
       if args.emit_dir:(args.emit_dir/(name+'.swift'+version+'.'+stage+'.log')).write_text(r.stdout+r.stderr)
       assert r.returncode==0,(name,version,stage,r.stdout,r.stderr)
       if stage=='run':assert ('COMPACTION_TASK_20261219_PASS cases=6' if 'task' in name else 'COMPACTION_OUTBOUND_20261219_PASS cases=10') in r.stdout

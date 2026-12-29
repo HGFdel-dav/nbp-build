@@ -23,16 +23,20 @@ def between(text, start, end):
     assert end in tail, end
     return tail[:tail.index(end)]
 
-def vm_fragments(vm, compact, persist, sse):
-    # The compaction harness owns only the historical tool-tail ledger.
-    # The ordinary image-size retry added later is tested by its own gate;
-    # project that clause out so the extracted Swift stays in scope.
-    legacyVM = vm.replace(' || ordinaryResends > 0), !toolEntries.isEmpty {', '), !toolEntries.isEmpty {')
+def vm_fragments(vm, compact, persist, sse, fallback):
     return {
+        'OWNER': resume.function(fallback, '    func ordinaryRunIsCurrent('),
+        'ORDINARY_TYPES': between(fallback, '    final class ImageSubmission {', '    func ordinaryStep('),
+        'ORDINARY_STEP': resume.function(fallback, '    func ordinaryStep('),
+        'RETRY_LOCALS': (
+            between(vm, '            let step = ordinaryStep(group: activeGroupId, entryID: activeEntryId, message: messages[msgIdx])',
+                    '            var streamResult: StreamResult') +
+            between(vm, '            var ordinaryResends = 0', '            var uncommittedDraft: [AssistantBlock] = []')
+        ),
         'LOOP_BUDGET': between(vm, '        var turnCount = taskBudget.turns', '        // [T-chat-auto-compact-inloop]'),
         'LOOP_HEADER': between(vm, '        let turnCap = helperConfig?.maxTurns ?? Self.maxAgentTurns', '            // [T-ios-switch-model-next-request]'),
         'INLINE': between(vm, '            let safetyVerdict = checkContextBeforeSend(site: "in-loop")', '            CrashReporter.shared.setLastAPI'),
-        'LEDGER': resume.function(legacyVM, '            if (learnedRun.isRewritingStream() || learnedRun.hasCorrectedToolTail()), !toolEntries.isEmpty {'),
+        'LEDGER': resume.function(vm, '            if (learnedRun.isRewritingStream() || learnedRun.hasCorrectedToolTail() || ordinaryResends > 0), !toolEntries.isEmpty {'),
         'NO_TOOLS': resume.function(vm, '            guard !toolEntries.isEmpty else {'),
         'TOOLS': between(vm, '            let deferredAssistantRaw = await buildRawMessage(assistantMessage, thoughtSignatures: sigMap)', '\n        // hitTurnLimit stays true only when the while-condition itself failed'),
         'TURN_LIMIT': resume.function(vm, '        if hitTurnLimit, msgIdx >= 0, msgIdx < messages.count {'),
@@ -45,7 +49,8 @@ def vm_fragments(vm, compact, persist, sse):
         'TARGET': resume.function(compact, '    func budgetCompactionTarget(') + '\n\n' + resume.function(compact, '    func withinTurnCompactionTarget('),
     }
 
-def build(source_only=False):
+def build():
+    # Even with no compiler, generate and validate the same Swift as the native gate.
     sources = runtime.routing_sources(IOS)
     vm, fallback, sse, agent, raw, engine, persist = sources
     compact = resume.COMPACT.read_text()
@@ -79,8 +84,6 @@ def build(source_only=False):
         'recovery_and_handoff_budget_shared': 'guard taskBudget.takeRecovery()' in engine and 'ticket.taskBudget.takeHandoff()' in vm,
         'old_receipt_display_only': not any(x in resume.function(vm, '    func restoreTurnContinuationReceipts()') for x in ['resume(', 'canResume =', 'runAgentLoop(', 'armCompactionResume(']),
     })
-    if source_only:
-        return checks, '', {}
     actual_engine, branch = runtime.extract(engine, agent)
     support = runtime.FIXTURE.read_text().split('@MainActor\n@main struct TurnContinuationRuntime',1)[0]
     support = support.replace('/* ACTUAL_ENGINE */',actual_engine).replace('/* ACTUAL_BRANCH */',branch).replace('/* ACTUAL_CODEC */',codec)
@@ -116,12 +119,17 @@ def build(source_only=False):
     support = support.replace('case .tools, .disableTools, .pendingSwitchTools:', 'case .tools, .disableTools, .pendingSwitchTools, .toolsThenError:')
     support = support.replace('complete("b"); complete("a"); output.yield(.done(.toolUse))','complete("b"); complete("a"); output.yield(.done(.toolUse))\n                if case .toolsThenError = plan { output.finish(throwing: FakeError()); return }')
     fixture = FIXTURE.read_text().replace('/* SUPPORT */',support)
-    fragments = vm_fragments(vm,compact,persist,sse)
+    fragments = vm_fragments(vm,compact,persist,sse,fallback)
     for name, actual in fragments.items():
         marker = '/* ACTUAL_' + name + ' */'
         assert fixture.count(marker) == 1, marker
         fixture = fixture.replace(marker,actual)
     assert '/* ACTUAL_' not in fixture
+    # A parse-only pass cannot catch undeclared or duplicate members in extracted Swift.
+    for decl in ('func ordinaryRunIsCurrent(', 'func ordinaryStep(', 'func messageSessionId(',
+                 'var compactionContinuationEpoch = UUID()', 'func compactionExecutionScope()'):
+        assert fixture.count(decl) == 1, 'missing or duplicate bridge binding: ' + decl
+    assert fixture.index(fragments['LOOP_HEADER']) < fixture.index(fragments['RETRY_LOCALS']) < fixture.index(fragments['LEDGER'])
     assert not __import__('re').search(r'(?m)^\s*(?:let \w+ = (?:await )?|await )?drain\(', FIXTURE.read_text()), 'bridge must not manually drain a second request'
     return checks, fixture, fragments
 
@@ -155,9 +163,9 @@ def validate_receipt(stdout):
     assert len(labels) == len(set(labels)) == 17 and set(labels) == EXPECTED_CASES, 'missing/duplicate/unknown bridge case'
     assert stdout.splitlines().count('BRIDGE RECEIPT cases=17 assertions=39') == 1, 'missing/wrong assertion receipt'
 
-def logged_run(command, label, logs, result, timeout):
+def logged_run(command, label, logs, result, timeout, *, cwd):
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout, cwd=cwd)
     except subprocess.TimeoutExpired as error:
         for stream in ('stdout', 'stderr'):
             value = getattr(error, stream) or ''
@@ -181,7 +189,9 @@ def main():
     args=parser.parse_args()
     result={'status':'BLOCKED','native':'NOTRUN','native_versions':{},'source_contracts':{},'swift_mutants':'NOTRUN','exit_code':1}
     try:
-        checks, source, fragments=build(source_only=(args.source_only and not args.require_native) or not shutil.which('swiftc'))
+        if args.source_only and args.require_native:
+            raise ValueError('conflicting source/native modes')
+        checks, source, fragments = build()
         from test_compaction_progress_20261219 import verify_source
         verify_source()
         if not args.source_only:
@@ -208,16 +218,16 @@ def main():
                 logs = (args.result.parent / (args.result.stem + '-logs')) if args.result else ROOT / '.auto-compact-native-logs'
                 logs.mkdir(parents=True, exist_ok=True)
                 for version in ('5','6'):
-                    logged_run([compiler,'-swift-version',version,'-parse-as-library',str(swift),'-o',str(binary)], 'swift'+version+'-build', logs, result, 180)
-                    run = logged_run([str(binary)], 'swift'+version+'-run', logs, result, 90)
+                    logged_run([compiler,'-swift-version',version,'-parse-as-library',str(swift),'-o',str(binary)], 'swift'+version+'-build', logs, result, 180, cwd=tmp)
+                    run = logged_run([str(binary)], 'swift'+version+'-run', logs, result, 90, cwd=tmp)
                     validate_receipt(run.stdout)
                     # Unified gate also executes the real entry/ticket budget
                     # and both resume preflight paths, not only bridge counters.
                     ticket = Path(tmp) / 'ticket.swift'; ticket_bin = Path(tmp) / 'ticket'
                     ticket.write_text(resume.harness(resume.VM.read_text(), resume.COMPACT.read_text(), resume.PERSIST.read_text()))
-                    logged_run([compiler,'-swift-version',version,'-parse-as-library',str(ticket),'-o',str(ticket_bin)], 'swift'+version+'-ticket-build', logs, result, 180)
+                    logged_run([compiler,'-swift-version',version,'-parse-as-library',str(ticket),'-o',str(ticket_bin)], 'swift'+version+'-ticket-build', logs, result, 180, cwd=tmp)
                     for ticket_mode in ('core','known-defects','preflight','entry-budget'):
-                        probe = logged_run([str(ticket_bin),ticket_mode], 'swift'+version+'-ticket-'+ticket_mode, logs, result, 90)
+                        probe = logged_run([str(ticket_bin),ticket_mode], 'swift'+version+'-ticket-'+ticket_mode, logs, result, 90, cwd=tmp)
                         assert probe.stdout.splitlines().count('PASS native '+ticket_mode) == 1, 'ticket mode did not finish'
                     result['native_versions'][version]={'status':'PASS','cases':17,'assertions':39,'ticket_modes':4}
                     bad_variants = {
@@ -228,8 +238,9 @@ def main():
                         assert bad != source
                         swift.write_text(bad)
                         label = 'swift'+version+'-mutant-'+name
-                        logged_run([compiler,'-swift-version',version,'-parse-as-library',str(swift),'-o',str(binary)], label+'-build', logs, result, 180)
-                        failed = subprocess.run([str(binary)], capture_output=True, text=True, timeout=90)
+                        logged_run([compiler,'-swift-version',version,'-parse-as-library',str(swift),'-o',str(binary)], label+'-build', logs, result, 180, cwd=tmp)
+                        failed = subprocess.run([str(binary)], capture_output=True, text=True, timeout=90,
+                                                cwd=tmp)
                         (logs/(label+'.stdout.log')).write_text(failed.stdout)
                         (logs/(label+'.stderr.log')).write_text(failed.stderr)
                         assert failed.returncode != 0, 'native mutant incorrectly accepted: '+name

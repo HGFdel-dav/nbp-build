@@ -20,6 +20,7 @@ enum ToolStatus: Equatable {
     case cancelled
 }
 final class Block {
+    let id = UUID()
     var toolUseId: String? = nil
     var toolStatus: ToolStatus? = nil
 }
@@ -37,7 +38,8 @@ final class ChatMessage {
         self.role = role; self.content = content; self.blocks = blocks
     }
 }
-struct RawMessage: Sendable { let id: String; let message: AgentMessage }
+struct RawMessage: Sendable { let id: String; let message: AgentMessage; let session: String? }
+final class OrdinaryModelAttempt: @unchecked Sendable {}
 struct SessionModelBinding: Sendable, Equatable { let id: String }
 // FixtureModel/ModelEntry are declared by the shared synthetic scope boundary.
 typealias FixtureEntry = ModelEntry
@@ -76,6 +78,9 @@ func AppLocalized(_ value: String) -> String { value }
     var batches: [[RawMessage]] = []
     func appendMessages(_ batch: [RawMessage]) async { rows += batch; batches.append(batch) }
     func appendMessage(_ raw: RawMessage) async { rows.append(raw) }
+    func messageSessionId(id: String) async -> String? {
+        rows.first(where: { $0.id == id })?.session
+    }
     func updateMessageErrorInfo(messageId: String, errorInfo: String?) async {}
     func reset() { rows = []; batches = [] }
 }
@@ -165,6 +170,9 @@ typealias AIChatViewModel = BridgeVM
     var lastHitTurnLimit = false
     var recordError: String? = nil
     var activeRun: ProviderTurnRun? = nil
+    var activeTurnRecoveryRun: ProviderTurnRun? { activeRun }
+/* ACTUAL_ORDINARY_TYPES */
+/* ACTUAL_OWNER */
     var stopBeforeDispatch = false, stopInTool = false, failCore = false
     var simulateLateToken = false
     var inlineCount = 0, inlineFails = false
@@ -188,6 +196,8 @@ typealias AIChatViewModel = BridgeVM
         self.provider.provider.turnCompactionContext = ProviderTurnContext(seed: UUID().uuidString,
             entryId: "fixture", confirm: { controls.confirmed }, validate: { controls.valid && controls.confirmed })
     }
+    static func imageFocus(for session: String) -> UInt64? { _ = session; return nil }
+/* ACTUAL_ORDINARY_STEP */
 /* ACTUAL_RESUME_REGION */
 /* ACTUAL_PAIRING_KEY */
 /* ACTUAL_USER_BUBBLE */
@@ -226,7 +236,8 @@ typealias AIChatViewModel = BridgeVM
         var runMsgId = messages[msgIdx].id
         var committedBlockCount = 0
         var turnUsage = TokenUsage()
-        let activeEntryId: String? = nil
+        let activeGroupId: String? = nil
+        let activeEntryId: String? = "fixture"
         let entry = FixtureEntry(), activeModel = FixtureModel()
         let tools: [AgentToolDefinition] = []
         var toolSnapshots: [ToolSnapshotItem] = []
@@ -234,6 +245,7 @@ typealias AIChatViewModel = BridgeVM
             try Task.checkCancellation()
             if userDidCancel { throw CancellationError() }
 /* ACTUAL_INLINE */
+/* ACTUAL_RETRY_LOCALS */
             dispatches += 1
             learnedRun.beginStream()
             let streamResult = try await ProviderTurnRun.$current.withValue(learnedRun) {
@@ -305,11 +317,11 @@ typealias AIChatViewModel = BridgeVM
     func buildRawMessage(_ message: AgentMessage, thoughtSignatures: [String: String] = [:],
                          snapshots: [String: (toolName: String, snapshot: ToolSnapshot)] = [:],
                          toolStatuses: [String: String] = [:]) async -> RawMessage? {
-        RawMessage(id: UUID().uuidString, message: message)
+        RawMessage(id: UUID().uuidString, message: message, session: sessionId)
     }
     func persistAgentMessage(_ message: AgentMessage, tokenUsage: TokenUsage, thoughtSignatures: [String: String],
                              streamInterruptCount: Int, modelEntryId: String?) async -> String? {
-        let row = RawMessage(id: UUID().uuidString, message: message)
+        let row = RawMessage(id: UUID().uuidString, message: message, session: sessionId)
         await ChatStore.shared.appendMessage(row); return row.id
     }
     func injectQueuedPromptsAsNewTurn(msgIdx: inout Int, committedBlockCount: inout Int, turnUsage: TokenUsage) async -> Bool { false }
