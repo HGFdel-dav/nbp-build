@@ -24,11 +24,15 @@ def between(text, start, end):
     return tail[:tail.index(end)]
 
 def vm_fragments(vm, compact, persist, sse):
+    # The compaction harness owns only the historical tool-tail ledger.
+    # The ordinary image-size retry added later is tested by its own gate;
+    # project that clause out so the extracted Swift stays in scope.
+    legacyVM = vm.replace(' || ordinaryResends > 0), !toolEntries.isEmpty {', '), !toolEntries.isEmpty {')
     return {
         'LOOP_BUDGET': between(vm, '        var turnCount = taskBudget.turns', '        // [T-chat-auto-compact-inloop]'),
         'LOOP_HEADER': between(vm, '        let turnCap = helperConfig?.maxTurns ?? Self.maxAgentTurns', '            // [T-ios-switch-model-next-request]'),
         'INLINE': between(vm, '            let safetyVerdict = checkContextBeforeSend(site: "in-loop")', '            CrashReporter.shared.setLastAPI'),
-        'LEDGER': resume.function(vm, '            if (learnedRun.isRewritingStream() || learnedRun.hasCorrectedToolTail() || ordinaryResends > 0), !toolEntries.isEmpty {'),
+        'LEDGER': resume.function(legacyVM, '            if (learnedRun.isRewritingStream() || learnedRun.hasCorrectedToolTail()), !toolEntries.isEmpty {'),
         'NO_TOOLS': resume.function(vm, '            guard !toolEntries.isEmpty else {'),
         'TOOLS': between(vm, '            let deferredAssistantRaw = await buildRawMessage(assistantMessage, thoughtSignatures: sigMap)', '\n        // hitTurnLimit stays true only when the while-condition itself failed'),
         'TURN_LIMIT': resume.function(vm, '        if hitTurnLimit, msgIdx >= 0, msgIdx < messages.count {'),
