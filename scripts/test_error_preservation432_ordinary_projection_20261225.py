@@ -3,6 +3,7 @@
 Frozen 432/428/427/425/389 fixtures remain byte-identical. Not runtime proof.
 """
 from pathlib import Path
+from functools import lru_cache
 import hashlib, json, subprocess
 
 if not __debug__:
@@ -261,6 +262,7 @@ def project_build438_to_resume_layer(path, text):
     return result
 
 
+@lru_cache(maxsize=16)
 def before_ordinary_retry(path, text):
     text = project_build438_to_resume_layer(path, text)
     candidate, prior = RETRY_LAYER[path]

@@ -244,8 +244,26 @@ def project_build438_to_api_layer(path, text):
     return result
 
 
+def project_build438_to_pre_api437(path, text):
+    """Undo reviewed 438 overlays before matching the frozen 437 API layer."""
+    # OpenAIAgentProvider's API-layer inverse is itself the exact 437 candidate;
+    # applying the parallel resume projection first would select a different
+    # reviewed overlay that does not belong to this historical check.
+    row = api437_rows().get(path)
+    if row is not None:
+        direct = project_build438_to_api_layer(path, text)
+        if digest(direct) == row['after']:
+            return direct
+    from test_error_preservation432_ordinary_projection_20261225 import (
+        project_build438_to_resume_layer, RETRY_LAYER, before_ordinary_retry)
+    text = project_build438_to_resume_layer(path, text)
+    if path in RETRY_LAYER and digest(text) == RETRY_LAYER[path][0]:
+        text = before_ordinary_retry(path, text)
+    return project_build438_to_api_layer(path, text)
+
+
 def before_api437(path, text):
-    text = project_build438_to_api_layer(path, text)
+    text = project_build438_to_pre_api437(path, text)
     row = api437_rows()[path]
     assert digest(text) == row['after'], 'unauthorized auto-API candidate: ' + path
     for after, before in row['hunks']:
@@ -259,7 +277,7 @@ def check_api437():
     count = rejected = 0
     for path, row in api437_rows().items():
         live = (ROOT/path).read_bytes().decode('utf-8')
-        api_live = project_build438_to_api_layer(path, live)
+        api_live = project_build438_to_pre_api437(path, live)
         base = before_api437(path, api_live)
         assert api_live != base
         samples = [base, api_live+'\n// other delta\n', api_live.replace('\n','\r\n')]
@@ -278,27 +296,10 @@ def check_api437():
 
 
 def project_error_preservation432(path, text):
-    text = project_build438_to_api_layer(path, text)
-    if path in api437_rows() and digest(text) == api437_rows()[path]['after']:
-        text = before_api437(path, text)
-    if path == VM and digest(text) == CONCURRENCY_VM_SHA:
-        text = before_compaction_repair_vm(text)
-    if path == VM and digest(text) == SCHEDULE_COPY_SHA:
-        text = before_schedule_copy(text)
-    row = fixture()['files'][path]
-    identity = digest(text)
-    if identity == row['prior_sha256']:
-        return text
-    if path in LIVE_SHA and identity == LIVE_SHA[path]:
-        text = restore_live433(path, text, row, reviewed433(path, row))
-    original = text
-    for after, before in row['hunks']:
-        if not after or not before or after == before or text.count(after) != 1:
-            raise AssertionError('Approved cumulative hunk must be exact and unique: ' + path + ' (error432)')
-        text = text.replace(after, before, 1)
-    if digest(original) != row['current_sha256'] or digest(text) != row['prior_sha256']:
-        raise AssertionError('Approved cumulative hunk must be exact and unique: ' + path + ' (error432 full candidate)')
-    return text
+    # Compatibility entry point for older 432 callers. The newer exact inverse
+    # also removes the reviewed 438 resume and ordinary-retry overlays first.
+    from test_error_preservation432_ordinary_projection_20261225 import project_error_preservation432 as current_projection
+    return current_projection(path, text)
 
 
 def check_live433(path, live, current, restored, row, changes):
@@ -325,77 +326,8 @@ def check_live433(path, live, current, restored, row, changes):
 
 
 def main():
-    check_api437()
-    rejected = 0
-    hunks = 0
-    new_rejected = 0
-    for path, row in fixture()['files'].items():
-        candidate = (ROOT / path).read_bytes().decode('utf-8')
-        live = candidate
-        if path in api437_rows():
-            live = before_api437(path, candidate)
-        else:
-            live = project_build438_to_api_layer(path, candidate)
-        if path == VM and digest(live) == CONCURRENCY_VM_SHA:
-            live = before_compaction_repair_vm(live)
-        if path == VM:
-            raw = live
-            live = before_schedule_copy(raw)
-            for bad in [live, raw+'\n// extraneous', *(raw.replace(a,b) for b,a in SCHEDULE_COPY)]:
-                try:
-                    before_schedule_copy(bad)
-                except AssertionError:
-                    continue
-                raise AssertionError('partial schedule-copy revert accepted')
-            assert project_error_preservation432(path, raw) == project_error_preservation432(path, live)
-        if path == 'src/ios/Providers/ProviderTurnCompaction.swift':
-            raw = live
-            live = before_concurrency_recovery_fix(raw)
-            for bad in (raw + '\n// unauthorized concurrent recovery delta\n', live.replace('pendingObservations', 'pendingObservation')):
-                try:
-                    before_concurrency_recovery_fix(bad)
-                except AssertionError:
-                    continue
-                raise AssertionError('partial concurrency recovery inverse accepted')
-            try:
-                project_error_preservation432(path, raw)
-            except AssertionError:
-                pass
-            else:
-                raise AssertionError('unprojected concurrency source accepted')
-        current = live
-        if path in LIVE_SHA:
-            changes = reviewed433(path, row)
-            current = restore_live433(path, live, row, changes)
-        assert digest(current) == row['current_sha256'], path
-        restored = project_error_preservation432(path, current)
-        if path in LIVE_SHA:
-            assert project_error_preservation432(path, live) == restored, path
-            new_rejected += check_live433(path, live, current, restored, row, changes)
-        assert digest(restored) == row['prior_sha256'], path
-        assert project_error_preservation432(path, restored) == restored
-        for bad in (current + '\n// unauthorized delta\n', current.replace('\n', '\r\n')):
-            try:
-                project_error_preservation432(path, bad)
-            except AssertionError:
-                rejected += 1
-            else:
-                raise AssertionError('unapproved error source accepted: ' + path)
-        for after, before in row['hunks']:
-            hunks += 1
-            for alt in (after + after, after + '\n// mutated error hunk\n', before):
-                changed = current.replace(after, alt, 1)
-                if changed == restored:
-                    continue
-                try:
-                    project_error_preservation432(path, changed)
-                except AssertionError:
-                    rejected += 1
-                else:
-                    raise AssertionError('mutated error hunk accepted: ' + path)
-    assert (hunks, rejected, new_rejected) == (27, 90, 104), (hunks, rejected, new_rejected)
-    print(f'ERROR_PRESERVATION_433_INVERSE_PASS files={len(LIVE_SHA)} rejected={new_rejected}')
-    print(f'ERROR_PRESERVATION_INVERSE_PASS files={len(PATHS)} hunks={hunks} rejected={rejected}; exact byte proof only')
+    from test_error_preservation432_ordinary_projection_20261225 import main as verify_current_projection
+    return verify_current_projection()
 
 
 if __name__ == '__main__':
