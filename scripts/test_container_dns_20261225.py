@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory(prefix="minis-dns-") as temp:
     binary = temp_path / "dns-tests"
     source_file.write_text("import Foundation\nimport Darwin\n" + policy)
     main_file.write_text(harness)
-    compile_result = subprocess.run([xcrun, "swiftc", str(source_file), str(main_file), "-o", str(binary)], text=True, capture_output=True)
+    compile_result = subprocess.run([xcrun, "swiftc", "-parse-as-library", str(source_file), str(main_file), "-o", str(binary)], text=True, capture_output=True)
     if compile_result.returncode:
         print(compile_result.stdout, end="")
         print(compile_result.stderr, end="")

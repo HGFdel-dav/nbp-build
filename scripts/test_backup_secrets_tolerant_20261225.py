@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix="minis-backup-secrets-") as temp:
     swift = p / "main.swift"
     binary = p / "backup-secrets-tests"
     swift.write_text("import Foundation\n" + block + "\n" + harness)
-    compiled = subprocess.run([xcrun, "swiftc", str(swift), "-o", str(binary)], text=True, capture_output=True)
+    compiled = subprocess.run([xcrun, "swiftc", "-parse-as-library", str(swift), "-o", str(binary)], text=True, capture_output=True)
     if compiled.returncode:
         print(compiled.stdout, end="")
         print(compiled.stderr, end="")

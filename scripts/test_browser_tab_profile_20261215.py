@@ -30,6 +30,11 @@ def guards(s):
  'close_releases_owner':'tabs[idx].manager.closeBrowser()' in declaration(s,'    func closeTab('),
  }
 class Contracts(unittest.TestCase):
+ def test_profile_fixture_uses_exact_production_enum(self):
+  body,_=fixture((ROOT/P).read_text())
+  actual=declaration((ROOT/'src/ios/Agent/BrowserUse/BrowserUseActions.swift').read_text(),'enum UserAgentProfile: String {')
+  self.assertEqual(declaration(body,'enum UserAgentProfile: String {'),actual)
+  self.assertNotIn('/* USER_AGENT_PROFILE */',body)
  def test_chain(self):self.assertTrue(all(guards((ROOT/P).read_text()).values()),guards((ROOT/P).read_text()))
  def test_actual_bad_variants(self):
   s=(ROOT/P).read_text()
@@ -38,8 +43,11 @@ class Contracts(unittest.TestCase):
 
 def fixture(s):
  parts=[declaration(s,x).replace('private func ','func ').replace('UserDefaults.standard','Self.defaults') for x in STARTS]
- raw=(ROOT/'scripts/fixtures/browser_tab_profile_20261215.swift').read_text();assert raw.count('/* METHODS */')==1
- return raw.replace('/* METHODS */','\n'.join(parts)),[sha(x) for x in parts]
+ raw=(ROOT/'scripts/fixtures/browser_tab_profile_20261215.swift').read_text();assert raw.count('/* METHODS */')==1 and raw.count('/* USER_AGENT_PROFILE */')==1
+ profile=declaration((ROOT/'src/ios/Agent/BrowserUse/BrowserUseActions.swift').read_text(),'enum UserAgentProfile: String {')
+ assembled=raw.replace('/* USER_AGENT_PROFILE */',profile).replace('/* METHODS */','\n'.join(parts))
+ assert declaration(assembled,'enum UserAgentProfile: String {')==profile
+ return assembled,[sha(x) for x in parts]
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('--offline',action='store_true');p.add_argument('--require-native',action='store_true');p.add_argument('--result',type=Path);a=p.parse_args();assert not(a.offline and a.require_native)
  out=a.result.parent if a.result else ROOT.parent/'integration/browser-tab-final';out.mkdir(parents=True,exist_ok=True)
@@ -55,7 +63,7 @@ if __name__=='__main__':
     if build.returncode:code=1;break
     run=subprocess.run([str(out/'tab-fixture')],text=True,capture_output=True,timeout=90)
     (out/('swift'+v+'-run.log')).write_text(run.stdout+run.stderr)
-    if run.returncode or 'BROWSER_TAB_PROFILE_NATIVE_PASS' not in run.stdout:code=1;break
+    if run.returncode or run.stdout.splitlines().count('BROWSER_TAB_PROFILE_NATIVE_PASS single_tab,other_tabs,session,reset,defaults,custom,cancel')!=1 or run.stdout.splitlines().count('BROWSER_PROFILE_READBACK_PASS aliases=10 rejected=5 persisted=3 unchanged_live_tabs=2')!=1:code=1;break
    d['native']='PASS_SYNTHETIC_BOUNDARIES_ONLY' if not code else 'FAIL'
  d['exit']=code
  if a.result:a.result.write_text(json.dumps(d,indent=2)+'\n')

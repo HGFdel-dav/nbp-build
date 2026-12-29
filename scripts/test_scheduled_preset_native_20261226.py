@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix="scheduled-preset-") as temp:
     binary = directory / "preset-tests"
     model_file.write_text(source)
     main_file.write_text(harness)
-    compiled = subprocess.run([xcrun, "swiftc", str(model_file), str(main_file), "-o", str(binary)], capture_output=True, text=True)
+    compiled = subprocess.run([xcrun, "swiftc", "-parse-as-library", str(model_file), str(main_file), "-o", str(binary)], capture_output=True, text=True)
     if compiled.returncode:
         print(compiled.stdout, end="")
         print(compiled.stderr, end="")
