@@ -83,8 +83,21 @@ def static_contracts():
           old_m.split(protected, 1)[1].split(ending, 1)[0] == m.split(protected, 1)[1].split(ending, 1)[0])
     old_p = baseline(PREVIEW)
     protected = '// MARK: - Sheet dismiss arbitration'
-    expected = old_p.split(protected, 1)[1].replace('ReusableWebView(webView: holder.webView)',
-              'ReusableWebView(webView: holder.webView, holder: holder)')
+    expected = old_p.split(protected, 1)[1]
+    expected = expected.replace('ReusableWebView(webView: holder.webView)',
+                                'ReusableWebView(webView: holder.webView, holder: holder)')
+    expected = expected.replace(
+        'init(url: URL, localFile: Bool, onCollapse: (() -> Void)? = nil) {',
+        'init(url: URL, localFile: Bool, onCollapse: (() -> Void)? = nil, holder: WebViewHolder? = nil) {')
+    expected = expected.replace(
+        '_holder = StateObject(wrappedValue: WebViewHolder(url: url, localFile: localFile))',
+        '_holder = StateObject(wrappedValue: holder ?? WebViewHolder(url: url, localFile: localFile))')
+    expected = expected.replace(
+        'init(url: URL, browserPool: BrowserTabPool?, onExpand: ((WebViewHolder) -> Void)? = nil) {',
+        'init(url: URL, browserPool: BrowserTabPool?, onExpand: ((WebViewHolder) -> Void)? = nil, holder: WebViewHolder? = nil) {')
+    expected = expected.replace(
+        '_holder = StateObject(wrappedValue: WebViewHolder(url: url, localFile: false))',
+        '_holder = StateObject(wrappedValue: holder ?? WebViewHolder(url: url, localFile: false))')
     check('old_gestures_chrome_print_confirm_preserved', p.split(protected, 1)[1] == expected)
     return checks
 
