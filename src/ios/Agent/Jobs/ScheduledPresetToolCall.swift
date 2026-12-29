@@ -85,19 +85,19 @@ struct ScheduledPresetToolCall: Codable, Equatable, Sendable {
         if let toolArgs {
             guard let data = toolArgs.data(using: .utf8),
                   let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-                return .failure(.invalid("--tool-args must be a JSON object, e.g. '{\\"command\\":\\"date\\"}'"))
+                return .failure(.invalid("--tool-args must be a JSON object, e.g. '{\"command\":\"date\"}'"))
             }
             let unknown = Set(object.keys).subtracting(["command", "timeout", "tool_title"])
             guard unknown.isEmpty else {
                 return .failure(.invalid("--tool-args: unsupported key(s) \(unknown.sorted().joined(separator: ", ")) for shell_execute (allowed: command, timeout)"))
             }
             guard let parsedCommand = object["command"] as? String else {
-                return .failure(.invalid("--tool-args needs a \\"command\\" string"))
+                return .failure(.invalid("--tool-args needs a \"command\" string"))
             }
             cmd = parsedCommand
             if let rawTimeout = object["timeout"] {
                 guard let number = rawTimeout as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {
-                    return .failure(.invalid("--tool-args \\"timeout\\" must be a number of seconds"))
+                    return .failure(.invalid("--tool-args \"timeout\" must be a number of seconds"))
                 }
                 if timeout == nil {
                     let seconds = number.doubleValue
