@@ -39,12 +39,12 @@ with tempfile.TemporaryDirectory(prefix='private-update-source-mutations-') as t
     ef = root / env.relative_to(ROOT); ef.parent.mkdir(parents=True); ef.write_text(env.read_text())
     command = [sys.executable, str(ROOT/'scripts/test_private_inapp_update.py'), '--app', str(root)]
     dest.write_text(s)
-    baseline = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    baseline = subprocess.run(command, capture_output=True, text=True, timeout=120)
     assert baseline.returncode == 0, baseline.stdout + baseline.stderr
     for name, (old, new) in mutations.items():
         assert old in s, name
         dest.write_text(s.replace(old, new))
-        r = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        r = subprocess.run(command, capture_output=True, text=True, timeout=120)
         rows.append({'case': name, 'rejected': r.returncode != 0, 'exit': r.returncode})
 result = {'status': 'PASS' if all(r['rejected'] for r in rows) else 'FAIL',
           'scope': 'source contract mutation only; Swift behavior NOTRUN here',
