@@ -152,7 +152,9 @@ def harness():
         assert 'value(forHTTPHeaderField: "Retry-After")' in part
     assert sha(gem.replace(gm, '        throw ProviderServiceError.httpError(statusCode: http.statusCode, body: body)', 1)) == '8de4e2ff22ca281bed25cb7d4d011f022f5c29b6d40c502eb92e8632e47baf2a'
     # Separate historical check, NOT a pass of the original live-file gate.
-    project_codex428(OPENAI, before_retry_hints_openai(wire))
+    from test_error_preservation432_ordinary_projection_20261225 import project_unified_recovery438
+    legacy_wire = project_unified_recovery438(OPENAI, wire)
+    project_codex428(OPENAI, before_retry_hints_openai(legacy_wire))
     agent = (P / 'OpenAI/OpenAIAgentProvider.swift').read_text()
     for mode in ('true', 'false'):
         assert 'provider.streamRaw(body: body, isResponsesAPI: ' + mode + ')' in agent

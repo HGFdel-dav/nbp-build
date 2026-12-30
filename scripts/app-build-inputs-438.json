@@ -11853,7 +11853,7 @@
       "mode": "100644"
     },
     "scripts/test_build438_integrated_contract_20261225.py": {
-      "git_blob": "0a24b4dd4bd61a93e1f4f4303d4210fc4698ed7e",
+      "git_blob": "e0e6388d2d7960db78c259252c4369707f0d95a9",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12833,7 +12833,7 @@
       "mode": "100644"
     },
     "scripts/test_ordinary_retry_hints_20261225.py": {
-      "git_blob": "ebcf18bb91e49df5799b55039ed9ddf4c2ff6fa4",
+      "git_blob": "fe6d77300cce0e4ca5d70f12fd8a46f99ff5762e",
       "kind": "blob",
       "mode": "100644"
     },
@@ -23408,6 +23408,6 @@
       "mode": "100644"
     }
   },
-  "parent": "8e368363d5b1543c9f8d77c2aae9f2346e66b27b",
+  "parent": "736eed3ad3afe14063107d3ab93ed98fcb4c629c",
   "schema": 1
 }
