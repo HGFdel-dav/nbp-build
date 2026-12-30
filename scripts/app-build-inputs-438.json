@@ -11853,7 +11853,7 @@
       "mode": "100644"
     },
     "scripts/test_build438_integrated_contract_20261225.py": {
-      "git_blob": "5cf509db623ef45fce8770091a725857c2ef19a3",
+      "git_blob": "4d3b06015373fa264022a30cb2bcc4b6b7ac7b0d",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12358,7 +12358,7 @@
       "mode": "100644"
     },
     "scripts/test_minis_config_permission_gate_20261226.py": {
-      "git_blob": "b47855b9b8ee8b29cdfa3977160cc22bdea9d27c",
+      "git_blob": "7d724a5664f6027e82ee0bd2cd30060bc3b84b56",
       "kind": "blob",
       "mode": "100644"
     },
@@ -23408,6 +23408,6 @@
       "mode": "100644"
     }
   },
-  "parent": "7ecabea165a54c4ddabe73f9e2a95fbce570b8e4",
+  "parent": "a5119b779a88177756ce60e3e1fdb14f4ea41948",
   "schema": 1
 }

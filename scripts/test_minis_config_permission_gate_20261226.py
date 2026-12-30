@@ -9,9 +9,11 @@ objc=I/'NativeOffloads/ConfigOffload.m'
 view=I/'Views/Settings/OffloadPermissionSettingsView.swift'
 registry=I/'Shared/Config/ConfigRegistry+Builtins.swift'
 s=store.read_text();b=bridge.read_text();m=objc.read_text();v=view.read_text();r=registry.read_text()
-official=Path('/var/minis/shared/openminis/reviews/official116-ipa117-full435-readonly-20261220/official/src/ios/Shared/Config/MinisConfigPermissionStore.swift').read_bytes()
+# Official OpenMinis iOS 1.16 commit 57175b9857124d18e942a7040641f81a3be67a12.
+# Pin the independently verified source bytes; CI must not depend on a phone's review directory.
+OFFICIAL_PERMISSION_SHA256='39a92638e63587be273eee63cfa0990804aa9dccb323e76da92892fa28a8fd1d'
 checks={
- "permission store remains the exact 116 default-on persisted boolean":hashlib.sha256(store.read_bytes()).hexdigest()==hashlib.sha256(official).hexdigest() and 'permissions.minisConfig.enabled' in s and 'didSet {' in s and 'UserDefaults.standard.set(enabled' in s and 'self.enabled = true' in s,
+ "permission store remains the exact 116 default-on persisted boolean":hashlib.sha256(store.read_bytes()).hexdigest()==OFFICIAL_PERMISSION_SHA256 and 'permissions.minisConfig.enabled' in s and 'didSet {' in s and 'UserDefaults.standard.set(enabled' in s and 'self.enabled = true' in s,
  "Settings toggle is the only visible user switch on the same store":'Toggle("Allow minis-config", isOn: $configGate.enabled)' in v and '@ObservedObject private var configGate = MinisConfigPermissionStore.shared' in v,
  "CLI disabled envelope is permission_denied with actionable user text":"\"error\": \"permission_denied\"" in b and "minis-config is disabled in Settings → Permissions." in b and 'You can enable it at [Settings → Permissions]' in b,
  "Objective-C list-topics and topic-help deny before bridge data calls":all(x in m for x in ['if (![ConfigOffloadBridge isEnabled])','[ConfigOffloadBridge disabledErrorEnvelope]','return EXIT_PERMISSION_DENIED;']) and m.count('[ConfigOffloadBridge isEnabled]')>=2,
