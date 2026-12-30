@@ -170,7 +170,9 @@ class Contracts(unittest.TestCase):
         p='src/ios/Providers/ProviderChatAPI.swift'
         base=subprocess.check_output(['git','show',BASE+':'+p],cwd=ROOT).decode()
         from test_batch428_projection import project_capacity_declaration
-        self.assertEqual(project_capacity_declaration(declaration(API,'struct ProviderContextCapacityRejection:')),declaration(base,'struct ProviderContextCapacityRejection:'))
+        from test_error_preservation432_ordinary_projection_20261225 import project_unified_recovery438
+        capacity_api=project_unified_recovery438(p,API)
+        self.assertEqual(project_capacity_declaration(declaration(capacity_api,'struct ProviderContextCapacityRejection:')),declaration(base,'struct ProviderContextCapacityRejection:'))
         self.assertEqual(declaration(API,'final class ProviderChatAPIHistory:'),declaration(base,'final class ProviderChatAPIHistory:'))
         self.assertIn('catch let error as ProviderContextCapacityRejection { throw error }',NEGOTIATION)
     def test_10_final_diagnostic_is_redacted(self):
