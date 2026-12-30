@@ -32,6 +32,10 @@ _BROWSER_MENU_ONLY = (
 
 def before_build438_chat_features(data):
     """Project only this exact 438 view back to its immutable 437 input."""
+    # Recognize the official waiting-display adaptation through the same
+    # pinned 104-interval inverse used by the historical composer full lock.
+    from composer_takeover436_projection import reviewed437_chat
+    data = reviewed437_chat(data.decode('utf-8')).encode('utf-8')
     if hashlib.sha256(data).hexdigest() == '8dd65369eea8ce7adf051b21239a17bc41fe52e79a9f88f357b92c0888b5ef6e':
         data = subprocess.check_output(['git','show','44d5c57c2cb3338a98d54ee8a0cedf802232c784:'+FILES['chat']],cwd=ROOT)
         assert hashlib.sha256(data).hexdigest() == '6b8887cc5e35b50d6e3aead1157c46d70a17b83476dfaa5fd75c48b9358d482a'

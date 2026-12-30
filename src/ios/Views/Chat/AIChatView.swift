@@ -7758,12 +7758,15 @@ private struct ChatSendButton: View {
 
     var body: some View {
         if voiceSendWaiting {
-            Button {} label: {
+            ZStack {
+                Image(systemName: "circle.fill")
+                    .font(.system(size: 34))
+                    .foregroundStyle(ChatColors.sendButtonDisabled)
                 ProgressView()
-                    .frame(width: 34, height: 34)
-                    .accessibilityLabel(Text("Finishing transcription before send"))
+                    .controlSize(.small)
             }
-            .disabled(true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("Transcribing, then sending…", comment: "Voice input: status while a tapped Send waits for speech recognition to finish"))
         // Queueing stays tied to the OWN loop: a message typed while only a
         // sub agent runs has nothing to queue behind — the parent is idle and
         // can take it right now.

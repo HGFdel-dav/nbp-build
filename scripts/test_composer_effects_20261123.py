@@ -82,6 +82,33 @@ class SourceContracts(unittest.TestCase):
   variants['adjacent-model-sheet-change']=self.c[:nav]+'Group'+self.c[nav+len('NavigationStack'):]
   for name,mutant in variants.items():
    with self.subTest(unapproved_drift=name): self.assertNotEqual(legacy_projection(mutant),prior)
+ def test_build438_inverse_is_exact_and_unknown_bytes_are_not_projected(self):
+  from composer_takeover436_projection import reviewed437_chat, CHAT438_SHA, CHAT437_SHA, CHAT438_REVERSE, CHAT437_COMMIT, CHAT_PATH
+  self.assertEqual(hashlib.sha256(self.c.encode()).hexdigest(),CHAT438_SHA)
+  prior=subprocess.check_output(['git','show',CHAT437_COMMIT+':'+CHAT_PATH],cwd=ROOT,text=True)
+  self.assertEqual(hashlib.sha256(prior.encode()).hexdigest(),CHAT437_SHA)
+  self.assertEqual(reviewed437_chat(self.c),prior)
+  self.assertEqual(len(CHAT438_REVERSE),104)
+  # Both changed and unchanged intervals, append/duplicate/fake-copy variants:
+  # every non-approved byte stays visible to the ORIGINAL full-file lock.
+  lines=self.c.splitlines(True)
+  def variants():
+   yield self.c+'// unapproved outside change\n'
+   yield self.c.replace('size: 34','size: 35',1)
+   yield self.c+self.c
+   for i,j,k,l in CHAT438_REVERSE:
+    mutant=list(lines)
+    if i<j: mutant[i]=mutant[i].rstrip('\n')+' // unapproved changed interval\n'
+    else: mutant.insert(i,'// unapproved insertion boundary\n')
+    yield ''.join(mutant)
+  approved=reviewed435_chat(self.c)
+  for number,mutant in enumerate(variants()):
+   with self.subTest(unknown_438_bytes=number):
+    self.assertEqual(reviewed437_chat(mutant),mutant)
+    try: projected=reviewed435_chat(mutant)
+    except ValueError: continue  # Original 436 structural gate rejects duplicates.
+    self.assertNotEqual(projected,approved)
+  self.assertEqual(reviewed437_chat(prior),prior)
  def test_border_warning_priority_not_inner_wave(self):
   self.assertIn('beamActive: (vm.contextUsage?.tier ?? .normal) == .normal',self.c)
   host=block(self.c,'private struct ComposerSurface: ViewModifier')

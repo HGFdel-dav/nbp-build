@@ -63,6 +63,23 @@ class Wiring(unittest.TestCase):
             with self.subTest(kind='moved', first=a), self.assertRaises(ValueError):
                 inverse.reviewed435_workflow(self.raw.replace(a + b, b + a, 1))
 
+    def test_fixed_history_preparation_is_mandatory_once_before_source_selection(self):
+        gate=next(s for s in self.steps if s.get('id')=='source_gate')
+        commands=[s.strip() for s in gate['run'].splitlines() if s.strip() and not s.lstrip().startswith('#')]
+        self.assertEqual(commands[:3],['set -euo pipefail','python3 scripts/cm406_history.py',"git log -1 --format='%H %s'"])
+        self.assertEqual(commands.count('python3 scripts/cm406_history.py'),1)
+        self.assertEqual(gate['continue-on-error'],'false')
+        chunk=inverse.HISTORY_INPUTS_438
+        following=b"          git log -1 --format='%H %s'\n"
+        variants={
+            'missing':self.raw.replace(chunk,b'',1),
+            'duplicate':self.raw.replace(chunk,chunk+chunk,1),
+            'moved':self.raw.replace(chunk+following,following+chunk,1),
+            'swallowed-failure':self.raw.replace(b'python3 scripts/cm406_history.py\n',b'python3 scripts/cm406_history.py || true\n',1),
+        }
+        for kind,raw in variants.items():
+            with self.subTest(kind=kind),self.assertRaises(ValueError):inverse.reviewed435_workflow(raw)
+
     def test_mandatory_native_gate_runs_before_source_and_package(self):
         names=[s.get('name') for s in self.steps];self.assertEqual(names.count(NAME),1)
         gate=self.steps[names.index(NAME)]

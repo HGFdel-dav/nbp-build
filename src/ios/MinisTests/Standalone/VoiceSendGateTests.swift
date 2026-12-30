@@ -248,13 +248,64 @@ check("the deferral only sends on a true completion",
 check("the busy state is exactly the pending wait, in voice mode",
       send.contains("private var isWaitingToSendVoice: Bool {\n        voiceInputActive && voiceVM.isFinishingForSend\n    }")
       && controls.contains("voiceSendWaiting: isWaitingToSendVoice,"))
-let body = block(button, "    var body: some View {")
+// Official 1.16 (57175b9857) ChatSendButton.swift: unchanged visual and
+// accessibility subtree, adapted only to this merged view's child-state name.
+let expectedVoiceWaitingBranch = #"""
+if voiceSendWaiting {
+    ZStack {
+        Image(systemName: "circle.fill")
+            .font(.system(size: 34))
+            .foregroundStyle(ChatColors.sendButtonDisabled)
+        ProgressView()
+            .controlSize(.small)
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(Text("Transcribing, then sending…", comment: "Voice input: status while a tapped Send waits for speech recognition to finish"))
+}
+"""#
+func normalizedVoiceWaiting(_ value: String) -> String {
+    code(value).components(separatedBy: "\n")
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }.joined(separator: "\n")
+}
+func voiceWaitingPresentationMatches(_ candidate: String) -> Bool {
+    let body = code(block(candidate, "    var body: some View {"))
+    let marker = "if voiceSendWaiting {"
+    guard let brace = body.firstIndex(of: "{"),
+          body[body.index(after: brace)...].trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(marker),
+          body.components(separatedBy: marker).count == 2 else { return false }
+    let busy = block(body, marker)
+    let queue = index(body, "} else if vm.isProcessing && canEnqueue {")
+    return queue > index(body, marker)
+        && normalizedVoiceWaiting(busy) == normalizedVoiceWaiting(expectedVoiceWaitingBranch)
+}
 check("the send button shows it before any other state, as a spinner that is not a control",
-      index(body, "if isWaitingToSendVoice {") > 0
-      && index(body, "if isWaitingToSendVoice {") < index(body, "} else if vm.isProcessing && canEnqueue {")
-      && { let busy = body.components(separatedBy: "if isWaitingToSendVoice {").dropFirst().first?
-              .components(separatedBy: "} else if vm.isProcessing && canEnqueue {").first ?? ""
-           return busy.contains("ProgressView()") && !busy.contains("Button {") && !busy.contains("Button(") && !busy.contains("returnModeMenu") && busy.contains(".accessibilityLabel(") }())
+      voiceWaitingPresentationMatches(button))
+let voicePresentationCases: [(String, String)] = [
+    ("old disabled Button wrapper", expectedVoiceWaitingBranch.replacingOccurrences(of: "ZStack {", with: "Button {} label: {").replacingOccurrences(of: "    .accessibilityElement(", with: "    .disabled(true)\n    .accessibilityElement(")),
+    ("missing spinner", expectedVoiceWaitingBranch.replacingOccurrences(of: "ProgressView()", with: "EmptyView()")),
+    ("missing circle", expectedVoiceWaitingBranch.replacingOccurrences(of: "Image(systemName: \"circle.fill\")", with: "Image(systemName: \"square.fill\")")),
+    ("changed footprint", expectedVoiceWaitingBranch.replacingOccurrences(of: "size: 34", with: "size: 35")),
+    ("changed spinner size", expectedVoiceWaitingBranch.replacingOccurrences(of: ".controlSize(.small)", with: ".controlSize(.large)")),
+    ("missing spoken status", expectedVoiceWaitingBranch.replacingOccurrences(of: ".accessibilityLabel(", with: ".unapprovedLabel(")),
+    ("changed spoken status", expectedVoiceWaitingBranch.replacingOccurrences(of: "Transcribing, then sending…", with: "Send")),
+    ("Menu wrapper", expectedVoiceWaitingBranch.replacingOccurrences(of: "ZStack {", with: "Menu(\"Wait\") {")),
+    ("tap handler", expectedVoiceWaitingBranch.replacingOccurrences(of: ".controlSize(.small)", with: ".controlSize(.small).onTapGesture {}")),
+    ("keyboard shortcut", expectedVoiceWaitingBranch.replacingOccurrences(of: ".controlSize(.small)", with: ".controlSize(.small).keyboardShortcut(.return)")),
+    ("wrong child-state name", expectedVoiceWaitingBranch.replacingOccurrences(of: "voiceSendWaiting", with: "isWaitingToSendVoice")),
+]
+func presentationFixture(_ branch: String) -> String {
+    "    var body: some View {\n" + branch + " else if vm.isProcessing && canEnqueue {\nButton {} label: { Text(\"queue\") }\n}\n}"
+}
+check("the exact official display passes the scoped presentation check", voiceWaitingPresentationMatches(presentationFixture(expectedVoiceWaitingBranch)))
+for (label, mutant) in voicePresentationCases {
+    check("the display check rejects \(label)", !voiceWaitingPresentationMatches(presentationFixture(mutant)))
+}
+check("the display check rejects an earlier state before voice waiting",
+      !voiceWaitingPresentationMatches(presentationFixture(expectedVoiceWaitingBranch).replacingOccurrences(of: "var body: some View {", with: "var body: some View {\nif anotherState { EmptyView() } else")))
+check("the display check rejects a duplicate waiting branch",
+      !voiceWaitingPresentationMatches(presentationFixture(expectedVoiceWaitingBranch + "\n" + expectedVoiceWaitingBranch)))
+check("the display check rejects a missing body", !voiceWaitingPresentationMatches(expectedVoiceWaitingBranch))
 check("the voice panel says why", panel.contains("if viewModel.isFinishingForSend {\n            return AppLocalized(\"Transcribing, then sending…\""))
 
 print(failures == 0 ? "\n✅ ALL PASSED" : "\n❌ \(failures) FAILED")

@@ -272,11 +272,21 @@ PARITY_GATES_438 = (
     'python3 scripts/test_font_settings_first_unlock_20261226.py',
 )
 
+HISTORY_INPUTS_438 = b'''          # Restore fixed test-history inputs from this repository, never App source.
+          # The verifier permits only the pinned side commit and leaves HEAD unchanged.
+          python3 scripts/cm406_history.py
+'''
+
+
 def reviewed435_workflow(raw):
     # Only undo this exact build438 JIT delta, then pass the original strict
     # 437 workflow inverse; every unreviewed change is still rejected by hash.
     if hashlib.sha256(raw).hexdigest() in (PRIOR_SHA, CURRENT_SHA):
         return _reviewed435_workflow_437(raw)
+    history_anchor = HISTORY_INPUTS_438 + b"          git log -1 --format='%H %s'\n"
+    if raw.count(HISTORY_INPUTS_438) != 1 or raw.count(history_anchor) != 1:
+        raise ValueError('fixed test-history preparation missing/duplicate/moved')
+    raw = raw.replace(HISTORY_INPUTS_438, b'', 1)
     bounded_checkout = b'          fetch-depth: 2000\n          fetch-tags: false'
     if raw.count(bounded_checkout) != 3:
         raise ValueError('bounded main-only checkout configuration missing/duplicate')

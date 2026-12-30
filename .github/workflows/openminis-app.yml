@@ -165,6 +165,9 @@ jobs:
           CI_DIFF_BASE: ${{ env.VERIFIED_DIFF_BASE }}
         run: |
           set -euo pipefail
+          # Restore fixed test-history inputs from this repository, never App source.
+          # The verifier permits only the pinned side commit and leaves HEAD unchanged.
+          python3 scripts/cm406_history.py
           git log -1 --format='%H %s'
           python3 scripts/ci_select_tests.py --mode "$CI_TEST_MODE" --base "$CI_DIFF_BASE" --github-env "$GITHUB_ENV"
           source_mode=$(python3 -c "import os,sys; sys.path.insert(0,'scripts'); import ci_select_tests as s; files=s.git_changed_files(s.ROOT, os.environ.get('CI_DIFF_BASE') or None); print('full' if s.classify_paths(files, os.environ.get('CI_TEST_MODE','smart'))['run_full'] else 'smart')")
