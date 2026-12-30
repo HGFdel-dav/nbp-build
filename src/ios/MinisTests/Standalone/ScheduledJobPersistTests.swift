@@ -20,7 +20,10 @@ func check(_ label: String, _ ok: Bool) {
 let root = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 func source(_ rel: String) -> String {
-    (try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)) ?? ""
+    guard let text = try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8), !text.isEmpty else {
+        print("❌ required source missing or empty: \(rel)"); exit(1)
+    }
+    return text
 }
 func between(_ s: String, _ a: String, _ b: String) -> String? {
     guard let r0 = s.range(of: a), let r1 = s.range(of: b, range: r0.upperBound..<s.endIndex) else { return nil }
@@ -32,7 +35,7 @@ let registry = source("Agent/Jobs/AgentJobRegistry.swift")
 let app = source("MinisApp.swift")
 let bridge = source("NativeOffloads/ScheduledOffloadBridge.swift")
 let help = source("NativeOffloads/ScheduledOffload.m")
-let prompt = source("Agent/Chat/AIChatViewModel+SystemPrompt.swift")
+let prompt = source("Agent/Chat/AIChatViewModel.swift")
 guard let block = between(runner, "// BEGIN ScheduledJobPersistence", "// END ScheduledJobPersistence") else {
     print("❌ ScheduledJobPersistence block not found"); exit(1)
 }
@@ -48,7 +51,7 @@ func rec(_ trigger: ScheduledJobRecord.Trigger, next: Date?, enabled: Bool = tru
          fired: Int = 0, firing: Date? = nil, created: Date = now.addingTimeInterval(-10 * h)) -> ScheduledJobRecord {
     ScheduledJobRecord(id: "J", label: "watch", title: "t", origin: "cli", trigger: trigger,
                        target: .followUp(sessionId: "S"), prompt: "p", followsUpParent: false, thenTemplate: nil,
-                       isEnabled: enabled, remaining: remaining, skippedCount: 0, firedCount: fired, lastFireOk: true,
+                       isEnabled: enabled, remaining: remaining, firedCount: fired, lastFireOk: true,
                        nextFireAt: next, firingStartedAt: firing, createdAt: created, modelEntryId: "e",
                        thinkingLevel: "low", presetToolCall: ScheduledPresetToolCall(command: "date"),
                        creatorSessionId: "S")
@@ -167,29 +170,103 @@ check("a fire the previous process started is counted once; an idle record is un
 print("\n6. Wiring")
 check("restored once per launch from MinisApp.init (covers background launches)",
       app.contains("Task { @MainActor in ScheduledJobStore.shared.restoreAtLaunch() }"))
-let fireHead = between(runner, "private static func fire(_ job: AgentJob, upstreamJobId: String? = nil, claimed: Bool = false) async -> String? {", "let registry = AgentJobRegistry.shared") ?? ""
-check("a fire is written to disk after its claim and before its prompt; cleared when it returns",
-      fireHead.range(of: "guard claimFire(job)")!.lowerBound < fireHead.range(of: "ScheduledJobStore.shared.fireStarted(job)")!.lowerBound
-      && fireHead.contains("defer { ScheduledJobStore.shared.fireEnded(job) }")
-      && runner.contains("func fireStarted(_ job: AgentJob) {\n        firing[job.id] = Date()\n        if Self.isPersisted(job) { saveNow() }"))
-check("nothing is saved before the launch restore has run",
-      runner.contains("func scheduleSave() {\n        guard restored, saveTask == nil else { return }")
-      && runner.contains("func saveNow() {\n        guard restored else { return }"))
-check("saves follow every change: jobsDidChange, recordFire and nextFireAt",
-      registry.contains("ScheduledJobStore.shared.scheduleSave()\n        SessionActivityTracker.shared.setJobSessions(")
-      && registry.contains("job.recordFire(sessionId: sessionId, ok: ok)\n        ScheduledJobStore.shared.scheduleSave()")
-      && registry.contains("didSet { if nextFireAt != oldValue { ScheduledJobStore.shared.scheduleSave() } }"))
+func persistenceClaimMatches(_ candidate: String) -> Bool {
+    let signature = "private static func fire(_ job: AgentJob, upstreamJobId: String? = nil, manual: Bool = false) async -> String? {"
+    guard let head = between(candidate, signature, "        var prompt = job.prompt"),
+          head.components(separatedBy: "persistence.begin(job, manual: manual)").count == 2,
+          let claim = head.range(of: "guard eligible(), persistence.begin(job, manual: manual) else { return nil }"),
+          let release = head.range(of: "defer { persistence.end(job) }"),
+          claim.lowerBound < release.lowerBound else { return false }
+    let begin = #"""
+    func begin(_ job: AgentJob, manual: Bool) -> Bool {
+        guard busy.insert(job.id).inserted else { return false }
+        if !manual && Self.isPersisted(job) {
+            firing[job.id] = Date()
+            guard saveNow() else {
+                busy.remove(job.id)
+                firing.removeValue(forKey: job.id)
+                return false
+            }
+        }
+        return true
+    }
+"""#
+    let end = #"""
+    func end(_ job: AgentJob) {
+        busy.remove(job.id)
+        firing.removeValue(forKey: job.id)
+        saveNow()
+    }
+"""#
+    // Current exclusive begin/end is the successor of claimFire/fireStarted.
+    // Pin save-before-prompt, failure rollback, balanced release and the manual
+    // off-schedule exemption, rather than requiring removed helper names.
+    return candidate.components(separatedBy: begin).count == 2
+        && candidate.components(separatedBy: end).count == 2
+}
+check("a fire is exclusively saved before its prompt, failed saves roll back, and defer releases it",
+      persistenceClaimMatches(runner))
+let persistenceMutants: [(String, String)] = [
+    ("missing claim", runner.replacingOccurrences(of: "guard eligible(), persistence.begin(job, manual: manual) else { return nil }", with: "guard eligible() else { return nil }")),
+    ("missing deferred release", runner.replacingOccurrences(of: "defer { persistence.end(job) }", with: "// no deferred release")),
+    ("ignored save failure", runner.replacingOccurrences(of: "guard saveNow() else {", with: "if false {")),
+    ("manual run consumes a scheduled slot", runner.replacingOccurrences(of: "if !manual && Self.isPersisted(job) {", with: "if Self.isPersisted(job) {")),
+    ("missing busy rollback", runner.replacingOccurrences(of: "busy.remove(job.id)", with: "_ = job.id")),
+    ("claim moved after prompt preparation", runner.replacingOccurrences(of: "guard eligible(), persistence.begin(job, manual: manual) else { return nil }", with: "var prompt = job.prompt\n        guard eligible(), persistence.begin(job, manual: manual) else { return nil }")),
+]
+for (label, mutant) in persistenceMutants {
+    check("the persistence guard rejects \(label)", !persistenceClaimMatches(mutant))
+}
+func launchSaveMatches(_ candidate: String) -> Bool {
+    candidate.contains("private(set) var restored = false")
+        && candidate.contains("func saveNow() -> Bool {\n        guard restored else { return false }")
+        && candidate.contains("guard !restored else { return }")
+        && candidate.contains("defer {\n            restored = true\n            saveNow()\n        }")
+}
+func stateSaveMatches(_ candidate: String, _ jobs: String) -> Bool {
+    let arm = between(candidate, "static func arm(_ job: AgentJob, firstFireAt: Date? = nil) {", "        switch job.trigger {") ?? ""
+    let enabled = between(jobs, "func setEnabled(jobId: String, enabled: Bool) {", "    /// Drop a job entirely") ?? ""
+    let removed = between(jobs, "func remove(jobId: String) {", "    /// CLI / RPC projection") ?? ""
+    return arm.contains("defer { ScheduledJobStore.shared.saveNow() }")
+        && candidate.contains("job.nextFireAt = next\n                    ScheduledJobStore.shared.saveNow()")
+        && candidate.contains("job.nextFireAt = n\n                    ScheduledJobStore.shared.saveNow()")
+        && enabled.contains("defer { ScheduledJobStore.shared.saveNow() }")
+        && enabled.contains("job.task?.cancel()") && enabled.contains("job.nextFireAt = nil")
+        && removed.contains("jobs[jobId] = nil\n        ScheduledJobStore.shared.saveNow()")
+        && jobs.contains("job.markFinished(final, result: result)\n        HelperRunLedger.shared.update(job, finished: true)\n        if job.origin != .tool { ScheduledJobStore.shared.saveNow() }")
+        && jobs.contains("job.recordFire(sessionId: sessionId, ok: ok)")
+        && persistenceClaimMatches(candidate) // deferred end saves fire counters, including early returns
+}
+check("nothing is saved before the launch restore has run", launchSaveMatches(runner))
+check("saves follow arming, cadence changes, enable/disable, deletion, completion and fire counters",
+      stateSaveMatches(runner, registry))
+let saveMutants: [(String, String, String)] = [
+    ("missing launch guard", runner.replacingOccurrences(of: "guard restored else { return false }", with: "// no restore gate"), registry),
+    ("missing arm/toggle save", runner.replacingOccurrences(of: "defer { ScheduledJobStore.shared.saveNow() }", with: "// no arm save"), registry),
+    ("missing loop cadence save", runner.replacingOccurrences(of: "job.nextFireAt = next\n                    ScheduledJobStore.shared.saveNow()", with: "job.nextFireAt = next"), registry),
+    ("missing calendar cadence save", runner.replacingOccurrences(of: "job.nextFireAt = n\n                    ScheduledJobStore.shared.saveNow()", with: "job.nextFireAt = n"), registry),
+    ("missing toggle save", runner, registry.replacingOccurrences(of: "defer { ScheduledJobStore.shared.saveNow() }", with: "// no toggle save")),
+    ("missing deletion save", runner, registry.replacingOccurrences(of: "jobs[jobId] = nil\n        ScheduledJobStore.shared.saveNow()", with: "jobs[jobId] = nil")),
+]
+for (label, candidate, jobs) in saveMutants {
+    check("the save wiring guard rejects \(label)",
+          !(launchSaveMatches(candidate) && stateSaveMatches(candidate, jobs)))
+}
 check("only scheduled jobs are persisted: not delegate_task runs, not run-now one-shots",
       runner.contains("job.origin != .tool && job.trigger != .immediate"))
 check("a restored job keeps its id, creation time and counters",
       registry.contains("createdAt: r.createdAt)") && registry.contains("job.restoreCounters(firedCount: firedCount, lastFireOk: r.lastFireOk)"))
 check("a once job can be re-armed at a given time",
-      runner.contains("let at = preclaimed ? Date() : (firstFireAt ?? Date().addingTimeInterval(after))"))
-check("CLI note, --help and the system prompt no longer say timers die with the app",
+      runner.contains("case .once(let after):\n            let at = firstFireAt ?? Date().addingTimeInterval(after)\n            job.nextFireAt = at\n            scheduleInsurance(job, at: at)"))
+check("CLI note, --help and system prompt explain saved timers without promising execution after termination",
       !bridge.contains("lives only while the Minis app process is alive")
       && !help.contains("timers live in the app process only")
-      && !prompt.contains("dies with the app process") && !prompt.contains("timers live only while the app process is alive")
-      && help.contains("tasks are saved"))
+      && !prompt.contains("timers live only while the app process is alive")
+      && help.contains("saved timers are restored on launch. At most one missed run catches up; calendar")
+      && help.contains("Nothing runs while Minis is terminated.")
+      && help.contains("says the task was DUE, not that it ran.")
+      && prompt.contains("Tasks are saved and recovered on launch, not executed while terminated.")
+      && prompt.contains("calendar tasks more than 30 minutes late wait for their next slot."))
 
 print(failures == 0 ? "\n✅ ALL PASSED" : "\n❌ \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
