@@ -18,7 +18,17 @@ def checks(x):
   'snapshot_prefix_checked_not_duplicated':'guard text.hasPrefix(part.text)' in a and 'String(text.dropFirst(part.text.count))' in a,
   'partial_not_saved_as_success':'_ = try summaryOutput?.finish()' in stream and '.outputLimit' in a and '.incomplete' in a,
   'bounded_text_and_parts':'maxBytes = 2 * 1024 * 1024' in a and 'parts.count < 256' in a and 'order.last == key' in a,
-  'typed_errors_preserved':'(error as? CompactSummaryFailure).map { $0 as Error } ?? self.mapError(error)' in stream,
+  # Require the complete live catch, including all typed cases and its delivery.
+  'typed_errors_preserved':stream.count(
+   '                } catch {\n'
+   '                    let outputError: Error = (error as? CompactSummaryFailure).map { $0 as Error }\n'
+   '                        ?? (error as? ProviderTurnLimitRejection).map { $0 as Error }\n'
+   '                        ?? (error as? ProviderContextCapacityRejection).map { $0 as Error }\n'
+   '                        ?? self.mapError(error)\n'
+   '                    network?.end(error: error, cancelled: Task.isCancelled)\n'
+   '                    continuation.finish(throwing: outputError)\n'
+   '                }'
+  )==1,
   'all_invalid_results_not_split':'if error is CompactSummaryFailure { return false }' in c,
   'retry_only_proven_output_limit':'failure == .outputLimit' in b and 'guard !outputRetryUsed' in once and 'outputRetryUsed = true' in once,
   'retry_uses_same_provider':once.count('makeLLMProvider(for: entry)')==1 and once.index('makeLLMProvider(for: entry)')<once.index('while true'),
@@ -44,6 +54,13 @@ def main():
  p=argparse.ArgumentParser();p.add_argument('--require-native',action='store_true');p.add_argument('--emit-harness',type=Path);args=p.parse_args();x=sources();c=checks(x)
  print(json.dumps({'source_contracts':c},indent=2));assert all(c.values()),'summary recovery source contracts'
  variants=[('lose_final','provider','case "response.output_text.done":','case "not-a-real-event":'),('duplicate_snapshot','provider','String(text.dropFirst(part.text.count))','text'),('promote_reasoning','provider','item["type"] as? String == "message"','true'),('retry_empty','engine','failure == .outputLimit','failure == .empty'),('retry_loop','compact','guard !outputRetryUsed,','guard true,'),('ignore_declared_cap','engine','min(32768, min(headroom, modelCap))','min(32768, headroom)'),('connection_not_guarded','compact','let consumeTask = Task','let consumeTaskBroken = Task')]
+ variants += [
+  ('remap_summary_error', 'provider', '(error as? CompactSummaryFailure).map { $0 as Error }', '(error as? LLMError).map { $0 as Error }'),
+  ('remap_turn_limit_error', 'provider', '?? (error as? ProviderTurnLimitRejection).map { $0 as Error }', ''),
+  ('remap_capacity_error', 'provider', '?? (error as? ProviderContextCapacityRejection).map { $0 as Error }', ''),
+  ('skip_general_error_mapping', 'provider', '?? self.mapError(error)', '?? error'),
+  ('deliver_original_error', 'provider', 'continuation.finish(throwing: outputError)', 'continuation.finish(throwing: error)'),
+ ]
  for name,key,old,new in variants:
   assert x[key].count(old)==1,(name,'unique mutation anchor');y=x.copy();y[key]=x[key].replace(old,new)
   try:killed=not all(checks(y).values())
