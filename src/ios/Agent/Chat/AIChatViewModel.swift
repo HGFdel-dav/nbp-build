@@ -7564,7 +7564,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     if budgetOnly { budgetCompactionsThisLoop += 1 } else { compactionsThisLoop += 1 }
                     let sizeBefore = measureOutboundContextTokens()
                     logger.info("[Context] In-loop near capacity — auto-compacting (\(compactionsThisLoop)/\(Self.maxInLoopCompactions)) turnCount=\(turnCount) measured=\(sizeBefore) budgetOnly=\(budgetOnly)")
-                    let compactOutcome = await compactBefore(anchorId, allowDuringProcessing: true, explicitRawAnchor: safeTarget?.rawId)
+                    let compactOutcome = await ProviderTurnRun.$isRecoverySummary.withValue(true) {
+                        await ProviderTurnRun.$current.withValue(nil) {
+                            await compactBefore(anchorId, allowDuringProcessing: true, explicitRawAnchor: safeTarget?.rawId)
+                        }
+                    }
                     logger.info("[CompactDiag] in-loop outcome=\(compactOutcome.rawValue) budgetOnly=\(budgetOnly)")
                     // Failure is not evidence that a successful summary cannot shrink
                     // context. Stop resumably, retaining history/queue for same-session retry.

@@ -13,6 +13,47 @@ PARENT432 = 'dbc488a66cea8bfca5b98a98b65c8224cd69e4f5'
 SHA433 = '8fc45d1431897cdf062f2c646f76e43193e665b551ccc7611e6e6e5fc75473b3'
 PARENT433 = '22e404f4cbbee76cffa3ba8b3df5aa87e2b8ab96'
 
+# Reviewed 438 source integration (6846ae23) -> its fixed direct parent.
+# Only these complete approved inputs may use the pinned inverse intervals.
+# Unknown edits are returned unchanged, so the ORIGINAL downstream full lock
+# still rejects them. No runtime diff, blanket replacement or BASE change.
+DISPLAY438 = {
+    'src/ios/Providers/ProviderQuotaService.swift': (
+        '87e8cbb628562df5d514166e92705e327384ec41d7a24881b47cc84c849958ab',
+        '28a2312cd2fbacbc3c01a13bfd4819a3b7725396821e9398684e076379e924a9', (
+            (177,178,177,177), (199,200,198,202), (201,202,203,204),
+            (210,211,212,213), (224,225,226,227), (524,525,526,527),
+            (790,792,792,793), (970,985,971,971), (992,993,978,978),
+            (995,1015,980,986), (1016,1017,987,988), (1018,1019,989,989),
+            (1026,1027,996,997), (1068,1090,1038,1038), (1165,1167,1113,1114),
+        )),
+    'src/ios/Views/Providers/SessionModelPicker.swift': (
+        'a5d06b28579727e8b8495b9fc0596f906cce71eb88ecd5c79beaf04c2ac67408',
+        '98df7c1a894752bf00b98811f070e2de12b273ef0bf2ac70546bcee2afec51ff', (
+            (8,13,8,9), (25,28,21,22), (29,33,23,24), (36,37,27,27),
+            (46,50,36,37), (73,74,60,60), (135,135,121,126),
+            (136,145,127,129), (172,176,156,158), (181,186,163,163),
+            (218,219,195,195), (221,223,197,197), (244,248,218,218),
+            (278,282,248,248),
+        )),
+}
+
+
+def project_reviewed_display438(path, text):
+    row = DISPLAY438.get(path)
+    if row is None or sha(text) != row[0]:
+        return text
+    raw = subprocess.check_output(
+        ['git', 'show', '44d5c57c2cb3338a98d54ee8a0cedf802232c784:' + path], cwd=ROOT)
+    assert sha(raw) == row[1], 'fixed pre-438 display source changed: ' + path
+    prior = raw.decode('utf-8').splitlines(keepends=True)
+    lines = text.splitlines(keepends=True)
+    for a, b, c, d in reversed(row[2]):
+        lines[a:b] = prior[c:d]
+    result = ''.join(lines)
+    assert sha(result) == row[1] and result.encode('utf-8') == raw, 'inexact 438 display inverse: ' + path
+    return result
+
 
 def sha(value):
     return hashlib.sha256(value.encode('utf-8') if isinstance(value, str) else value).hexdigest()
@@ -277,7 +318,34 @@ def project_completion428(path, text, *, check_file=True):
     return undo_layer(path, text, row428, 'completion428', check_file=check_file)
 
 
+def check_reviewed_display438_inverse():
+    rejected = 0
+    for path, (approved, prior, spans) in DISPLAY438.items():
+        source = (ROOT / path).read_text()
+        assert sha(source) == approved and spans, 'unreviewed live display source: ' + path
+        restored = project_reviewed_display438(path, source)
+        assert sha(restored) == prior
+        lines = source.splitlines(keepends=True)
+        a, b, _, _ = next(span for span in spans if span[0] < span[1])
+        block = ''.join(lines[a:b])
+        variants = [source + '\n// unknown display drift\n',
+                    '// unknown display drift\n' + source,
+                    source.replace('\n', '\r\n'),
+                    ''.join(lines[:a]) + lines[a].rstrip('\n') + ' // drift\n' + ''.join(lines[a+1:]),
+                    ''.join(lines[:a] + lines[b:]),
+                    ''.join(lines[:b]) + block + ''.join(lines[b:]),
+                    ''.join(lines[:a] + lines[b:]) + block]
+        for wrong in variants:
+            assert wrong != source and sha(wrong) != approved
+            assert project_reviewed_display438(path, wrong) == wrong, 'unknown change swallowed: ' + path
+            rejected += 1
+        assert project_reviewed_display438('unknown/path.swift', source) == source
+        assert project_reviewed_display438(path, restored) == restored
+    print('DISPLAY438 inverse: fixed two-end full locks; unknown inputs preserved:', rejected)
+
+
 if __name__ == '__main__':
+    check_reviewed_display438_inverse()
     from test_turn_retry_entry_20261212 import declaration
     rejected = 0
     f428 = fixture()['files']

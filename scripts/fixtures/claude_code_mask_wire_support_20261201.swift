@@ -5,7 +5,12 @@ protocol AnthropicService {}
 struct FixtureService: AnthropicService {}
 struct EagerStreamingHTTPClient { let customUserAgent: String? }
 struct DualAuthHTTPClient { let customUserAgent: String? }
-struct OAuthHTTPClient { init(tokenProvider: @escaping @Sendable () async throws -> String) {} }
+// Type-only stand-in: quota is nil in these offline wire cases. No production
+// fields or quota behavior are modeled; real constructors remain verbatim.
+struct SubscriptionObservation: Sendable {}
+struct OAuthHTTPClient {
+    init(tokenProvider: @escaping @Sendable () async throws -> String, quotaObservation: SubscriptionObservation? = nil) {}
+}
 struct ServiceRecord {
     let basePath: String
     let beta: [String]?

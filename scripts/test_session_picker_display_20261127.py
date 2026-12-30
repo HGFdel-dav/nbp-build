@@ -69,6 +69,9 @@ def check_backup433(source):
 # allowed delta from the worktree: missing, moved or extra code must fail too.
 def check_428(path, base, edits):
  current=(I/path).read_bytes().decode()
+ if path=='Providers/ProviderQuotaService.swift':
+  from test_completion_projection_20261215 import project_reviewed_display438
+  current=project_reviewed_display438('src/ios/'+path,current)
  if path==MULTIKEY_PATH:current=check_backup433(current)
  for approved, original in edits:
   assert current.count(approved)==1,(path,approved)
@@ -205,8 +208,16 @@ def contracts():
  'private func seedCollapse()', 'private func toggleAllEntries(', 'private func toggleSelection(',
  'private func orderedByLastUsedProvider(', 'private func rememberProvider(', 'private func isDanglingMember(',
  'private func removeDanglingMember(', 'private func unavailableMemberRow(']
- for name in stable:assert decl(S,name)==decl(baseline,name),name
+ from test_picker_quota_20261219 import project_picker_quota
+ projected=project_picker_quota(S)
+ for name in stable:
+  # The existing picker projection masks toolbar; check that declaration raw.
+  actual=S if name=='private var toolbarContent:' else projected
+  assert decl(actual,name)==decl(baseline,name),name
+ from test_completion_projection_20261215 import project_reviewed_display438
  host=(I/'Views/Providers/SessionModelPicker.swift').read_text()
+ host=project_reviewed_display438('src/ios/Views/Providers/SessionModelPicker.swift',host)
+ assert host.count('            useSessionDisplaySnapshots: true,\n')==1
  assert host.replace('            useSessionDisplaySnapshots: true,\n','')==old('Views/Providers/SessionModelPicker.swift')
  for p in ['Views/Providers/ProviderInstancesView.swift','Providers/ProviderConfigStore.swift']:
   actual=(I/p).read_text()

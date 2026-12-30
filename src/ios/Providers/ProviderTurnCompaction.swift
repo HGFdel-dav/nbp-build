@@ -118,6 +118,12 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
               let data = body.data(using: .utf8),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String:Any],
               let error = root["error"] as? [String:Any] else { return nil }
+        return parseError(error)
+    }
+
+    /// Shared structured evidence for HTTP and bounded SSE error envelopes.
+    /// The transport gate belongs to each caller; never invent an HTTP 400.
+    static func parseError(_ error: [String: Any]) -> Self? {
         let code = error["code"] as? String
         let type = error["type"] as? String
         let message = error["message"] as? String ?? ""
@@ -125,7 +131,9 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
         // Some compatible gateways preserve the turn-limit meaning but
         // downgrade both fields to invalid_request_error. Accept that only
         // with a strict message shape; never widen this to generic 400s.
-        let compatibleInvalidRequest = [code, type].contains("invalid_request_error")
+        let genericFields = [code, type].compactMap { $0 }.filter { !$0.isEmpty }
+        let compatibleInvalidRequest = genericFields.contains("invalid_request_error")
+            && genericFields.allSatisfy { $0 == "invalid_request_error" }
             && Self.hasExplicitTurnLimitMessage(message)
         guard symbolic || compatibleInvalidRequest else { return nil }
         // The symbolic code permits recovery; the compatibility path also
@@ -160,15 +168,21 @@ struct ProviderTurnLimitRejection: LocalizedError, Sendable {
             .replacingOccurrences(of: "\u{3000}", with: " ")
             .split(whereSeparator: { $0.isWhitespace })
             .joined(separator: " ")
+        // Generic error fields authorize recovery only for a complete, explicit
+        // refusal. An arbitrary trailing clause can change the meaning (quota,
+        // login or an uncertain diagnosis), so do not accept `.*` suffixes.
         let patterns = [
-            #"(?i)^(?:当前\s*)?(?:会话|对话|线程)\s*(?:已达|已达到|超过)\s*\d{1,6}\s*(?:轮|回合|次)\s*(?:上限|限制)(?:[，。.!！].*)?$"#,
-            #"(?i)^(?:(?:the\s+)?current\s+|this\s+|the\s+)?(?:session|conversation|thread)\s+(?:has\s+)?(?:reached|hit|exceeded)\s+(?:(?:the|its)\s+)?(?:maximum|limit|cap)\s*(?:of|is|:)?\s*\d{1,6}\s*-?\s*(?:turns?|rounds?)(?:[.!].*)?$"#,
-            #"(?i)^(?:(?:the\s+)?current\s+|this\s+|the\s+)?(?:session|conversation|thread)\s+(?:has\s+)?(?:reached|hit|exceeded)\s+(?:(?:the|its)\s+)?\d{1,6}\s*-?\s*(?:turns?|rounds?)\s*(?:limit|maximum|cap)(?:[.!].*)?$"#
+            #"(?i)^(?:当前\s*)?(?:会话|对话|线程)\s*(?:已达|已达到|超过)\s*(\d{1,6})\s*(?:轮|回合|次)\s*(?:上限|限制)(?:[，。.!！]\s*请(?:新开会话|新建会话|开启新会话)继续(?:[（(]前面已完成对话不受影响[）)])?)?[。.!！]?$"#,
+            #"(?i)^(?:(?:the\s+)?current\s+|this\s+|the\s+)?(?:session|conversation|thread)\s+(?:has\s+)?(?:reached|hit|exceeded)\s+(?:(?:the|its)\s+)?(?:maximum|limit|cap)\s*(?:of|is|:)?\s*(\d{1,6})\s*-?\s*(?:turns?|rounds?)[.!]?$"#,
+            #"(?i)^(?:(?:the\s+)?current\s+|this\s+|the\s+)?(?:session|conversation|thread)\s+(?:has\s+)?(?:reached|hit|exceeded)\s+(?:(?:the|its)\s+)?(\d{1,6})\s*-?\s*(?:turns?|rounds?)\s*(?:limit|maximum|cap)[.!]?$"#
         ]
         return patterns.contains { pattern in
             guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
             let range = NSRange(normalized.startIndex..., in: normalized)
-            return regex.firstMatch(in: normalized, range: range) != nil
+            guard let match = regex.firstMatch(in: normalized, range: range),
+                  let digits = Range(match.range(at: 1), in: normalized),
+                  let limit = Int(normalized[digits]) else { return false }
+            return (2...1_000_000).contains(limit)
         }
     }
 }

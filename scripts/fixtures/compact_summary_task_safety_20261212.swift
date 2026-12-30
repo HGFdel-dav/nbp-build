@@ -245,8 +245,8 @@ final class LockedFlag: @unchecked Sendable {
         catch { check(error is CancellationError, "hanging Stop remains cancellation") }
         check(hangingProvider.terminated.get(), "parent Stop terminates actual stream consumer")
 
-        // Same primary refusal, different scopes. Recovery must preserve the
-        // original error, then an ordinary invocation may try its next entry.
+        // Recovery may use a summary-only candidate; manual compaction still
+        // adopts its successful fallback. Both scopes must restore TaskLocal.
         do {
             let scope = CandidateHarness()
             scope.handler = { _, entry in
@@ -254,17 +254,14 @@ final class LockedFlag: @unchecked Sendable {
                 return "alternate"
             }
             check(!ProviderTurnRun.isRecoverySummary, "ordinary by default")
-            do {
-                _ = try await ProviderTurnRun.$isRecoverySummary.withValue(true) { @MainActor in
-                    try await scope.summarize("recovery", run: CompactSummaryRunState())
-                }
-                preconditionFailure("recovery tried a different entry")
-            } catch LLMError.rateLimited {
-                check(scope.attempts == ["a"] && scope.adopted.isEmpty, "rate limit kept; no switch")
+            let recovery = try await ProviderTurnRun.$isRecoverySummary.withValue(true) { @MainActor in
+                try await scope.summarize("recovery", run: CompactSummaryRunState())
             }
-            check(!ProviderTurnRun.isRecoverySummary, "recovery flag restored after error")
+            check(recovery == "alternate" && scope.attempts == ["a", "b"] && scope.adopted.isEmpty,
+                  "quota recovery may use summary-only fallback without adoption")
+            check(!ProviderTurnRun.isRecoverySummary, "recovery flag restored after fallback success")
             let normal = try await scope.summarize("ordinary", run: CompactSummaryRunState())
-            check(normal == "alternate" && scope.attempts == ["a", "a", "b"] && scope.adopted == ["b"],
+            check(normal == "alternate" && scope.attempts == ["a", "b", "a", "b"] && scope.adopted == ["b"],
                   "ordinary fallback remains available")
             let success = CandidateHarness()
             let primary = try await ProviderTurnRun.$isRecoverySummary.withValue(true) { @MainActor in
@@ -300,6 +297,7 @@ final class LockedFlag: @unchecked Sendable {
                   "recovery admission denial uses one alternate summary candidate")
             check(recoveryAdmission.adopted.isEmpty, "summary-only fallback does not rebind the active task provider")
         }
+        try await recoveryCandidates()
         try await candidatesAndSplitting()
         let partials: [(String?, Bool, CompactSummaryFailure)] = [
             (nil, false, .incomplete), (nil, true, .incomplete),
@@ -316,6 +314,59 @@ final class LockedFlag: @unchecked Sendable {
         }
         print("NATIVE PASS: \(checks) summary cancellation/deadline/isolation/splitting checks; no model/device/network")
     }
+    static func recoveryCandidates() async throws {
+        let failures: [Error] = [LLMError.providerError(message: "stream failed"),
+            CompactSummaryFailure.empty, CompactSummaryFailure.incomplete,
+            CompactSummaryFailure.outputLimit, CompactSummaryFailure.invalidResponse]
+        for failure in failures {
+            let vm = CandidateHarness()
+            vm.handler = { _, entry in
+                if entry.id == "a" { throw failure }
+                return "complete-summary"
+            }
+            let summary = try await ProviderTurnRun.$isRecoverySummary.withValue(true) { @MainActor in
+                try await vm.summarize("history", run: CompactSummaryRunState())
+            }
+            check(summary == "complete-summary" && vm.attempts == ["a", "b"], "failed summary uses next allowed candidate")
+            check(vm.adopted.isEmpty && !ProviderTurnRun.isRecoverySummary, "fallback never adopts or leaks recovery scope")
+        }
+        let failed = CandidateHarness()
+        failed.handler = { _, _ in throw CompactSummaryFailure.incomplete }
+        do {
+            _ = try await ProviderTurnRun.$isRecoverySummary.withValue(true) { @MainActor in
+                try await failed.summarize("history", run: CompactSummaryRunState())
+            }
+            preconditionFailure("all failed candidates returned a summary")
+        } catch { check((error as? CompactSummaryFailure) == .incomplete, "last real summary failure retained") }
+        check(failed.attempts == ["a", "b", "c"] && failed.adopted.isEmpty, "all-failed summary has one bounded candidate pass")
+        check(!ProviderTurnRun.isRecoverySummary, "TaskLocal restores after all candidates fail")
+        let terminalFailures: [Error] = [CompactSummaryFailure.refused, LLMError.networkError(underlying: URLError(.notConnectedToInternet)), LLMError.cancelled]
+        for failure in terminalFailures {
+            let vm = CandidateHarness(); vm.handler = { _, _ in throw failure }
+            do {
+                _ = try await ProviderTurnRun.$isRecoverySummary.withValue(true) { @MainActor in
+                    try await vm.summarize("history", run: CompactSummaryRunState())
+                }
+                preconditionFailure("terminal summary failure returned")
+            } catch { check(vm.attempts == ["a"] && vm.adopted.isEmpty, "refusal/offline/stop never tries another summary") }
+        }
+        let cancelled = CandidateHarness(), started = Signal(), release = Signal()
+        cancelled.handler = { _, _ in
+            await started.open(); await release.wait()
+            return "late-summary"
+        }
+        let task = Task { @MainActor in
+            try await ProviderTurnRun.$isRecoverySummary.withValue(true) { @MainActor in
+                try await cancelled.summarize("history", run: CompactSummaryRunState())
+            }
+        }
+        await started.wait(); task.cancel(); await release.open()
+        do { _ = try await task.value; preconditionFailure("late cancelled summary accepted") }
+        catch { check(error is CancellationError, "cancel wins over a late completed summary") }
+        check(cancelled.attempts == ["a"] && cancelled.adopted.isEmpty && !ProviderTurnRun.isRecoverySummary,
+              "cancelled success neither switches, advances nor leaks scope")
+    }
+
     static func candidatesAndSplitting() async throws {
         let a = CandidateHarness(), b = CandidateHarness()
         let runA = CompactSummaryRunState(), runB = CompactSummaryRunState()

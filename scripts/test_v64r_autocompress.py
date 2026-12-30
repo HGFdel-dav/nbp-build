@@ -1,5 +1,5 @@
 from pathlib import Path
-import os, re, shutil, subprocess, tempfile
+import os, re, shutil, subprocess, tempfile, hashlib
 root = Path(__file__).resolve().parents[1]
 policy = (root/'src/ios/Agent/Chat/ContextPolicy.swift').read_text()
 vm = (root/'src/ios/Agent/Chat/AIChatViewModel.swift').read_text()
@@ -22,7 +22,9 @@ steps = [
     'let safeTarget = budgetOnly ? budgetTarget : (budgetCompactionTarget(before: budgetProtectedRawId) ?? withinTurnCompactionTarget(before: budgetProtectedRawId))',
     'let compactAnchorId = safeTarget?.uiId',
     'let anchorId = compactAnchorId {',
-    'let compactOutcome = await compactBefore(anchorId, allowDuringProcessing: true, explicitRawAnchor: safeTarget?.rawId)',
+    'let compactOutcome = await ProviderTurnRun.$isRecoverySummary.withValue(true) {',
+    'await ProviderTurnRun.$current.withValue(nil) {',
+    'await compactBefore(anchorId, allowDuringProcessing: true, explicitRawAnchor: safeTarget?.rawId)',
 ]
 lines = [line.strip() for line in loop.splitlines()]
 assert all(lines.count(step) == 1 for step in steps) and sorted(steps, key=lines.index) == steps
@@ -37,7 +39,17 @@ assert 'if budgetCompactionMadeNoProgress { break }' not in vm
 assert 'private var lastFooterReflowAt' in (root/'src/ios/Agent/MessageList/MessageListLayout.swift').read_text()
 assert 'compactionQueueBlockedSessionId' in vm and 'guard !isQueueBlockedByCompaction' in vm
 assert 'previousSummary: summary1' in compaction
-assert '* 1.5' in policy
+# Approved 438 integration 6846ae238bfd122fe500196cc9d5518fd3b2e366
+# already imports the exact estimator from official 1.16 commit
+# 57175b9857124d18e942a7040641f81a3be67a12 (same ContextPolicy.swift path).
+# This deliberately migrates the old '* 1.5' expectation to the approved
+# one-token-per-non-ASCII-scalar algorithm; it is not a locator-only change.
+# Pin the COMPLETE production function and exercise its semantics below.
+estimate_signature = '    static func estimateTokens(_ text: String) -> Int {'
+assert policy.count(estimate_signature) == 1, 'ambiguous production string estimator'
+estimate_start = policy.index(estimate_signature)
+estimator = policy[estimate_start:policy.index('\n    // MARK: Wire framing', estimate_start)].rstrip()
+assert hashlib.sha256(estimator.encode()).hexdigest() == '373abc0d9f15e09ecf48f630ea4484ac6b2d992308543e77911ecf901d92e73a'
 print('Automatic compression source contracts: PASS (not device tests)')
 start = policy.index('struct AutoCompactionBudget {')
 end = policy.index('// MARK: - Outbound context measurement', start)
@@ -46,6 +58,11 @@ checks = r'''
 func check(_ condition: @autoclosure () -> Bool, _ name: String) {
     precondition(condition(), name)
 }
+check(ActualStringMeter.estimateTokens("汉字") == 2, "official CJK scalar estimate")
+check(ActualStringMeter.estimateTokens("😀") == 1, "UTF-8 lead byte counted once")
+check(ActualStringMeter.estimateTokens("abcdefghi") == 2, "ASCII letters")
+check(ActualStringMeter.estimateTokens("1234") == 2, "digits")
+check(ActualStringMeter.estimateTokens("+++") == 2, "punctuation rounds up")
 let active = AutoCompactionBudget(enabled: true, tokens: 256_000)
 check(active.threshold(window: 1_000_000) == 217_600, "85 percent")
 check(!active.isReached(measured: 217_599, window: 1_000_000), "below")
@@ -73,7 +90,7 @@ print("Production Swift budget/preferences tests: PASS")
 if shutil.which('swift'):
     with tempfile.TemporaryDirectory() as td:
         path = Path(td)/'BudgetTests.swift'
-        path.write_text('import Foundation\nextension String { func trimmed() -> String { trimmingCharacters(in: .whitespacesAndNewlines) } }\n'+body+'\n'+checks)
+        path.write_text('import Foundation\nextension String { func trimmed() -> String { trimmingCharacters(in: .whitespacesAndNewlines) } }\nenum ActualStringMeter {\n'+estimator+'\n}\n'+body+'\n'+checks)
         subprocess.run(['swift',str(path)],check=True)
 else:
     if os.environ.get('V64R_REQUIRE_SWIFT') == '1':

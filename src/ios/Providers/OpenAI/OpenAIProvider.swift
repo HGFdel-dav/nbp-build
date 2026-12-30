@@ -1295,6 +1295,9 @@ final class OpenAIProvider: LLMProvider {
                         }
                         try Task.checkCancellation()
                         if let progressTouch { await progressTouch() }
+                        if let failure = self.streamLimitRejection(in: event, payloadBytes: payload.utf8.count, responses: !useChat) {
+                            throw failure
+                        }
                         if let error = ProviderServiceError.streamError(in: event) {
                             network?.event(event, text: nil, usage: false, useChat: useChat)
                             if case .providerError(let msg) = error { throw LLMError.providerError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048)) }
@@ -1336,7 +1339,10 @@ final class OpenAIProvider: LLMProvider {
                     network?.end(cancelled: Task.isCancelled)
                     continuation.finish()
                 } catch {
-                    let outputError: Error = (error as? CompactSummaryFailure).map { $0 as Error } ?? self.mapError(error)
+                    let outputError: Error = (error as? CompactSummaryFailure).map { $0 as Error }
+                        ?? (error as? ProviderTurnLimitRejection).map { $0 as Error }
+                        ?? (error as? ProviderContextCapacityRejection).map { $0 as Error }
+                        ?? self.mapError(error)
                     network?.end(error: error, cancelled: Task.isCancelled)
                     continuation.finish(throwing: outputError)
                 }
@@ -3081,6 +3087,19 @@ final class OpenAIProvider: LLMProvider {
     }
 
     // MARK: - Error Handling
+
+    func streamLimitRejection(in event: [String: Any], payloadBytes: Int, responses: Bool) -> Error? {
+        guard let failure = ProviderStreamLimitRejection.parse(event: event,
+            payloadBytes: payloadBytes, responses: responses,
+            allowCapacity: ProviderTurnRun.current != nil) else { return nil }
+        if var capacity = failure as? ProviderContextCapacityRejection {
+            if let context = turnCompactionContext {
+                capacity.originIsCurrent = { await context.validate() }
+            }
+            return capacity
+        }
+        return failure
+    }
 
     func mapError(_ error: Error) -> LLMError {
         if error is CancellationError { return .cancelled }

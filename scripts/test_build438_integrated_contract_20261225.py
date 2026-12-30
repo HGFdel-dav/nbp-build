@@ -44,7 +44,7 @@ core_start = vm_source.find('private func runAgentLoopCore(')
 run_core = vm_source[core_start:] if core_start >= 0 else ''
 footer_typing = between(footer_source, 'if showsTypingIndicator {', '// Inline error')
 checks = {
-    'build438 repair commit is a fresh overlay above the published candidate': manifest['build'] == 438 and manifest['parent'] == 'bbd51ce59f28bf903e80f6fd4c5dfc94612dd76f' and len(manifest['files']) == 4681 and all(path in manifest['files'] and (R / path).is_file() for path in ('scripts/test_search_parity_20261227.py', 'scripts/test_provider_templates_20261227.py', 'scripts/test_subscription_quota_20261227.py', 'scripts/test_subagent_budget_clock_20261226.py')) and 'scripts/test_startup_parity_20261227.py' in manifest['files'] and (R / 'scripts/test_startup_parity_20261227.py').is_file(),
+    'build438 repair commit is a fresh overlay above the published candidate': manifest['build'] == 438 and manifest['parent'] == '8b33a09a5e2a3240dd10bc9c3452bb8ce8849c9c' and len(manifest['files']) == 4681 and all(path in manifest['files'] and (R / path).is_file() for path in ('scripts/test_search_parity_20261227.py', 'scripts/test_provider_templates_20261227.py', 'scripts/test_subscription_quota_20261227.py', 'scripts/test_subagent_budget_clock_20261226.py')) and 'scripts/test_startup_parity_20261227.py' in manifest['files'] and (R / 'scripts/test_startup_parity_20261227.py').is_file(),
     'headless source, page tests and both config surfaces reach the source gate': all(
         path in manifest['files'] and (R / path).is_file() for path in (
             'scripts/test_browser_headless_ui_20261226.js', 'scripts/test_config_readable_summary_20261226.py',
@@ -132,8 +132,24 @@ checks.update({
 })
 _raw_command = read('src/ios/Agent/Chat/AIChatViewModel+ISHCommand.swift')
 # Require the exact current wire and every previous locked byte after inverse.
-assert hashlib.sha256(vm_source.encode()).hexdigest() == '390d78845e767ee520c71ee3d9e01d6f2aaac1a655088a67fe932b54e690dc87'
-_rows19 = vm_source.splitlines(keepends=True)
+# Fixed inverse for the reviewed 438 recovery-summary TaskLocal wrapper only.
+# Live source contracts still inspect current production; historical batch19/18/11
+# whole-file locks stay unchanged. Unknown inputs reach the original lock intact.
+def project_recovery_summary438(text):
+    if hashlib.sha256(text.encode()).hexdigest() != 'ab55b12e535fcc2e916f6be983a96f64a8209799037d059840121b0191138d56':
+        return text
+    after = '                    let compactOutcome = await ProviderTurnRun.$isRecoverySummary.withValue(true) {\n                        await ProviderTurnRun.$current.withValue(nil) {\n                            await compactBefore(anchorId, allowDuringProcessing: true, explicitRawAnchor: safeTarget?.rawId)\n                        }\n                    }\n'
+    before = '                    let compactOutcome = await compactBefore(anchorId, allowDuringProcessing: true, explicitRawAnchor: safeTarget?.rawId)\n'
+    assert text.count(after) == 1
+    result = text.replace(after, before, 1)
+    assert hashlib.sha256(result.encode()).hexdigest() == '390d78845e767ee520c71ee3d9e01d6f2aaac1a655088a67fe932b54e690dc87'
+    return result
+_historical_vm438 = project_recovery_summary438(vm_source)
+for _changed438 in (vm_source + '\n// unapproved\n', vm_source.replace('ProviderTurnRun.$isRecoverySummary.withValue(true)', 'ProviderTurnRun.$isRecoverySummary.withValue(false)', 1)):
+    assert project_recovery_summary438(_changed438) == _changed438
+    assert hashlib.sha256(_changed438.encode()).hexdigest() != '390d78845e767ee520c71ee3d9e01d6f2aaac1a655088a67fe932b54e690dc87'
+assert hashlib.sha256(_historical_vm438.encode()).hexdigest() == '390d78845e767ee520c71ee3d9e01d6f2aaac1a655088a67fe932b54e690dc87'
+_rows19 = _historical_vm438.splitlines(keepends=True)
 for start, end, original in [(8321, 8322, []), (8281, 8282, []), (7981, 7983, []), (7941, 7942, []), (7918, 7919, []), (7878, 7890, []), (7858, 7872, ['                guard let step, let ordinary,\n', '                      try await waitForOrdinaryStep(step, attempt: ordinary, run: learnedRun,\n', '                                                    committed: committedBlockCount, error: error, incomplete: incomplete)\n']), (2848, 2870, ['    nonisolated(unsafe) static var activeSessionId: String?\n'])]:
     _rows19[start:end] = original
 _vm18 = ''.join(_rows19)

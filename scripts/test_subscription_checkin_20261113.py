@@ -134,8 +134,12 @@ class CheckinSourceContracts(unittest.TestCase):
         self.assertEqual(text.count('SubscriptionAutoCheckin.activate()'), 1)
         self.assertEqual(text.count('SubscriptionAutoCheckin.deactivate()'), 1)
         # Must run after the launch yield, not inside the synchronous callback.
-        active = text[text.index('SubscriptionAutoCheckin.activate()') - 900:
-                      text.index('SubscriptionAutoCheckin.activate()')]
+        # Scope to the foreground Task, not a fixed-width character window.
+        active = section(text, '        case .active:', '        case .inactive:')
+        foreground_task = section(active, '            Task { @MainActor in\n',
+                                  '\n            }\n')
+        self.assertIn('SubscriptionAutoCheckin.activate()', foreground_task)
+        active = foreground_task[:foreground_task.index('SubscriptionAutoCheckin.activate()')]
         self.assertIn('await Task.yield()', active)
         background = text.index('case .background:')
         self.assertGreater(text.index('SubscriptionAutoCheckin.deactivate()'), background)

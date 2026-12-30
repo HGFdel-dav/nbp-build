@@ -22,6 +22,7 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
     func binding(for id: String) -> Int? { bind }
 }
 @MainActor final class ProviderTurnRun {
+/* CAPACITY_TASK_SCOPE */
     var owned = true
     var ownsTurn: @MainActor () -> Bool { { self.owned } }
 }
@@ -66,6 +67,7 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
     func compactBefore(_ chatMessageId: UUID, includesBoundary: Bool = false,
                        allowDuringProcessing: Bool = false, explicitRawAnchor: String? = nil,
                        validity: (() -> Bool)? = nil, recoveryRun: ProviderTurnRun? = nil) async -> CompactionOutcome {
+        precondition(ProviderTurnRun.isRecoverySummary && ProviderTurnRun.current == nil)
         precondition(!includesBoundary && recoveryRun == nil && allowDuringProcessing && explicitRawAnchor == expectedAnchor)
         precondition(chatMessageId == messages[1].id && validity?() == true)
         calls += 1; anchors.append(explicitRawAnchor!)
@@ -96,8 +98,16 @@ struct TestInstance: Equatable, Sendable { let id: String; var revision = 0 }
     }
     static func reject(_ vm: CapacityVM, _ run: ProviderTurnRun, _ budget: ProviderTurnTaskBudget,
                        _ error: ProviderContextCapacityRejection) async -> Error? {
-        do { try await vm.recoverContextCapacity(error,before:"first-user",taskBudget:budget,run:run); return nil }
-        catch { return error }
+        do {
+            try await ProviderTurnRun.$current.withValue(run) {
+                try await vm.recoverContextCapacity(error,before:"first-user",taskBudget:budget,run:run)
+            }
+            precondition(ProviderTurnRun.current == nil && !ProviderTurnRun.isRecoverySummary)
+            return nil
+        } catch {
+            precondition(ProviderTurnRun.current == nil && !ProviderTurnRun.isRecoverySummary)
+            return error
+        }
     }
     static func singleTurnRecovery() async {
         func make() -> CapacityVM {

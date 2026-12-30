@@ -316,7 +316,11 @@ final class OpenAIAgentProvider: AgentProvider {
                         lifecycle.cancel("parent_cancel"); terminal = "cancelled"
                         continuation.finish(throwing: CancellationError())
                     }
-                    else if error is ProviderClientAdmissionRejection || error is ProviderChatAPINoReplayFailure || error is ProviderContextCapacityRejection { continuation.finish(throwing: error) }
+                    else if var capacity = error as? ProviderContextCapacityRejection {
+                        capacity.exposedOutput = capacity.exposedOutput || emitted
+                        continuation.finish(throwing: capacity)
+                    }
+                    else if error is ProviderClientAdmissionRejection || error is ProviderChatAPINoReplayFailure { continuation.finish(throwing: error) }
                     else if let rejection = error as? ProviderTurnLimitRejection {
                         lifecycle.event("verification", ["recorded":"0", "reason":rejection.traceStop, "error_code":String(rejection.causeCode ?? 0)])
                         logger.info("[TurnCompact] stopped stage=\(String(describing: rejection.stop)) serverRejection=\(rejection.confirmedServerRejection) causeCode=\(rejection.causeCode ?? 0)")
@@ -975,6 +979,9 @@ final class OpenAIAgentProvider: AgentProvider {
                         // HTTP 200 can still carry a structured service error.
                         // Preserve string codes/types; never synthesize an HTTP
                         // status from an arbitrary numeric JSON error code.
+                        if let failure = self.provider.streamLimitRejection(in: event, payloadBytes: payload.utf8.count, responses: false) {
+                            throw failure
+                        }
                         if let error = ProviderServiceError.streamError(in: event) {
                             if case .providerError(let msg) = error { throw LLMError.providerError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048)) }
                             if case .transientError(let msg, let code) = error { throw LLMError.transientError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048), statusCode: code) }
@@ -1217,7 +1224,10 @@ final class OpenAIAgentProvider: AgentProvider {
                     }
                     continuation.finish()
                 } catch {
-                    continuation.finish(throwing: self.provider.mapError(error))
+                    let failure: Error = (error as? ProviderTurnLimitRejection).map { $0 as Error }
+                        ?? (error as? ProviderContextCapacityRejection).map { $0 as Error }
+                        ?? self.provider.mapError(error)
+                    continuation.finish(throwing: failure)
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -1397,6 +1407,9 @@ final class OpenAIAgentProvider: AgentProvider {
                               let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
 
                         let type = event["type"] as? String ?? ""
+                        if let failure = self.provider.streamLimitRejection(in: event, payloadBytes: payload.utf8.count, responses: true) {
+                            throw failure
+                        }
                         if let error = ProviderServiceError.streamError(in: event) {
                             if case .providerError(let msg) = error { throw LLMError.providerError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048)) }
                             if case .transientError(let msg, let code) = error { throw LLMError.transientError(message: ProviderChatAPINoReplayFailure.safeRecoveryReason(msg, limit: 2048), statusCode: code) }
@@ -1671,7 +1684,9 @@ final class OpenAIAgentProvider: AgentProvider {
                     }
                     continuation.finish()
                 } catch {
-                    let failure = (error as? ProviderTurnLimitRejection).map { $0 as Error } ?? self.provider.mapError(error)
+                    let failure: Error = (error as? ProviderTurnLimitRejection).map { $0 as Error }
+                        ?? (error as? ProviderContextCapacityRejection).map { $0 as Error }
+                        ?? self.provider.mapError(error)
                     continuation.finish(throwing: failure)
                 }
             }

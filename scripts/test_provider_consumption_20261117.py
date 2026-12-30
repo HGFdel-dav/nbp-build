@@ -29,6 +29,9 @@ T = (P / 'Views/Providers/ModelQuickTestSheet.swift').read_text()
 O = (P / 'NativeOffloads/ModelUseOffloadBridge.swift').read_text()
 Q = (P / 'Providers/ProviderQuotaService.swift').read_text()
 FIX = ROOT / 'scripts/fixtures'
+FALLBACK = (P / 'Agent/Chat/AIChatViewModel+Fallback.swift').read_text()
+TYPES = (P / 'Providers/LLMTypes.swift').read_text()
+ANTHROPIC = (P / 'Providers/Anthropic/AnthropicProvider.swift').read_text()
 args = None
 
 def decl(text, marker):
@@ -56,6 +59,19 @@ def turn_event_boundary():
         assert lines.count(field) == 1, field
     return '\n'.join([lines[0], *fields, decl(run, '    func noteStreamEvent('),
                       decl(run, '    func hasStreamEvents('), '}'])
+
+def ordinary_attempt_boundary():
+    # Keep the actual receipt and two prelude methods, not no-op substitutes.
+    attempt = top(FALLBACK, 'final class OrdinaryModelAttempt:')
+    fields = ['    @TaskLocal static var current: OrdinaryModelAttempt?',
+              '    private let lock = NSLock()',
+              '    private var prelude = OrdinaryStreamReceipt()',
+              '    private var released = false']
+    for field in fields:
+        assert attempt.splitlines().count(field) == 1, field
+    return top(FALLBACK, 'struct OrdinaryStreamReceipt:') + '\n' + '\n'.join([
+        attempt.splitlines()[0], *fields, decl(attempt, '    func buffer('),
+        decl(attempt, '    func releasePrelude('), '}'])
 
 def harness():
     # This contains real consumed/resolveCurrent/runAutomatic/refreshRow,
@@ -89,6 +105,7 @@ def harness():
     base += '\n' + top(CHAT_API, 'struct ProviderClientAdmissionRejection:')
     base += '\n' + top(CAPACITY, 'enum ProviderCapacityNumbers {')
     base += '\n' + turn_event_boundary()
+    base += '\n' + ordinary_attempt_boundary()
     base += '\n' + top(CHAT_API, 'final class ProviderChatAPIBudget:')
     base += '\n' + top(TURN, 'struct ProviderTurnLimitRejection:')
     base += '\n' + top(CHAT_API, 'struct ProviderContextCapacityRejection:')
@@ -123,7 +140,45 @@ def support():
     field, = [line for line in OPENAI.splitlines()
               if line.startswith('    var codexCompatibilitySessionResolver:')]
     assert text.count(empty) == 1
-    return text.replace(empty, empty[:-1] + '\n' + field + '\n}', 1)
+    text = text.replace(empty, empty[:-1] + '\n' + field + '\n}', 1)
+    # The real prelude receipt needs the complete production stream vocabulary
+    # and usage shape. Do not weaken it to fit the old synthetic enum.
+    for old_marker, source, new_marker in (
+        ('enum AgentStreamEvent {', A, 'enum AgentStreamEvent:'),
+        ('enum AgentBlockStart {', A, 'enum AgentBlockStart:'),
+        ('enum AgentStopReason {', A, 'enum AgentStopReason:'),
+        ('struct ToolCallMetadata:', A, 'struct ToolCallMetadata:'),
+    ):
+        start = text.index(old_marker)
+        cursor = text.index('{', start) + 1
+        depth = 1
+        while depth:
+            depth += (text[cursor] == '{') - (text[cursor] == '}')
+            cursor += 1
+        original = text[start:cursor]
+        assert text.count(original) == 1
+        text = text.replace(original, top(source, new_marker), 1)
+    text += '\n' + top(TYPES, 'struct LLMUsage:')
+    text += '\n' + top(A, 'struct ReasoningEcho:')
+    for member in ('    var supportsReasoning: Bool?',
+                   '    var interleavedReasoningField: String?'):
+        assert TYPES.splitlines().count(member) == 1, member
+        text = text.replace('struct LLMModel: Sendable {',
+                            'struct LLMModel: Sendable {\n' + member + ' = nil', 1)
+    assert '    let isOfficialAnthropicEndpoint: Bool' in ANTHROPIC.splitlines()
+    assert '    var isMistral: Bool = false' in OPENAI.splitlines()
+    members = [
+        '    var forceResponsesAPI: Bool = false',
+        '    var isOAuth: Bool = false',
+        '    var customBaseURL: String? = nil',
+        '    var isMistral: Bool = false',
+        '    var isOfficialAnthropicEndpoint: Bool = false',
+        decl(OPENAI, '    var usesChatCompletionsAPI:'),
+        decl(OPENAI, '    var isCerebras:')]
+    text = text.replace('class SyntheticLLMProvider: LLMProvider, @unchecked Sendable {',
+                        'class SyntheticLLMProvider: LLMProvider, @unchecked Sendable {\n' +
+                        '\n'.join(members), 1)
+    return text
 
 def manager():
     skeleton = (FIX / 'provider_consumption_manager_20261117.swift').read_text()
@@ -142,6 +197,23 @@ def manager():
     return skeleton.replace('// PRODUCTION MEMBERS', '\n'.join(public(extract(marker)) for marker in markers))
 
 class SourceContracts(unittest.TestCase):
+    def test_current_stream_receipt_dependencies_are_real(self):
+        text = harness()
+        self.assertIn(ordinary_attempt_boundary(), text)
+        for source, marker in ((A, 'enum AgentStreamEvent:'),
+                               (A, 'enum AgentBlockStart:'),
+                               (A, 'enum AgentStopReason:'),
+                               (A, 'struct ToolCallMetadata:'),
+                               (A, 'struct ReasoningEcho:'),
+                               (TYPES, 'struct LLMUsage:')):
+            self.assertEqual(text.count(marker), 1, marker)
+            self.assertIn(top(source, marker), text)
+        for marker in ('    var usesChatCompletionsAPI:', '    var isCerebras:'):
+            self.assertIn(decl(OPENAI, marker), text)
+        for member in ('var supportsReasoning: Bool? = nil',
+                       'var interleavedReasoningField: String? = nil'):
+            self.assertIn(member, text)
+
     def test_current_worker_dependencies(self):
         text = harness()
         self.assertIn('import CoreFoundation\n', text)

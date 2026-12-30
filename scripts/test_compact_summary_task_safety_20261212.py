@@ -53,8 +53,30 @@ def verify_summary_input(h, engine, candidate):
         raise AssertionError('missing/duplicate/changed ProviderTurnRun recovery scope')
     if h.count('@TaskLocal static var isRecoverySummary') != 1 or h.count(candidate) != 1:
         raise AssertionError('ambiguous task flag or altered production candidate selection')
-    if 'ProviderTurnRun.isRecoverySummary ? [primary] : compactFallbackCandidates(startingAt: primary, run: run)' not in candidate:
-        raise AssertionError('recovery must not fall back to other entries')
+    # Check the actual extracted function, not a fixture reimplementation.
+    chooser = 'let candidates = compactFallbackCandidates(startingAt: primary, run: run)'
+    if candidate.count(chooser) != 1 or candidate.count('compactFallbackCandidates(') != 1:
+        raise AssertionError('all summary candidates must use the one bounded run-aware chooser')
+    # There must be exactly one adoption site, exclusively in the non-recovery
+    # else branch; reject a second/aliased adoption route, including nested loops.
+    adoption = re.findall(r'\bnoteEffectiveEntry\b', candidate)
+    branch = re.search(r'if\s+ProviderTurnRun\.isRecoverySummary\s*\{([^{}]*)\}\s*else\s*\{([^{}]*)\}', candidate)
+    if len(adoption) != 1 or not branch or 'noteEffectiveEntry(entry.id)' not in branch.group(2):
+        raise AssertionError('only ordinary/manual fallback may adopt the effective entry')
+    if 'noteEffectiveEntry' in branch.group(1) or 'active task provider unchanged' not in branch.group(1):
+        raise AssertionError('recovery fallback must explicitly preserve the active task provider')
+    code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', '', candidate, flags=re.S)
+    if re.search(r'\b(?:adopt\w*|setEffective\w*|rebind\w*)\s*\(|\b(?:session|effectiveEntry|activeEntry)\w*(?:\.[A-Za-z_]\w*)*\s*=(?!=)', code):
+        raise AssertionError('unexpected alternate adoption route in summary selection')
+    if len(re.findall(r'\bfor\b', code)) != 1:
+        raise AssertionError('summary selection must have one bounded candidate loop, no admission sub-loop')
+    if not re.search(r'for \(idx, entry\) in candidates\.enumerated\(\) \{\s*try Task\.checkCancellation\(\)', code):
+        raise AssertionError('candidate loop must check cancellation before trying an entry')
+    success = candidate.split('let summary = try await generateCompactSummaryOnce(', 1)[1].split('return summary', 1)[0]
+    if not re.search(r'\)\s*try Task\.checkCancellation\(\)\s*if idx > 0', success):
+        raise AssertionError('cancelled success must not adopt or return a summary')
+    if not re.search(r'catch let error as CompactSummaryFailure where ProviderTurnRun\.isRecoverySummary && error != \.refused\s*\{\s*(?://[^\n]*\n\s*)*try Task\.checkCancellation\(\)', candidate):
+        raise AssertionError('typed non-refusal fallback is recovery-only and cancellation-aware')
 
 
 def harness(c):
@@ -82,7 +104,7 @@ def harness(c):
     return h
 
 def main():
-    p = argparse.ArgumentParser(); p.add_argument('--require-native', action='store_true'); p.add_argument('--emit-harness', type=Path)
+    p = argparse.ArgumentParser(); p.add_argument('--require-native', action='store_true'); p.add_argument('--emit-harness', type=Path); p.add_argument('--source-only', action='store_true')
     args = p.parse_args(); c = C.read_text(); contracts = checks(c)
     print(json.dumps({'source_contracts_only': contracts}, indent=2)); assert all(contracts.values())
     for name, old, new in [
@@ -97,6 +119,11 @@ def main():
         print('SOURCE MUTANT REJECTED:', name)
     h = harness(c)
     if args.emit_harness: args.emit_harness.write_text(h)
+    if args.source_only:
+        if args.require_native:
+            raise AssertionError('--source-only cannot satisfy --require-native')
+        print('SOURCE ONLY: contracts/extraction checked; NO Swift compile or runtime proof')
+        return 0
     cc = shutil.which('swiftc')
     if not cc:
         print('NATIVE SKIP: missing swiftc; NO runtime proof; no network/model/device requests')

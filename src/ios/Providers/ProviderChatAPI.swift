@@ -29,6 +29,9 @@ struct ProviderContextCapacityRejection: LocalizedError, Sendable {
               let data = body.data(using: .utf8),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let error = root["error"] as? [String: Any] else { return false }
+        return matchesError(error)
+    }
+    static func matchesError(_ error: [String: Any]) -> Bool {
         let code = (error["code"] as? String)?.lowercased()
         let type = (error["type"] as? String)?.lowercased()
         let codes = [code, type].compactMap { $0 }
@@ -50,6 +53,41 @@ struct ProviderContextCapacityRejection: LocalizedError, Sendable {
             || lowerMessage.contains("input exceeded the context window")
             || lowerMessage.contains("本会话上下文已超过")
             || lowerMessage.contains("会话上下文已超过")
+    }
+}
+
+// HTTP 200 may carry a terminal SSE error, not a completed answer. Accept
+// only the same explicit limit evidence as HTTP, before generic LLM mapping.
+// payloadBytes is measured from the actual SSE payload, not re-serialized JSON.
+enum ProviderStreamLimitRejection {
+    static func parse(event: [String: Any], payloadBytes: Int, responses: Bool,
+                      allowCapacity: Bool) -> Error? {
+        guard (1...16_384).contains(payloadBytes) else { return nil }
+        let type = event["type"] as? String ?? ""
+        let error: [String: Any]
+        if let value = event["error"] as? [String: Any],
+           type.isEmpty || type == "error" || type == "response.failed" {
+            error = value
+        } else if let response = event["response"] as? [String: Any],
+                  type == "response.failed" || response["status"] as? String == "failed",
+                  let value = response["error"] as? [String: Any] {
+            error = value
+        } else if type == "error" {
+            error = event
+        } else {
+            return nil
+        }
+        if var rejection = ProviderTurnLimitRejection.parseError(error) {
+            rejection.responses = responses
+            rejection.httpStatus = 200
+            return rejection
+        }
+        if allowCapacity, ProviderContextCapacityRejection.matchesError(error) {
+            return ProviderContextCapacityRejection(
+                message: "服务商在流中明确拒绝：本会话上下文已超过上限（本次 HTTP 200，不代表回复成功）。",
+                limitTokens: ProviderCapacityNumbers.limit(error: error))
+        }
+        return nil
     }
 }
 

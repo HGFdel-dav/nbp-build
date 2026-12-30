@@ -227,16 +227,58 @@ class EmptyRingAndLockIO(unittest.TestCase):
             self.assertNotIn('saveMainState(', body)
             self.assertNotIn('UserDefaults.standard.set', body)
 
-    def test_detail_body_uses_cached_rows_not_keychain(self):
-        # The freeze path: quotaRows -> keys(for:) read from SwiftUI body.
-        detail = (ROOT / 'src/ios/Views/Providers/ProviderInstanceDetailView.swift').read_text()
-        i = detail.index('private func quotaSection(_ instance: ProviderInstance) -> some View {')
+    def assert_detail_uses_cached_rows(self, detail):
+        # Keep this exact current signature fail-closed: the vendor flag only
+        # chooses presentation, not permission to read the Keychain in body.
+        signature = 'private func quotaSection(_ instance: ProviderInstance, vendor: Bool = false) -> some View {'
+        self.assertEqual(detail.count(signature), 1)
+        i = detail.index(signature)
         j = detail.index('if quotaRefreshing {', i)
         body = detail[i:j]
         self.assertIn('let rows = quotaRowsSnapshot', body)
         self.assertNotIn('quotaRows(for: instance)', body)
         self.assertNotIn('ProviderMultiKeyManager.shared.keys', body)
+        self.assertNotIn('ProviderKeychainHelper.', body)
         self.assertIn('Task.detached', detail)
+
+    def test_detail_body_uses_cached_rows_not_keychain(self):
+        # The freeze path: quotaRows -> keys(for:) read from SwiftUI body.
+        self.assert_detail_uses_cached_rows(DETAIL)
+
+    def test_detail_cache_contract_rejects_synchronous_reads(self):
+        anchor = 'let rows = quotaRowsSnapshot'
+        self.assertEqual(DETAIL.count(anchor), 1)
+        mutations = {
+            'snapshot removed': 'let rows: [ProviderQuotaService.KeyQuota] = []',
+            'quota read in body': anchor + '\n        let _ = ProviderQuotaService.shared.quotaRows(for: instance)',
+            'ring read in body': anchor + '\n        let _ = ProviderMultiKeyManager.shared.keys(for: instance.id)',
+            'primary read in body': anchor + '\n        let _ = ProviderKeychainHelper.loadAPIKey(instanceId: instance.id)',
+        }
+        for name, replacement in mutations.items():
+            with self.subTest(name=name):
+                mutated = DETAIL.replace(anchor, replacement, 1)
+                self.assertNotEqual(mutated, DETAIL)
+                with self.assertRaises(AssertionError):
+                    self.assert_detail_uses_cached_rows(mutated)
+        # This changes all detached sites; it is a source-contract negative,
+        # not a claim that each worker's runtime cancellation was exercised.
+        without_workers = DETAIL.replace('Task.detached', 'Task')
+        self.assertNotEqual(without_workers, DETAIL)
+        with self.assertRaises(AssertionError):
+            self.assert_detail_uses_cached_rows(without_workers)
+
+    def test_detail_cache_contract_rejects_missing_or_ambiguous_entry(self):
+        signature = 'private func quotaSection(_ instance: ProviderInstance, vendor: Bool = false) -> some View {'
+        for mutated in (DETAIL.replace(signature, 'private func missingQuotaSection() {', 1),
+                        DETAIL + '\n' + signature):
+            with self.subTest(ambiguous=mutated.endswith(signature)):
+                self.assertNotEqual(mutated, DETAIL)
+                with self.assertRaises(AssertionError):
+                    self.assert_detail_uses_cached_rows(mutated)
+        missing_boundary = DETAIL.replace('if quotaRefreshing {', 'if quotaRefreshing == true {')
+        self.assertNotEqual(missing_boundary, DETAIL)
+        with self.assertRaises(ValueError):
+            self.assert_detail_uses_cached_rows(missing_boundary)
 
 
 class FailoverWiring(unittest.TestCase):

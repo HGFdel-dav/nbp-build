@@ -46,6 +46,7 @@ let logger = FixtureLogger()
 enum Plan: Sendable {
     case reject(Int, Bool)
     case normal
+    case capacity(Bool)
     case transient502
     case rateLimit429
     case partialThen502
@@ -80,6 +81,9 @@ final class OpenAIAgentProvider: @unchecked Sendable {
                 switch plan {
                 case .normal:
                     c.yield(.textDelta("ok")); c.yield(.done(.endTurn)); c.finish()
+                case .capacity(let partial):
+                    if partial { c.yield(.textDelta("partial")) }
+                    c.finish(throwing: ProviderContextCapacityRejection(message: "context_length_exceeded"))
                 case .partialThen502:
                     c.yield(.textDelta("part")); c.finish(throwing: LLMError.transientError(message: "502", statusCode: 502))
                 case .unpairedTool:
@@ -236,6 +240,20 @@ final class OpenAIAgentProvider: @unchecked Sendable {
             let e = await runOnce(a, msgs(2, tokens: 100), r) as? ProviderTurnLimitRejection
             expect(e?.stop == .scopeChanged && a.opened == 2 && !r.hasStreamEvents(), "no stale next stream")
             expect(r.isRewritingStream() && !r.takeRecovery(), "same ledger and spent recovery budget")
+        }
+        // Capacity errors belong to the VM recovery gate, not a second
+        // retry here. Preserve the actual output exposure across this wrapper.
+        for partial in [false, true] {
+            let a = OpenAIAgentProvider([.capacity(partial), .normal])
+            a.provider.turnCompactionContext = ProviderTurnContext(seed: UUID().uuidString, entryId: "e", validate: { true })
+            var compacts = 0
+            let r = ProviderTurnRun(historyTokens: tokenMeter, enabled: { true }, compact: { _ in
+                compacts += 1; return msgs(2, tokens: 100)
+            })
+            let error = await runOnce(a, msgs(10, tokens: 100), r) as? ProviderContextCapacityRejection
+            expect(error?.exposedOutput == partial, "capacity carries real exposed-output state")
+            expect(a.opened == 1 && compacts == 0, "wrapper neither retries nor summarizes capacity error")
+            expect(r.hasStreamEvents() == partial && !r.hasSpentRecovery(), "VM receives unchanged recovery budget and event ledger")
         }
         print("TURN_SUMMARY432_PASS checks=\(checks)")
     }

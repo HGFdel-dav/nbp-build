@@ -349,8 +349,14 @@ extension AIChatViewModel {
         guard valid() else { throw veto("scope_changed") }
         guard taskBudget.takeRecovery() else { throw veto("recovery_budget") }
         let sizeBefore = measureOutboundContextTokens()
-        let outcome = await compactBefore(target.uiId, allowDuringProcessing: true,
-            explicitRawAnchor: target.rawId, validity: valid)
+        // Summary candidates may differ from the active task model. Keep that
+        // choice task-local so no fallback can invalidate our binding fence.
+        let outcome = await ProviderTurnRun.$isRecoverySummary.withValue(true) {
+            await ProviderTurnRun.$current.withValue(nil) {
+                await compactBefore(target.uiId, allowDuringProcessing: true,
+                    explicitRawAnchor: target.rawId, validity: valid)
+            }
+        }
         try Task.checkCancellation()
         if let originIsCurrent = rejection.originIsCurrent, !(await originIsCurrent()) { throw veto("credential_scope_changed") }
         guard valid(), await run.ownsTurn(), outcome != .cancelled else { throw CancellationError() }
@@ -563,7 +569,11 @@ extension AIChatViewModel {
         startCompactTask(origin: .beforeSend) { [self] in
             // Only compactBefore's committed-success tail drains the queue.
             // Failure/cancellation keeps the same placeholders available for retry.
-            _ = await compactBefore(target.id)
+            _ = await ProviderTurnRun.$isRecoverySummary.withValue(true) {
+                await ProviderTurnRun.$current.withValue(nil) {
+                    await compactBefore(target.id)
+                }
+            }
         }
     }
 
@@ -1933,11 +1943,13 @@ extension AIChatViewModel {
             throw NSError(domain: "Compact", code: -1, userInfo: [NSLocalizedDescriptionKey: "No model available for summarization"])
         }
 
-        // Active turn-limit recovery must stay on the current model entry;
-        // do not switch the session to another group candidate mid-task.
-        let candidates = ProviderTurnRun.isRecoverySummary ? [primary] : compactFallbackCandidates(startingAt: primary, run: run)
+        // Use the configured candidate ring for both manual and automatic
+        // summaries. Automatic recovery borrows a candidate for the summary
+        // only; it must never rebind the task that will resume afterwards.
+        let candidates = compactFallbackCandidates(startingAt: primary, run: run)
         var lastError: Error?
         for (idx, entry) in candidates.enumerated() {
+            try Task.checkCancellation()
             CompactLifecycle.current?.event("candidate", ["candidate":String(idx+1), "candidates":String(candidates.count),
                 "model_hash":CompactLifecycleTrace.fingerprint(entry.model.id), "provider_hash":CompactLifecycleTrace.fingerprint(entry.providerInstanceId)])
             do {
@@ -1950,13 +1962,15 @@ extension AIChatViewModel {
                 }
                 let summary = try await generateCompactSummaryOnce(
                     conversationText: conversationText, entry: entry, statusMsg: statusMsg)
+                try Task.checkCancellation()
                 if idx > 0 {
-                    // Requirement 2: a fallback that SUCCEEDS becomes the
-                    // session's effective model, exactly as the agent loop does
-                    // — otherwise the next chat turn would go straight back to
-                    // the model we just proved is unusable.
-                    noteEffectiveEntry(entry.id)
-                    logger.info("[Compact] fallback succeeded on \(entry.model.id) — adopted as effective entry")
+                    if ProviderTurnRun.isRecoverySummary {
+                        logger.info("[Compact] recovery summary fallback succeeded on \(entry.model.id); active task provider unchanged")
+                    } else {
+                        // Preserve explicit/manual compaction's existing policy.
+                        noteEffectiveEntry(entry.id)
+                        logger.info("[Compact] fallback succeeded on \(entry.model.id) — adopted as effective entry")
+                    }
                 }
                 return summary
             } catch let error as LLMError where error.isFallbackable || error.isServerCapacityTransient {
@@ -1974,29 +1988,17 @@ extension AIChatViewModel {
                 try Task.checkCancellation()
                 run.recordFailure(entry.id)
                 lastError = error
-                // Turn-limit recovery normally stays on the active model. If
-                // that model rejects the summary client itself, however, a
-                // summary-only fallback is safe: it does not change the
-                // session binding or the provider used for the resumed task.
-                // This is deliberately limited to admission denial; 429,
-                // auth, network and size errors keep their existing policies.
-                if ProviderTurnRun.isRecoverySummary {
-                    let alternatives = compactFallbackCandidates(startingAt: primary, run: run)
-                    for alternative in alternatives {
-                        do {
-                            statusMsg?.content = "Compacting with \(alternative.model.displayName)..."
-                            let summary = try await generateCompactSummaryOnce(
-                                conversationText: conversationText, entry: alternative, statusMsg: statusMsg)
-                            logger.info("[Compact] recovery summary admission fallback succeeded on \(alternative.model.id); active task provider unchanged")
-                            return summary
-                        } catch let alternativeError as ProviderClientAdmissionRejection {
-                            run.recordFailure(alternative.id)
-                            lastError = alternativeError
-                            continue
-                        }
-                    }
-                }
                 logger.warning("[Compact] candidate \(entry.model.id) rejected client admission; trying next candidate")
+                continue
+            } catch let error as CompactSummaryFailure where ProviderTurnRun.isRecoverySummary && error != .refused {
+                // An empty, truncated or malformed summary is never committed.
+                // Once its own bounded output retry is exhausted, try the next
+                // permitted summary candidate instead of trapping recovery on
+                // the original entry. No new task/model binding is adopted.
+                try Task.checkCancellation()
+                run.recordFailure(entry.id)
+                lastError = error
+                logger.warning("[Compact] candidate \(entry.model.id) did not complete the recovery summary; trying next candidate")
                 continue
             }
             // Any other error (size, decode, cancellation, network) belongs to

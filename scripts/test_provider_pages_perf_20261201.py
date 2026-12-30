@@ -18,6 +18,8 @@ def declaration(s,marker):
  return s[start:end]
 def unprivate(s):return re.sub(r'\b(?:fileprivate|private)(?:\(set\))?\s+','',s)
 def verify_service_scope(q):
+ from test_completion_projection_20261215 import project_reviewed_display438
+ q=project_reviewed_display438(QN,q)
  # Only undo the exact two changes in quota scale persistence. The existing
  # service digest below still covers all other code, including transport.
  current='''    @MainActor private static func storeScale(_ value: Double, root: String) {

@@ -39,6 +39,10 @@ def build():
     decls='\n'.join(declaration(api,s) for s in ['enum ProviderChatAPIFormat:','enum ProviderChatAPIError:','struct ProviderChatEndpointRejection:','struct ProviderClientAdmissionRejection:','struct ProviderChatAPINoReplayFailure:','final class ProviderChatAPIBudget:'])
     context=declaration(api,'final class ProviderChatAPIContext:')
     budget=declaration(engine,'final class ProviderTurnTaskBudget:')
+    task_scope = '\n'.join(next(line for line in engine.splitlines() if line.strip() == declaration_line) for declaration_line in (
+        '@TaskLocal static var current: ProviderTurnRun?', '@TaskLocal static var isRecoverySummary = false'))
+    checks['capacity_summary_scope_is_task_local'] = all(line in helper for line in (
+        'ProviderTurnRun.$isRecoverySummary.withValue(true)', 'ProviderTurnRun.$current.withValue(nil)'))
     run_state='\n'.join(extract.function(engine,s) for s in ['    func workingChatFormat(', '    func acceptWorkingChatFormat(', '    func reserveFormatCorrection(', '    func hasCorrectedToolTail(', '    func hasStreamEvents('])
     pair_helpers='\n'.join(extract.function(agent,s) for s in ['    private static func replayKey(', '    private static func capChatId(', '    private static func completedToolHistory('])
     pair_helpers=next(x for x in agent.splitlines() if x.startswith('    private static let maxChatCompletionsIdLength = '))+'\n'+pair_helpers
@@ -80,7 +84,7 @@ def build():
     assert all(checks.values()),checks
     sources={}
     for name,values in {
-       'api_capacity_20261213.swift':{'CAPACITY_TYPE':shared,'TASK_BUDGET':budget,'CAPACITY_TARGET':'\n'.join([outcome,pairing,target,extract.function(comp,'    func withinTurnCompactionTarget(')]),'CAPACITY_TICKET_BRIDGE':ticket_bridge,'CAPACITY_PAIRING':extract.function(vm,'    func compactionResumeToolsArePaired('),'RECOVER_HELPER':helper},
+       'api_capacity_20261213.swift':{'CAPACITY_TYPE':shared,'CAPACITY_TASK_SCOPE':task_scope,'TASK_BUDGET':budget,'CAPACITY_TARGET':'\n'.join([outcome,pairing,target,extract.function(comp,'    func withinTurnCompactionTarget(')]),'CAPACITY_TICKET_BRIDGE':ticket_bridge,'CAPACITY_PAIRING':extract.function(vm,'    func compactionResumeToolsArePaired('),'RECOVER_HELPER':helper},
        'api_format_task_20261213.swift':{'API_DECLARATIONS':shared+'\n'+decls,'API_CONTEXT':context,'API_RUN_STATE':run_state,'API_STREAM_EVENTS':stream_events,'FORMAT_PAIR_HELPERS':pair_helpers,'NEGOTIATED_METHOD':negotiated},
     }.items():
         text=(ROOT/'scripts/fixtures'/name).read_text()

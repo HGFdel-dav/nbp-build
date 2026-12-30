@@ -128,6 +128,14 @@ final class OpenAIAgentProvider: @unchecked Sendable {
         check(ProviderTurnLimitRejection.parse(status: 400, body: body + String(repeating: " ", count: 17000)) == nil, "bounded")
         let unknown = #"{"error":{"code":"session_turn_limit_exceeded","message":"limit reached"}}"#
         check(ProviderTurnLimitRejection.parse(status: 400, body: unknown)?.limit == nil, "unknown is not 100")
+        check(ProviderTurnLimitRejection.parse(status: 400, body: unknown) != nil, "symbolic unknown limit still authorizes recovery")
+        for reason in ["insufficient_quota", "client_not_allowed", "rate_limit_exceeded", "context_length_exceeded"] {
+            let otherType = relay.replacingOccurrences(of: "\"type\":\"invalid_request_error\"", with: "\"type\":\"\(reason)\"")
+            check(ProviderTurnLimitRejection.parse(status: 400, body: otherType) == nil, "specific type takes priority over generic code")
+        }
+        for singleGeneric in [relay.replacingOccurrences(of: "\"code\":\"invalid_request_error\",", with: ""), relay.replacingOccurrences(of: "\"type\":\"invalid_request_error\",", with: "")] {
+            check(ProviderTurnLimitRejection.parse(status: 400, body: singleGeneric)?.limit == 100, "one explicit generic field remains compatible")
+        }
         let budget = ProviderTurnRun(enabled: { true }, compact: { _ in nil })
         check(budget.takeRecovery(), "first budget"); check(!budget.takeRecovery(), "second budget denied")
         check(budget.takeProactive("a"), "first proactive"); check(!budget.takeProactive("a"), "repeat proactive denied")

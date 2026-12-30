@@ -37,6 +37,20 @@ def pre_open_recovery_gate(wrapper):
             and 'stream = try await streamResponsesAPI(' in after)
 
 
+def summary_fallback_is_task_local(summary):
+    branch = re.search(r'if ProviderTurnRun\.isRecoverySummary \{([^{}]*)\} else \{([^{}]*)\}', summary)
+    return (
+        summary.count('let candidates = compactFallbackCandidates(startingAt: primary, run: run)') == 1
+        and summary.count('noteEffectiveEntry(') == 1
+        and branch is not None
+        and 'noteEffectiveEntry(' not in branch.group(1)
+        and 'active task provider unchanged' in branch.group(1)
+        and 'noteEffectiveEntry(entry.id)' in branch.group(2)
+        and 'catch let error as ProviderClientAdmissionRejection' in summary
+        and 'catch let error as CompactSummaryFailure where ProviderTurnRun.isRecoverySummary && error != .refused' in summary
+    )
+
+
 def contracts(vm=None, comp=None, agent=None, raw=None, engine=None, cap=None):
     vm = vm if vm is not None else read('Agent/Chat/AIChatViewModel.swift')
     comp = comp if comp is not None else read('Agent/Chat/AIChatViewModel+Compaction.swift')
@@ -70,12 +84,7 @@ def contracts(vm=None, comp=None, agent=None, raw=None, engine=None, cap=None):
             'afterTokens < beforeTokens, measuredAfter < beforeMeasurement.measured',
             'ProviderTurnRun.count(history) < before',
         ]),
-        'summary_recovery_admission_only_fallback': (
-            'let candidates = ProviderTurnRun.isRecoverySummary ? [primary] : compactFallbackCandidates(startingAt: primary, run: run)' in gen_summary
-            and 'if ProviderTurnRun.isRecoverySummary {' in gen_summary
-            and 'recovery summary admission fallback succeeded' in gen_summary
-            and 'ProviderClientAdmissionRejection' in gen_summary
-        ),
+        'summary_recovery_fallback_never_adopts': summary_fallback_is_task_local(gen_summary),
         'raw_classifies_turn_limit_even_when_switch_off': (
             'if var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body)' in raw_parse
             and 'rejection.httpStatus = statusCode' in raw_parse
@@ -137,7 +146,7 @@ def mutants():
         ('re-enable-json-repack', 'vm', 'usesContinuation: false', 'usesContinuation: true'),
         ('couple-to-autoCompactEnabled', 'vm', 'ProviderTurnLimitPreferences().enabled,\n                  self.sessionId == learnedSession', 'self.autoCompactEnabled,\n                  self.sessionId == learnedSession'),
         ('drop-token-reduction-in-vm', 'vm', 'afterTokens < beforeTokens, measuredAfter < beforeMeasurement.measured', 'true'),
-        ('allow-summary-model-fallback', 'comp', 'ProviderTurnRun.isRecoverySummary ? [primary] : compactFallbackCandidates(startingAt: primary, run: run)', 'compactFallbackCandidates(startingAt: primary, run: run)'),
+        ('allow-recovery-model-adoption', 'comp', 'if ProviderTurnRun.isRecoverySummary {\n                        logger.info', 'if false {\n                        logger.info'),
         ('hide-turn-limit-when-switch-off', 'raw', 'if var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {', 'if let turnRun = ProviderTurnRun.current, await turnRun.enabled(), var rejection = ProviderTurnLimitRejection.parse(status: statusCode, body: body) {'),
         ('drop-preflight-token-guard', 'agent', 'guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) && run.historyTokens(reduced) < run.historyTokens(history) else { throw preflight.stopped(.notReduced) }', 'guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) else { throw preflight.stopped(.notReduced) }'),
         ('allow-outer-replay-after-summary', 'agent', '                            let noReplay = ProviderChatAPINoReplayFailure(underlying: error, exposedOutput: emitted)\n                            throw recovering ? noReplay.recovering(afterTurnRejection: failure != nil, exposedOutput: emitted,\n                                stage: stage, httpStatus: httpStatus(error)) : noReplay', '                            throw error'),
@@ -179,10 +188,86 @@ def build_harness():
     return out
 
 
+def stream_limit_contracts():
+    api = read('Providers/ProviderChatAPI.swift')
+    raw = read('Providers/OpenAI/OpenAIProvider.swift')
+    agent = read('Providers/OpenAI/OpenAIAgentProvider.swift')
+    helper = api.split('enum ProviderStreamLimitRejection {', 1)[1].split('enum ProviderChatAPIError:', 1)[0]
+    bridge = raw.split('    func streamLimitRejection(', 1)[1].split('    func mapError(', 1)[0]
+    return {
+        'sse_actual_payload_bound': '(1...16_384).contains(payloadBytes)' in helper,
+        'sse_reuses_strict_error_evidence': 'ProviderTurnLimitRejection.parseError(error)' in helper and 'ProviderContextCapacityRejection.matchesError(error)' in helper,
+        'sse_not_fake_http400': 'rejection.httpStatus = 200' in helper and 'status: 400' not in helper and 'status: 400' not in bridge,
+        'sse_request_origin_and_active_run': 'allowCapacity: ProviderTurnRun.current != nil' in bridge and 'capacity.originIsCurrent = { await context.validate() }' in bridge,
+        'sse_capacity_exposure_preserved_in_both_wrappers': 'capacity.exposedOutput = capacity.exposedOutput || emitted' in agent and 'failure.exposedOutput = failure.exposedOutput || emitted' in agent,
+        'sse_three_real_consumers': raw.count('self.streamLimitRejection(in: event, payloadBytes: payload.utf8.count, responses: !useChat)') == 1 and all(agent.count('self.provider.streamLimitRejection(in: event, payloadBytes: payload.utf8.count, responses: '+route+')') == 1 for route in ('false','true')),
+        'sse_types_survive_mapping': agent.count('?? (error as? ProviderContextCapacityRejection).map { $0 as Error }') == 2 and '?? (error as? ProviderContextCapacityRejection).map { $0 as Error }' in raw,
+    }
+
+
+def stream_limit_harness():
+    from test_turn_retry_entry_20261212 import declaration
+    api = read('Providers/ProviderChatAPI.swift')
+    engine = read('Providers/ProviderTurnCompaction.swift')
+    capacity = read('Providers/ProviderCapacityRecovery.swift')
+    actual = '\n'.join([declaration(engine, 'struct ProviderTurnLimitRejection:'),
+        declaration(api, 'struct ProviderContextCapacityRejection:'),
+        declaration(capacity, 'enum ProviderCapacityNumbers {'),
+        declaration(api, 'enum ProviderStreamLimitRejection {')])
+    return 'import Foundation\nimport CoreFoundation\n' + actual + r'''
+@MainActor @main struct StreamLimitFixture {
+    static var checks = 0
+    static func check(_ value: Bool) { precondition(value); checks += 1 }
+    static func envelopes(_ error: [String: Any]) -> [[String: Any]] {
+        var top = error; top["type"] = "error"
+        return [["error":error], ["type":"response.failed", "response":["status":"failed", "error":error]], top]
+    }
+    static func main() {
+        let turn: [String: Any] = ["code":"session_turn_limit_exceeded", "message":"current conversation limit", "limit":100]
+        let capacity: [String: Any] = ["code":"context_length_exceeded", "message":"maximum context length is 320000 tokens"]
+        for responses in [false, true] {
+            for event in envelopes(turn) {
+                let error = ProviderStreamLimitRejection.parse(event:event, payloadBytes:256, responses:responses, allowCapacity:true)
+                check(error is ProviderTurnLimitRejection)
+                let parsed = error as! ProviderTurnLimitRejection
+                check(parsed.limit == 100 && parsed.httpStatus == 200 && parsed.responses == responses && !parsed.exposedOutput)
+            }
+            for event in envelopes(capacity) {
+                let error = ProviderStreamLimitRejection.parse(event:event, payloadBytes:256, responses:responses, allowCapacity:true)
+                check((error as? ProviderContextCapacityRejection)?.limitTokens == 320000)
+                check(ProviderStreamLimitRejection.parse(event:event, payloadBytes:256, responses:responses, allowCapacity:false) == nil)
+            }
+            let negatives: [[String: Any]] = [
+                ["error":["code":"insufficient_quota", "message":"100 turns"]],
+                ["error":["code":"rate_limit_exceeded", "message":"100 turns"]],
+                ["error":["code":"output_limit", "message":"max_output_tokens"]],
+                ["error":["type":"invalid_request_error", "message":"this output may reach 100 turns"]],
+                ["error":["message":"100 turns"]],
+                ["type":"response.incomplete", "response":["incomplete_details":["reason":"max_output_tokens"]]],
+                ["type":"response.output_text.delta", "delta":"context_length_exceeded"],
+                ["type":"response.output_text.delta", "error":turn],
+                ["choices":[["delta":["content":"session_turn_limit_exceeded"]]]]
+            ]
+            for event in negatives { check(ProviderStreamLimitRejection.parse(event:event, payloadBytes:256, responses:responses, allowCapacity:true) == nil) }
+        }
+        let body = "{\"error\":{\"code\":\"session_turn_limit_exceeded\",\"limit\":100}}"
+        check(ProviderTurnLimitRejection.parse(status:200, body:body) == nil)
+        check(ProviderTurnLimitRejection.parse(status:400, body:body)?.limit == 100)
+        let capBody = "{\"error\":{\"code\":\"context_length_exceeded\"}}"
+        check(!ProviderContextCapacityRejection.matches(status:200, body:capBody))
+        check(ProviderContextCapacityRejection.matches(status:400, body:capBody))
+        for size in [0,16385,1000000] { check(ProviderStreamLimitRejection.parse(event:["error":turn],payloadBytes:size,responses:true,allowCapacity:true) == nil) }
+        check(ProviderStreamLimitRejection.parse(event:["error":turn],payloadBytes:16384,responses:true,allowCapacity:true) is ProviderTurnLimitRejection)
+        print("STREAM_LIMIT_RECOVERY_PASS checks=\(checks)")
+    }
+}
+'''
+
+
 def validate_receipt(output):
-    # 8 existing checks + 2 ordinary + 3x4 stopped + 3 proactive + 3 tool follow-up.
+    # 28 original checks + 2x3 capacity exposure/budget propagation checks.
     receipts = [line for line in output.splitlines() if line.startswith('TURN_SUMMARY432_PASS')]
-    assert receipts == ['TURN_SUMMARY432_PASS checks=28'], receipts
+    assert receipts == ['TURN_SUMMARY432_PASS checks=34'], receipts
     return receipts[0]
 
 
@@ -192,9 +277,11 @@ def main():
     p.add_argument('--result', type=Path)
     args = p.parse_args()
     c = contracts()
+    c.update(stream_limit_contracts())
     assert all(c.values()), [k for k, v in c.items() if not v]
     m = mutants()
     src = build_harness()
+    stream_src = stream_limit_harness()
     res = {
         'status': 'SOURCE_PASS',
         'native': 'NOTRUN',
@@ -212,6 +299,12 @@ def main():
                 subprocess.run([compiler, '-swift-version', ver, '-parse-as-library', str(sp), '-o', str(bp)], check=True, timeout=180)
                 run = subprocess.run([str(bp)], capture_output=True, text=True, check=True, timeout=120)
                 res.setdefault('native_receipts', {})[ver] = validate_receipt(run.stdout)
+                sp.write_text(stream_src)
+                subprocess.run([compiler, '-swift-version', ver, '-parse-as-library', str(sp), '-o', str(bp)], check=True, timeout=120)
+                stream_run = subprocess.run([str(bp)], capture_output=True, text=True, check=True, timeout=45)
+                assert stream_run.stdout.strip() == 'STREAM_LIMIT_RECOVERY_PASS checks=50', stream_run.stdout
+                res.setdefault('stream_limit_receipts', {})[ver] = stream_run.stdout.strip()
+                sp.write_text(src)
         res['status'] = 'PASS'
         res['native'] = 'PASS'
         rc = 0
