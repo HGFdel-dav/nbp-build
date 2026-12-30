@@ -291,10 +291,25 @@ def reviewed435_workflow(raw):
     if raw.count(bounded_checkout) != 3:
         raise ValueError('bounded main-only checkout configuration missing/duplicate')
     raw = raw.replace(bounded_checkout, b'          fetch-depth: 0')
-    runner_switch = b'    runs-on: macos-15-intel\n    environment: private-build'
-    if raw.count(runner_switch) != 1:
-        raise ValueError('Intel macOS build runner configuration missing/duplicate')
-    raw = raw.replace(runner_switch, b'    runs-on: macos-15\n    environment: private-build', 1)
+    runner = b'    runs-on: macos-15\n    environment: private-build'
+    if raw.count(runner) != 1:
+        raise ValueError('Apple silicon macOS build runner configuration missing/duplicate')
+    # Pin both complete steps, including conditions and timeouts. The historical
+    # inverse must not erase a moved guard, changed commands or adjacent steps.
+    steps = (
+        (b'Check Apple silicon build environment', b'Prepare fixed iOS 15.5 SDK for source gate',
+         '378d9e909d4b895a77bdb04817413f7ec435c71412ecde8628d4728052f01dc6', b''),
+        (b'Install build tools', b'Apply bounded iSH hostname copy fix and runtime JIT gate',
+         'a48e4d07d0b34e5c2f0a3c418fd12cd7344b2ec4d430e021aad00b4f75c43326', CURRENT_TOOLS.encode()),
+    )
+    for name, following, digest, previous in steps:
+        start, end = (b'      - name: ' + n + b'\n' for n in (name, following))
+        if raw.count(start) != 1 or raw.count(end) != 1:
+            raise ValueError('Apple silicon build step missing/duplicate')
+        i, j = raw.index(start), raw.index(end)
+        if i >= j or hashlib.sha256(raw[i:j]).hexdigest() != digest:
+            raise ValueError('unreviewed Apple silicon build step: ' + name.decode())
+        raw = raw[:i] + previous + raw[j:]
     source_gate_chunk = b'''          # Runtime JIT must be rooted in the exact TrollStore-gated source patch;\n          # verify the patch recipe before the native iSH build applies it.\n          python3 scripts/test_runtime_jit_integration.py\n          python3 scripts/test_ish_runtime_jit_patch.py --source-only\n'''
     if raw.count(source_gate_chunk) != 1:
         raise ValueError('build438 source JIT gate missing/duplicate')

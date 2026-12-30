@@ -42,8 +42,9 @@ class Wiring(unittest.TestCase):
         checkout['with']['fetch-depth']='0'
         checkout['with'].pop('fetch-tags',None)
         self.assertEqual(prior['jobs']['publish'],publish)
-        self.assertEqual(len(self.steps),len(prior['jobs']['build']['steps'])+6)
+        self.assertEqual(len(self.steps),len(prior['jobs']['build']['steps'])+7)
         names=[s.get('name') for s in self.steps]
+        self.assertEqual(names.count('Check Apple silicon build environment'),1)
         self.assertEqual(names.count('Fetch and verify optional AOJIT image archive'),1)
         self.assertEqual(names.count('Record current-baseline AOJIT images and assemble archive'),1)
     def test_workflow_inverse_rejects_missing_duplicate_and_unrelated_drift(self):
@@ -52,6 +53,21 @@ class Wiring(unittest.TestCase):
                 with self.subTest(kind='missing-or-duplicate'),self.assertRaises(ValueError):inverse.reviewed435_workflow(raw)
         for old,new in [(b'contents: read',b'contents: write'),(b'macos-15',b'macos-14'),(b'cancel-in-progress: false',b'cancel-in-progress: true')]:
             with self.subTest(kind=old),self.assertRaises(ValueError):inverse.reviewed435_workflow(self.raw.replace(old,new,1))
+    def test_apple_host_and_tool_steps_cannot_be_downgraded(self):
+        for old, new in (
+            (b'runs-on: macos-15\n', b'runs-on: macos-15-intel\n'),
+            (b'"$RUNNER_ARCH" == ARM64', b'"$RUNNER_ARCH" == X64'),
+            (b'"$(uname -m)" == arm64', b'true'),
+            (b'Build version 17A400', b'Build version other'),
+            (b'timeout-minutes: 20\n', b'timeout-minutes: 360\n'),
+            (b'brew install --dry-run', b'brew install'),
+            (b'would build from source', b'ignored'),
+            (b'brew install --force-bottle', b'brew install'),
+        ):
+            self.assertEqual(self.raw.count(old), 1)
+            with self.subTest(mutation=old), self.assertRaises(ValueError):
+                inverse.reviewed435_workflow(self.raw.replace(old, new, 1))
+
     def test_parity_checks_are_mandatory_once_and_in_order(self):
         rows = [('          ' + c + '\n').encode() for c in inverse.PARITY_GATES_438]
         for i, row in enumerate(rows):

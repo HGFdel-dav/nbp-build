@@ -18,7 +18,7 @@ class Workflow(unittest.TestCase):
     def test_one_public_workflow_and_one_compiler(self):
         self.assertEqual(set(self.w['on']),{'workflow_dispatch'})
         self.assertEqual(set(self.jobs),{'preflight-linux','build','publish'})
-        self.assertEqual(self.jobs['build']['runs-on'],'macos-15-intel')
+        self.assertEqual(self.jobs['build']['runs-on'],'macos-15')
         self.assertEqual(self.text.count('CODE_SIGNING_ALLOWED=NO'),1)
         self.assertFalse((ROOT/'.github/workflows/openminis-cloud-release.yml').exists())
         self.assertTrue((ROOT/'.github/archived-workflows/openminis-cloud-release.yml.disabled').is_file())
@@ -26,6 +26,27 @@ class Workflow(unittest.TestCase):
             self.assertIn("github.repository == 'HGFdel-dav/nbp-build'",self.jobs[name]['if'])
             self.assertIn("github.ref == 'refs/heads/main'",self.jobs[name]['if'])
         self.assertIn("github.repository_id == '1485508175'",self.jobs['publish']['if'])
+    def test_build_requires_native_apple_tools_before_expensive_steps(self):
+        names = [s.get('name') for s in self.steps]
+        check = names.index('Check Apple silicon build environment')
+        tools = names.index('Install build tools')
+        self.assertEqual(self.jobs['build']['timeout-minutes'], '360')
+        self.assertEqual(check, names.index('Select pinned App Xcode 26.0.1') + 1)
+        self.assertLess(check, names.index('Prepare fixed iOS 15.5 SDK for source gate'))
+        self.assertLess(check, names.index('Verify fixed source (never fetch or re-port upstream)'))
+        self.assertLess(check, tools)
+        self.assertLess(tools, names.index('Build native libraries'))
+        for index, minutes in ((check, '5'), (tools, '20')):
+            step = self.steps[index]
+            self.assertEqual(step['if'], "env.APP_MODE == 'build'")
+            self.assertEqual(step['timeout-minutes'], minutes)
+            self.assertEqual(step['shell'], 'bash')
+            self.assertNotIn('continue-on-error', step)
+        body = self.steps[tools]['run']
+        self.assertIn('tools=(meson ninja pkg-config nasm llvm lld libarchive ccache openssl@3)', body)
+        self.assertLess(body.index('brew install --dry-run'), body.index('would build from source'))
+        self.assertLess(body.index('would build from source'), body.index('brew install --force-bottle'))
+
     def test_build_is_readonly_publish_has_own_scoped_token_only(self):
         self.assertEqual(self.w['permissions'],{'contents':'read','actions':'read'})
         self.assertNotIn('permissions',self.jobs['build'])
