@@ -246,6 +246,8 @@ def project_build438_to_api_layer(path, text):
 
 def project_build438_to_pre_api437(path, text):
     """Undo reviewed 438 overlays before matching the frozen 437 API layer."""
+    from test_error_preservation432_ordinary_projection_20261225 import project_unified_recovery438
+    text = project_unified_recovery438(path, text)
     # OpenAIAgentProvider's API-layer inverse is itself the exact 437 candidate;
     # applying the parallel resume projection first would select a different
     # reviewed overlay that does not belong to this historical check.

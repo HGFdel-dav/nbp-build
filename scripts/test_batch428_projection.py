@@ -91,6 +91,8 @@ def main():
  assert project_capacity_declaration(update['before'])==row['before']
  assert project_capacity_declaration(update['after'])==row['before']
  live=(ROOT/update['path']).read_bytes().decode('utf-8')
+ from test_error_preservation432_ordinary_projection_20261225 import project_unified_recovery438
+ live=project_unified_recovery438(update['path'],live)
  assert live.count(update['after'])==1,'missing or repeated reviewed capacity declaration'
  for target in (update['before'],update['after']):
   for changed in (target+'\n// extra',target+' ',target.replace('context','context ',1),target+target,target.replace('\n','\r\n')):
