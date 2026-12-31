@@ -19,6 +19,17 @@ else:
     current=(source/patch.REL).read_bytes()
     assert current==expected,'worktree does not contain exact patched runtime JIT source'
 s=expected.decode()
+# Check the generated translation unit, not the order of Python templates.
+entry=s.index('int jit_control(const char *cmd, size_t len) {')
+for name, declaration in (
+    ('runtime_jit_ready', 'static _Atomic bool runtime_jit_ready;'),
+    ('runtime_jit_request', 'static _Atomic bool runtime_jit_request;'),
+    ('runtime_jit_error', 'static _Atomic int runtime_jit_error;'),
+    ('process_is_debugged', 'static bool process_is_debugged(void);'),
+):
+    assert s.count('\n'+declaration+'\n')==1, 'missing or duplicate declaration: '+name
+    assert s.index(name)==s.index(declaration)+declaration.index(name)<entry, 'use before declaration: '+name
+assert s.count('\nstatic bool process_is_debugged(void) {\n')==1
 assert s.index('if (debugged && !runtime_jit_force_aot) have_region = dual ? map_dual() : map_jit();') < s.index('bool have_images = aot_nregistered > 0;')
 assert 'if (!process_is_debugged()) return -2;' in s
 assert 'atomic_store_explicit(&aot_only, false, memory_order_release);' in s

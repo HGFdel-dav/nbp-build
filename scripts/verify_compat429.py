@@ -16,6 +16,40 @@ PINS={
 def need(ok,reason):
     if not ok: raise ValueError(reason)
 
+# The 438 JIT and DNS additions were reviewed at 6846ae23. Check each
+# entire live file before undoing only that delta in memory for PINS.
+# Ranges are inclusive, 1-based in the reviewed file. No permission file
+# is projected. The original 427 hashes remain mandatory for all paths.
+AOT_ONLY = b'            -Djit_emit=false\n'
+AOT_COMMENT = (b'    // Apply the persisted AOT-only preference before the first guest process\n'
+               b'    // can be started. The pinned engine is built with jit_emit=false, so this\n'
+               b'    // only enables/disables already linked images; it never maps JIT memory.\n')
+REVIEWED_438 = {
+    'deps/build_ish.sh': (
+        'b6b01e8adf70d0f5c0deaf1b971050ab7c396a9feea11e473b6cc4e0b129a18c',
+        [(124,128,b''), (227,227,AOT_ONLY), (236,236,AOT_ONLY)]),
+    'src/ios/Views/Rootfs/RootfsManagementView.swift': (
+        '4121ebb5858808b917cdb469a798220c9a170c1f0dd224a086735fbcbb41f97a',
+        [(72,72,b''), (76,77,b''), (325,419,b'')]),
+    'src/ios/iSH/ISHKernel.h': (
+        '8338a30368d55ecda688940d7e2eef664254c8532b41086594d81b8ed2592cd6',
+        [(33,40,b'')]),
+    'src/ios/iSH/ISHKernel.m': (
+        '6666b09586f09755907b43478faee933baaec4cfa2d5a5aae453d6239bc7127e',
+        [(10,10,b''), (83,89,b''), (594,595,b''), (710,735,b''),
+         (909,913,AOT_COMMENT), (1053,1072,b'')]),
+}
+
+def check_source(name, raw):
+    if name in REVIEWED_438:
+        live, edits = REVIEWED_438[name]
+        need(hashlib.sha256(raw).hexdigest()==live, name+' differs from reviewed 438')
+        lines = raw.splitlines(keepends=True)
+        for first,last,original in reversed(edits):
+            lines[first-1:last] = [original]
+        raw = b''.join(lines)
+    need(hashlib.sha256(raw).hexdigest()==PINS[name], name+' differs from 427')
+
 def check_permissions(actual):
     baseline=plistlib.loads((ROOT/'src/ios/Minis.entitlements').read_bytes())
     need('dynamic-codesigning' not in actual, 'unexpected runtime signing permission')
@@ -29,8 +63,8 @@ def check_app_identity(info):
 
 def main():
     need(len(sys.argv) in (1,2),'usage: verify_compat429.py [signed app]')
-    for name,expected in PINS.items():
-        need(hashlib.sha256((ROOT/name).read_bytes()).hexdigest()==expected,name+' differs from 427')
+    for name in PINS:
+        check_source(name, (ROOT/name).read_bytes())
     for name in ['src/ios/iSH/ISHAcceleration.inc','src/ios/iSH/ISHAccelerationPolicy.h',
                  'deps/acceleration-lock.json','deps/patches/ish-runtime-startup.patch']:
         need(not (ROOT/name).exists(),name+' must not be present')

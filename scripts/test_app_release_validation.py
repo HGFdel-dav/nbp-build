@@ -34,6 +34,23 @@ class Tests(unittest.TestCase):
    with self.subTest(build=value),self.assertRaises(ValueError):
     compat.check_app_identity(dict(valid,MinisBuildNumber=value))
   with self.assertRaises(ValueError):compat.check_app_identity(dict(valid,CFBundleIdentifier='different.app'))
+ def test_terminal_source_requires_both_438_delta_and_old_pins(self):
+  import verify_compat429 as compat
+  from unittest.mock import patch
+  self.assertEqual(set(compat.PINS)-set(compat.REVIEWED_438), {'src/ios/Minis.entitlements'})
+  self.assertEqual(len(compat.REVIEWED_438),4)
+  for name in compat.PINS:
+   raw=(R/name).read_bytes()
+   with self.subTest(path=name):
+    compat.check_source(name,raw)
+    with self.assertRaises(ValueError):compat.check_source(name,raw+b' ')
+    with patch.dict(compat.PINS,{name:'0'*64}),self.assertRaises(ValueError):
+     compat.check_source(name,raw)
+    if name in compat.REVIEWED_438:
+     lines=raw.splitlines(keepends=True)
+     for first,_,_ in compat.REVIEWED_438[name][1]:
+      altered=lines.copy();altered[first-1]=b' '+altered[first-1]
+      with self.assertRaises(ValueError):compat.check_source(name,b''.join(altered))
  def test_publisher_and_resume_cannot_run_on_candidate(self):
   for action in ['prepare','publish','resume']:
    e={k:v for k,v in os.environ.items() if not k.startswith(('GITHUB','GH_TOKEN'))}

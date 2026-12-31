@@ -32,8 +32,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="${1:-${RUNNER_TEMP:-$ROOT/.tmp}/aojit}"
 ISH="$ROOT/deps/ish"
-SUITE="$ISH/benchmark/aojit"
-RECORD="$ISH/tools/jit_aot/record.sh"
 OUT="$ROOT/deps/aot"
 LOGS="$WORK/logs"
 MINIROOTFS=alpine-minirootfs-3.21.0-aarch64.tar.gz
@@ -102,18 +100,40 @@ ISH_COMMIT="$(git -C "$ISH" rev-parse HEAD)"
 [ "$ISH_COMMIT" = "$EXPECTED_ISH_COMMIT" ] || die "unexpected recorder engine commit: $ISH_COMMIT"
 python3 "$ROOT/scripts/patch_ish_uname.py" --apply "$ISH"
 python3 "$ROOT/scripts/patch_ish_uname.py" --verify "$ISH"
-# The app workflow applies this exact bounded source adjustment before it
-# builds the App's iSH library. Permit that single verified tracked delta plus
-# only the two expected ignored native build output trees.
+# The CLI recorder needs the upstream engine, not the App's runtime gate.
+# Reject unexpected deltas in the original tree *before* isolating the CLI.
+APP_JIT=0
 ISH_DIRTY="$(git -C "$ISH" status --porcelain --untracked-files=all)"
 if [ -n "$ISH_DIRTY" ]; then
     while IFS= read -r status_line; do
         case "$status_line" in
             " M kernel/uname.c"|"?? build-ios/"*|"?? build-native/"*) ;;
+            " M asbestos/guest-arm64/jit.c")
+                python3 "$ROOT/scripts/patch_ish_runtime_jit.py" --verify "$ISH"
+                APP_JIT=1 ;;
             *) die 'recorder engine has source changes or unexpected untracked files' ;;
         esac
     done <<< "$ISH_DIRTY"
 fi
+RECORDER_TREE=
+if [ "$APP_JIT" = 1 ]; then
+    # Both Meson builds and all workloads must use the same pinned CLI.
+    # Never restore or rewrite the App checkout, even on cancellation.
+    mkdir -p "$WORK"
+    RECORDER_TREE="$(mktemp -d "$WORK/recorder-ish.XXXXXXXX")"
+    trap 'rm -rf -- "$RECORDER_TREE"' EXIT
+    git clone --quiet --local --no-hardlinks --no-checkout -- "$ISH" "$RECORDER_TREE"
+    ISH="$RECORDER_TREE"
+    git -C "$ISH" checkout --quiet --detach "$EXPECTED_ISH_COMMIT"
+    python3 "$ROOT/scripts/patch_ish_uname.py" --apply "$ISH"
+    python3 "$ROOT/scripts/patch_ish_uname.py" --verify "$ISH"
+    RECORDER_DIRTY="$(git -C "$ISH" status --porcelain --untracked-files=all)"
+    [ "$RECORDER_DIRTY" = ' M kernel/uname.c' ] || die 'unexpected isolated recorder source delta'
+fi
+git -C "$ISH" diff --quiet "$EXPECTED_ISH_COMMIT" -- asbestos/guest-arm64/jit.c \
+    || die 'recorder must use the pinned upstream jit.c'
+SUITE="$ISH/benchmark/aojit"
+RECORD="$ISH/tools/jit_aot/record.sh"
 
 # Host PATH for record.sh and gen.py (the python3 with tqdm first). ish copies
 # its environment into the guest (about 4 KB at most), so every ish runs with
@@ -140,6 +160,7 @@ cleanup() {
         kill -9 "$SSHD_PID" 2> /dev/null || true
     fi
     if mount | grep -q " on $VOL "; then hdiutil detach "$VOL" -force > /dev/null 2>&1 || true; fi
+    if [ -n "$RECORDER_TREE" ]; then rm -rf -- "$RECORDER_TREE"; fi
     # Never leave a buildable-looking archive behind when a later gate fails.
     if [ "$rc" -ne 0 ]; then rm -f "$ROOT/deps/libs/libish_aot.a"; fi
     exit "$rc"

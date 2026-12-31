@@ -54,9 +54,6 @@ static void jit_init(void) {
 }'''
 NEW_INIT='''static pthread_once_t init_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t runtime_jit_lock = PTHREAD_MUTEX_INITIALIZER;
-static _Atomic bool runtime_jit_ready;
-static _Atomic bool runtime_jit_request;
-static _Atomic int runtime_jit_error;
 static bool runtime_jit_force_aot;
 
 static bool process_is_debugged(void) {
@@ -153,7 +150,12 @@ OLD_CTL='''int jit_control(const char *cmd, size_t len) {
     }
     return -1;
 }'''
-NEW_CTL='''int jit_control(const char *cmd, size_t len) {
+NEW_CTL='''static _Atomic bool runtime_jit_ready;
+static _Atomic bool runtime_jit_request;
+static _Atomic int runtime_jit_error;
+static bool process_is_debugged(void);
+
+int jit_control(const char *cmd, size_t len) {
     while (len && (cmd[len - 1] == '\\n' || cmd[len - 1] == ' ')) len--;
     if (len == 10 && !memcmp(cmd, "runtime-on", 10)) {
         if (!process_is_debugged()) return -2;
