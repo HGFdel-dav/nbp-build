@@ -1549,7 +1549,7 @@
 		MANUAL0011 /* MinisManual.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Platform/MinisManual.swift"; sourceTree = "<group>"; };
 		MANUAL0012 /* MinisManualPayload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Platform/MinisManualPayload.swift"; sourceTree = "<group>"; };
 		SPEEDTIER0011 /* SpeedTier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeedTier.swift; sourceTree = "<group>"; };
-		SPEEDTIER0021 /* SpeedTier+Display.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeedTier+Display.swift; sourceTree = "<group>"; };
+		SPEEDTIER0021 /* SpeedTier+Display.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SpeedTier+Display.swift"; sourceTree = "<group>"; };
 		ALWAYS0011 /* AlwaysOnController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlwaysOnController.swift; sourceTree = "<group>"; };
 		ALWAYS0021 /* AlwaysOnOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlwaysOnOverlay.swift; sourceTree = "<group>"; };
 		ALWAYS0031 /* UserActivityMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserActivityMonitor.swift; sourceTree = "<group>"; };

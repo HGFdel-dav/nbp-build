@@ -2,6 +2,9 @@
 """Integrated build438 source-wiring contract. Static only; not an Apple build."""
 from pathlib import Path
 import json
+import re
+import subprocess
+import sys
 
 R = Path(__file__).resolve().parents[1]
 I = R / 'src/ios'
@@ -10,7 +13,30 @@ def has(p, *needles):
     s = read(p)
     return all(n in s for n in needles)
 
-pbx = read('src/ios/Minis.xcodeproj/project.pbxproj')
+def project_paths(text):
+    # OpenStep accepts '+' in comments and quoted strings, not bare path values.
+    # Keep strings intact so examples in shell scripts cannot look like fields.
+    token = r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|[A-Za-z0-9_$/:.-]+|\S'
+    parts = [m for m in re.finditer(token, text, re.S) if not m[0].startswith(('//', '/*'))]
+    paths = []
+    for i, key in enumerate(parts[:-1]):
+        if key[0] not in ('path', '"path"') or parts[i + 1][0] != '=':
+            continue
+        if (i + 3 >= len(parts) or parts[i + 3][0] != ';' or
+                not re.fullmatch(r'"(?:\\.|[^"\\])*"|[A-Za-z0-9_$/:.-]+', parts[i + 2][0], re.S)):
+            line = text.count('\n', 0, key.start()) + 1
+            raise ValueError(f'project.pbxproj:{line}: invalid path; quote special characters')
+        paths.append(parts[i + 2][0])
+    return paths
+
+pbx_file = I / 'Minis.xcodeproj/project.pbxproj'
+pbx = pbx_file.read_text()
+paths = project_paths(pbx)
+if paths.count('"SpeedTier+Display.swift"') != 1:
+    raise ValueError('Expected one quoted SpeedTier+Display.swift path')
+if sys.platform == 'darwin':
+    subprocess.run(['/usr/bin/plutil', '-lint', str(pbx_file)], check=True)
+print(f'PASS OpenStep project path preflight ({len(paths)} paths)')
 workflow = read('.github/workflows/openminis-app.yml')
 APP_FEATURE_SWIFT = [
     'src/ios/Agent/Chat/BackgroundTaskNotificationOutcome.swift',
@@ -44,7 +70,7 @@ core_start = vm_source.find('private func runAgentLoopCore(')
 run_core = vm_source[core_start:] if core_start >= 0 else ''
 footer_typing = between(footer_source, 'if showsTypingIndicator {', '// Inline error')
 checks = {
-    'build438 repair commit is a fresh overlay above the published candidate': manifest['build'] == 438 and manifest['parent'] == 'e8f60f254c53845000b824ad8be5df34d170ea45' and len(manifest['files']) == 4681 and all(path in manifest['files'] and (R / path).is_file() for path in ('scripts/test_search_parity_20261227.py', 'scripts/test_provider_templates_20261227.py', 'scripts/test_subscription_quota_20261227.py', 'scripts/test_subagent_budget_clock_20261226.py')) and 'scripts/test_startup_parity_20261227.py' in manifest['files'] and (R / 'scripts/test_startup_parity_20261227.py').is_file(),
+    'build438 repair commit is a fresh overlay above the published candidate': manifest['build'] == 438 and manifest['parent'] == 'ecb8a122bca5944353f6ebbe29fbe377b8da0546' and len(manifest['files']) == 4681 and all(path in manifest['files'] and (R / path).is_file() for path in ('scripts/test_search_parity_20261227.py', 'scripts/test_provider_templates_20261227.py', 'scripts/test_subscription_quota_20261227.py', 'scripts/test_subagent_budget_clock_20261226.py')) and 'scripts/test_startup_parity_20261227.py' in manifest['files'] and (R / 'scripts/test_startup_parity_20261227.py').is_file(),
     'headless source, page tests and both config surfaces reach the source gate': all(
         path in manifest['files'] and (R / path).is_file() for path in (
             'scripts/test_browser_headless_ui_20261226.js', 'scripts/test_config_readable_summary_20261226.py',
