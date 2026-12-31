@@ -910,7 +910,7 @@ static void handle_process_exit(struct task *task, int code) {
     // Runtime JIT is compiled in separately; TrollStore's CS_DEBUGGED state
     // is checked by the status UI and the engine falls back to AOJIT/gadgets
     // if executable memory cannot be established.
-    if ([self isRuntimeJITProcessDebugged]) (void)[ISHKernel refreshRuntimeJIT];
+    if ([ISHKernel isRuntimeJITProcessDebugged]) (void)[ISHKernel refreshRuntimeJIT];
     [ISHKernel applyAOJIT];
 
     // 5. Bind-mount and configure DNS

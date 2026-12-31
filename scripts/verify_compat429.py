@@ -20,6 +20,8 @@ def need(ok,reason):
 # entire live file before undoing only that delta in memory for PINS.
 # Ranges are inclusive, 1-based in the reviewed file. No permission file
 # is projected. The original 427 hashes remain mandatory for all paths.
+# ISHKernel.m's live hash also binds the single boot class-receiver repair;
+# its historical 427 projection and every permission pin stay unchanged.
 AOT_ONLY = b'            -Djit_emit=false\n'
 AOT_COMMENT = (b'    // Apply the persisted AOT-only preference before the first guest process\n'
                b'    // can be started. The pinned engine is built with jit_emit=false, so this\n'
@@ -35,7 +37,7 @@ REVIEWED_438 = {
         '8338a30368d55ecda688940d7e2eef664254c8532b41086594d81b8ed2592cd6',
         [(33,40,b'')]),
     'src/ios/iSH/ISHKernel.m': (
-        '6666b09586f09755907b43478faee933baaec4cfa2d5a5aae453d6239bc7127e',
+        '783ed627ca07effc69003743bc0b45dbcfb91d22e26145d249a3afff7a7925f6',
         [(10,10,b''), (83,89,b''), (594,595,b''), (710,735,b''),
          (909,913,AOT_COMMENT), (1053,1072,b'')]),
 }
