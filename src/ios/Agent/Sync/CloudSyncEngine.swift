@@ -462,7 +462,7 @@ final class CloudSyncEngine: ObservableObject {
             self.stateSerialization = try JSONDecoder().decode(
                 CKSyncEngine.State.Serialization.self, from: Data(contentsOf: stateURL))
         } catch {
-            if !FileManager.default.isProtectedDataAvailable {
+            if !EnvVarStore.protectedDataAvailable() {
                 protectedDataWaitingForUnlock = true
                 logger.warning("[CloudSync] protected state unreadable before first unlock; waiting to reload")
             } else if FileManager.default.fileExists(atPath: stateURL.path) {

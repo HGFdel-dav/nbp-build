@@ -157,7 +157,7 @@ struct EnvironmentVariablesView: View {
                 highlightEnabled: highlightEnabledFor == entry.id,
                 onSave: { key, value, note, enabled in
                     store.update(id: entry.id, key: key, value: value, note: note)
-                    if let enabled { store.setEnabled(id: entry.id, enabled) }
+                    if let enabled { store.setEnabled(id: entry.id, enabled: enabled) }
                 },
                 onDelete: {
                     store.delete(id: entry.id)

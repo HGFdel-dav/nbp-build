@@ -417,8 +417,8 @@ private struct ChatSharePreviewSheet: View {
     /// [T-share-opts-not-remembered] Not remembered, like width / tables / appearance:
     /// every share starts with the title shown.
     @State private var hideHeader = false
-    /// Not remembered: tables start as in the chat, and the width at the device's own
-    /// ([T-share-opts-not-remembered] iPad width on iPad / Mac, phone width on iPhone).
+    /// Not remembered: tables start as in the chat, and the window's size class
+    /// sets the initial width. Both can be changed for this export.
     @State private var wideLayout = ChatShareDefaults.wideLayoutForDevice
     @State private var adaptiveTables = false
     /// nil = follow the app's current appearance; set once the user picks one.
@@ -940,11 +940,12 @@ private struct ChatShareFormatSwitch: View {
 
 /// [T-share-opts-not-remembered] Starting values of the share preview's options that
 /// depend on the device. Nothing here is stored.
+@MainActor
 enum ChatShareDefaults {
     /// A regular-width window (iPad, Mac, iPhone Duo's inner screen) starts
     /// at iPad width, a compact one at phone width. [UI-261024-01] By the
     /// window's size class, not the device idiom.
     static var wideLayoutForDevice: Bool {
-        SceneMetrics.isRegularWidth
+        ChatExportRenderer.shareScene?.traitCollection.horizontalSizeClass == .regular
     }
 }

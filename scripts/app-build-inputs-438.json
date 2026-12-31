@@ -9858,7 +9858,7 @@
       "mode": "100644"
     },
     "scripts/composer_takeover436_projection.py": {
-      "git_blob": "2eee08b0e84c9d878f9cec01031f2bb43f503b4c",
+      "git_blob": "84f91917cea004bf1e533e74312601a42f71c322",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11677,6 +11677,11 @@
       "kind": "blob",
       "mode": "100644"
     },
+    "scripts/swift438_compile_projection.py": {
+      "git_blob": "83b5b7284fa774e459ef3af0a01cc5ea30fffade",
+      "kind": "blob",
+      "mode": "100644"
+    },
     "scripts/symbolicate_hang.py": {
       "git_blob": "7140d424b948864839ab423b4645099b59c13244",
       "kind": "blob",
@@ -11743,7 +11748,7 @@
       "mode": "100644"
     },
     "scripts/test_appstore115_lowrisk_160651.py": {
-      "git_blob": "a0941d363859c69352dd7e74e6a167da6b0e397f",
+      "git_blob": "f3514ac4cd65938887239d94b9def3fc630dcb0f",
       "kind": "blob",
       "mode": "100644"
     },
@@ -11853,7 +11858,7 @@
       "mode": "100644"
     },
     "scripts/test_build438_integrated_contract_20261225.py": {
-      "git_blob": "dd9720b56a1498a9909fe8013ba1fb280f25d89a",
+      "git_blob": "fb744da267599248c4dc21792bd89828af397ad7",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12053,7 +12058,7 @@
       "mode": "100644"
     },
     "scripts/test_completion_projection_20261215.py": {
-      "git_blob": "5d6b2edb51c50f53fbf4974371e419b60735eb27",
+      "git_blob": "c44aec45f09d9346f42bbcef8685a5d78d810832",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12118,7 +12123,7 @@
       "mode": "100644"
     },
     "scripts/test_envvar_deeplink_edit_20261225.py": {
-      "git_blob": "dd245e2606f32e5493227e7195782576b358c893",
+      "git_blob": "696cfe75784511b825d3a4470e1199871dee6018",
       "kind": "blob",
       "mode": "100644"
     },
@@ -12143,7 +12148,7 @@
       "mode": "100644"
     },
     "scripts/test_error_preservation432_ordinary_projection_20261225.py": {
-      "git_blob": "3b42c039b93deef6214fd7ca334f23932b3b6c77",
+      "git_blob": "d06cb27bea46964214b5f590d32c6e6e78837151",
       "kind": "blob",
       "mode": "100644"
     },
@@ -17363,7 +17368,7 @@
       "mode": "100644"
     },
     "src/ios/Agent/Background/BackgroundKeepAliveManager.swift": {
-      "git_blob": "885e243fe38d83278b629486597a0d801573d78d",
+      "git_blob": "3b7be0afcc11a6c75f6632531705727347f0383b",
       "kind": "blob",
       "mode": "100644"
     },
@@ -17763,7 +17768,7 @@
       "mode": "100644"
     },
     "src/ios/Agent/Chat/AIChatViewModel.swift": {
-      "git_blob": "82d91c46bdcd807e36d7ccfd2176e34a068ffaa8",
+      "git_blob": "a162ffd0cc9e985e084daec1d0a9e6754879bb9c",
       "kind": "blob",
       "mode": "100755"
     },
@@ -17953,7 +17958,7 @@
       "mode": "100644"
     },
     "src/ios/Agent/ISH/ISHExecutionCoordinator.swift": {
-      "git_blob": "b7946f9d53cdc964d0f0216cdb7e53080b8607ea",
+      "git_blob": "3e7b3108db71d6ef879df7bba11ae65d23aa798b",
       "kind": "blob",
       "mode": "100644"
     },
@@ -18043,7 +18048,7 @@
       "mode": "100644"
     },
     "src/ios/Agent/Jobs/AgentJobRegistry.swift": {
-      "git_blob": "f3fb0955405e7af12aec328d752a5416a9859417",
+      "git_blob": "0a1aae5bf14ee7b4ee3bee8514ae9dc114491d2d",
       "kind": "blob",
       "mode": "100644"
     },
@@ -18103,7 +18108,7 @@
       "mode": "100644"
     },
     "src/ios/Agent/MessageList/CollectionViewMessageListV3.swift": {
-      "git_blob": "1983c0bee22a05f2e3945bedeab9ada954eea8d3",
+      "git_blob": "94d82e2c18215cb1dbb3e8a2d230569b107e8ff3",
       "kind": "blob",
       "mode": "100755"
     },
@@ -18238,7 +18243,7 @@
       "mode": "100644"
     },
     "src/ios/Agent/Sync/CloudSyncEngine.swift": {
-      "git_blob": "680bac9aaaca6a76c0ac3c2a8baf6706c4415cf4",
+      "git_blob": "10a9966018a86c8aa8bf84bc45d1ef3de8f5db13",
       "kind": "blob",
       "mode": "100644"
     },
@@ -21023,7 +21028,7 @@
       "mode": "100644"
     },
     "src/ios/Providers/OpenAI/OpenAIModelsAPI.swift": {
-      "git_blob": "7cc92d0412272b0bec2c4797c1d68b9fae1346b0",
+      "git_blob": "f3b10f1260668cb96efd890c99438b7f7efde0c9",
       "kind": "blob",
       "mode": "100644"
     },
@@ -21268,7 +21273,7 @@
       "mode": "100644"
     },
     "src/ios/Providers/Voice/VoiceInputModels.swift": {
-      "git_blob": "e21e5fbae7dc7be01d80037a04b1e542ed83a8e8",
+      "git_blob": "7c6c630a7c923722bdda6b7e3341869c726e6575",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22083,7 +22088,7 @@
       "mode": "100644"
     },
     "src/ios/Shared/Platform/MinisManual.swift": {
-      "git_blob": "553f95e4c1925fe335e251b00ef1c42373b36497",
+      "git_blob": "bd4b676d8f23ca2a4bb1e47a38963a5d416516df",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22348,7 +22353,7 @@
       "mode": "100644"
     },
     "src/ios/Views/Chat/AIChatView.swift": {
-      "git_blob": "6db4c869f8bd21ec7fdc8af38b2a050bedb8873c",
+      "git_blob": "ed3900db5eb0940cbfe13d7e6220fdd83aad754a",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22358,7 +22363,7 @@
       "mode": "100644"
     },
     "src/ios/Views/Chat/AlwaysOnOverlay.swift": {
-      "git_blob": "9043cad7618fd80cb6b30dbce0e3bcb0ff0d1746",
+      "git_blob": "846c1c39a720f9663540844c5637aec53cac5ea1",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22383,7 +22388,7 @@
       "mode": "100644"
     },
     "src/ios/Views/Chat/ChatExportRenderer.swift": {
-      "git_blob": "bd6e9e441417f92d1f130d5ca7e0608eb69a1d89",
+      "git_blob": "dca4e88a1a93e6dd6c2eaf2f98f8f60bfb06a145",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22398,7 +22403,7 @@
       "mode": "100644"
     },
     "src/ios/Views/Chat/ChatMessageViews.swift": {
-      "git_blob": "5fdeda4c80b972f75553e70701d6838bbdd1c0a4",
+      "git_blob": "8180f83486436afa98abf76a4eafbf19a1421efd",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22413,7 +22418,7 @@
       "mode": "100644"
     },
     "src/ios/Views/Chat/ChatShareSelectionView.swift": {
-      "git_blob": "065ef06ee9647341c5783e61dd0c775e72ca0df5",
+      "git_blob": "025bfc94034a835495fc7a1008ac153e4ed06d55",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22543,7 +22548,7 @@
       "mode": "100644"
     },
     "src/ios/Views/Chat/ScheduledTaskDetailView.swift": {
-      "git_blob": "eeb2c0f3101f2c30fb25ea0cbd089ee1a77210a8",
+      "git_blob": "f02c9d5dce96581ce851e293d5f2bf8552f82357",
       "kind": "blob",
       "mode": "100644"
     },
@@ -22553,7 +22558,7 @@
       "mode": "100644"
     },
     "src/ios/Views/Chat/SelectableMarkdownView.swift": {
-      "git_blob": "c5b23fe5dd026a54c98ff5e87fedede3929f2305",
+      "git_blob": "db2bef4cfd72d90d65c1047899a30a3b14ddccc0",
       "kind": "blob",
       "mode": "100755"
     },
@@ -22638,7 +22643,7 @@
       "mode": "100644"
     },
     "src/ios/Views/ContentView.swift": {
-      "git_blob": "f56e7d07ebe8f4c3e7a862f46abdd83eefd7b189",
+      "git_blob": "71de9451e12caaafbe9106dcb2839299d90329c8",
       "kind": "blob",
       "mode": "100755"
     },
@@ -22918,7 +22923,7 @@
       "mode": "100644"
     },
     "src/ios/Views/Settings/EnvironmentVariablesView.swift": {
-      "git_blob": "12dda15057405ff6e5f0e822d7c65bd32e4ff71c",
+      "git_blob": "d2779a8990df772a7c02b2049d7b004255a52aa9",
       "kind": "blob",
       "mode": "100644"
     },
@@ -23408,6 +23413,6 @@
       "mode": "100644"
     }
   },
-  "parent": "ecb8a122bca5944353f6ebbe29fbe377b8da0546",
+  "parent": "86d18a05d16c51d375dc9ec43d175479f8461d19",
   "schema": 1
 }

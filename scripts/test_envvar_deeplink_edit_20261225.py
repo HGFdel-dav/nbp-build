@@ -12,7 +12,7 @@ checks={
  "shortcut-provided nonempty value is only prefetched into the editor": "deepLinkValue = pending.value.isEmpty ? nil : pending.value" in deep and "initialValue: deepLinkValue ?? store.value(forKey: entry.key) ?? \"\"" in s,
  "disabled existing variable is explicitly highlighted": "highlightEnabledFor = store.isEnabled(id: existing.id) ? nil : existing.id" in deep and "highlightEnabled: highlightEnabledFor == entry.id" in s and "highlightEnabled && !enabled" in form,
  "user sees actual current Enabled state and can choose whether to change it": "initialEnabled: store.isEnabled(id: entry.id)" in s and "Toggle(AppLocalized(\"Enabled\"), isOn: $enabled)" in form,
- "save updates enabled only when the editor has a real existing-state value": "if let enabled { store.setEnabled(id: entry.id, enabled) }" in s and "initialEnabled == nil ? nil : enabled" in form,
+ "save updates enabled only when the editor has a real existing-state value": "if let enabled { store.setEnabled(id: entry.id, enabled: enabled) }" in s and "initialEnabled == nil ? nil : enabled" in form,
  "Add flow stays enabled by default and does not receive an activation override": "mode: .add" in s and "{ key, value, note, _ in" in s and "enabled = initialEnabled ?? true" in form,
  "deep-link-only draft and highlight state are cleared when edit sheet closes": ".onDisappear {\n                deepLinkValue = nil\n                highlightEnabledFor = nil\n            }" in s,
 }

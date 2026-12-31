@@ -199,7 +199,8 @@ struct ChatShareCellContent: View {
                     if let tableChunks {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(tableChunks.enumerated()), id: \.offset) { _, chunk in
-                                SelectableMarkdownView(markdown: chunk.text)
+                                SelectableMarkdownView(markdown: chunk.text,
+                                                       exportTableWidth: chunk.isTable ? chunk.width : nil)
                                     .frame(width: chunk.width, alignment: .leading)
                             }
                         }
@@ -445,12 +446,30 @@ final class ChatExportRenderer {
 
     static let margin: CGFloat = 8
     static let unitGap: CGFloat = 18
+
+    /// Use the foreground window scene for both preview sizing and offscreen layout.
+    static var shareScene: UIWindowScene? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .filter { !$0.windows.isEmpty }
+        return scenes.first { $0.activationState == .foregroundActive }
+            ?? scenes.first { $0.activationState == .foregroundInactive }
+            ?? scenes.first
+    }
+
     /// The page's content width: the chat list's width on a phone (rows carry their
     /// own 16pt side padding), or a 13-inch iPad's portrait width for the wide layout
     /// (at the 11-inch 834pt a 7-column table still fell into the scrolling plan and
     /// was cut off at the page edge).
     static func rowWidth(wide: Bool) -> CGFloat {
-        wide ? 1024 : min(max(SceneMetrics.bounds.width, 360), 460)
+        if wide { return 1024 }
+        guard let scene = shareScene else { return 390 }
+        let width: CGFloat
+        if #available(iOS 26.0, *) {
+            width = scene.effectiveGeometry.coordinateSpace.bounds.width
+        } else {
+            width = scene.coordinateSpace.bounds.width
+        }
+        return min(max(width, 360), 460)
     }
 
     /// The appearance of the current render and its page colour.
@@ -463,11 +482,7 @@ final class ChatExportRenderer {
 
     init(vm: AIChatViewModel) throws {
         self.vm = vm
-        guard let window = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene })
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow) ?? UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first
+        guard let scene = Self.shareScene, let window = scene.keyWindow ?? scene.windows.first
         else { throw ChatExportError.noWindow }
         // Off to the left of the window: in the hierarchy (so text views and
         // attachments lay out as on screen) but never visible.
@@ -521,8 +536,17 @@ final class ChatExportRenderer {
         return Laid(host: host, size: size, breaks: breaks)
     }
 
+    /// Querying layoutManager on a TextKit 2 view can switch it into compatibility
+    /// mode. UITextView on iOS 15 only uses TextKit 1.
+    private static func usesTextKit1(_ textView: UITextView) -> Bool {
+        if #available(iOS 16.0, *) {
+            return textView.textLayoutManager == nil
+        }
+        return true
+    }
+
     private func collectLineBreaks(in view: UIView, root: UIView, into breaks: inout [CGFloat]) {
-        if let tv = view as? UITextView, tv.textLayoutManager == nil {
+        if let tv = view as? UITextView, Self.usesTextKit1(tv) {
             let lm = tv.layoutManager
             let glyphs = lm.glyphRange(for: tv.textContainer)
             let inset = tv.textContainerInset.top
@@ -810,7 +834,7 @@ final class ChatExportRenderer {
         func isPrivate(_ v: UIView) -> Bool { NSStringFromClass(type(of: v)).hasPrefix("_") }
         func walk(_ v: UIView) {
             guard !v.isHidden, v.alpha > 0.01 else { return }
-            if let tv = v as? UITextView, tv.textLayoutManager == nil {
+            if let tv = v as? UITextView, Self.usesTextKit1(tv) {
                 textViews.append(tv)
                 for sub in tv.subviews where isPrivate(sub) && !sub.isHidden {
                     sub.isHidden = true

@@ -693,6 +693,7 @@ actor ISHExecutionCoordinator {
                         logger.info("MOUNT [\(idx)] symlink already correct, skipping removal")
                     }
                 } else if lstatOk {
+                    let isDir = (lstatBuf.st_mode & S_IFMT) == S_IFDIR
                     if isDir && !readOnly {
                         logger.info("MOUNT [\(idx)] migrating real dir to persistDir")
                         if let enumerator = fm.enumerator(at: hostDir, includingPropertiesForKeys: nil, options: []) {

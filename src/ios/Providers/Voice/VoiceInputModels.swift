@@ -113,9 +113,13 @@ enum VoiceProviderError: LocalizedError {
     /// input unavailable" described neither the cause nor the fix, and read as
     /// an app bug (issue #283).
     case audioSessionPreempted
+    /// The provider returned a vendor-specific error and actionable explanation.
+    case service(String)
 
     var errorDescription: String? {
         switch self {
+        case .service(let msg):
+            return msg
         case .unsupported(let msg):
             return AppLocalized("Unsupported: \(msg)", comment: "Voice provider unsupported capability")
         case .httpError(let code, let body):

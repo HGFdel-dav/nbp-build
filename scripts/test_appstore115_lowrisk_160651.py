@@ -49,7 +49,9 @@ def before_438_additions(text):
 
 
 def before_438_form(text):
-    # Only project the independently tested deep-link form, not its callers.
+    # Check the live call label, then compare with the previous exact form.
+    from swift438_compile_projection import before_compile_fix
+    text = before_compile_fix('src/ios/Views/Settings/EnvironmentVariablesView.swift', text, require_live=True)
     import hashlib
     assert hashlib.sha256(text.encode()).hexdigest() == '555b384a2c63ad9b7b4c894d381ef6e11781edface1fe31ab8b31eb5e24fdb22'
     prior = subprocess.check_output(['git','show','44d5c57c2cb3338a98d54ee8a0cedf802232c784:src/ios/Views/Settings/EnvironmentVariablesView.swift'], cwd=ROOT)

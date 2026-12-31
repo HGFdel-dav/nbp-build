@@ -10,7 +10,9 @@ import subprocess
 # Reuse the same exact-digest/fixed-interval strategy as the completion checks.
 # No diff/whitelist is generated at validation time and no product is changed.
 CHAT_PATH = 'src/ios/Views/Chat/AIChatView.swift'
-CHAT438_SHA = 'e768e4c5607601295856857428e6fc530ed3222b337c34da2bf5499b6f9e3fe6'
+from swift438_compile_projection import before_compile_fix, REPAIRS
+CHAT438_SHA = REPAIRS[CHAT_PATH][0]
+PRE_REPAIR438_SHA = 'e768e4c5607601295856857428e6fc530ed3222b337c34da2bf5499b6f9e3fe6'
 CHAT437_SHA = 'c10ba08bcd9063d1aaf9173909b1f7c9f1528d628eef9c5f7119b371eb9e18f1'
 CHAT437_COMMIT = '5acdcf801bcd2485042601dd50242898aa864f9a'
 CHAT438_REVERSE = (
@@ -59,6 +61,9 @@ def reviewed437_chat(text):
     """
     if hashlib.sha256(text.encode()).hexdigest() != CHAT438_SHA:
         return text
+    text = before_compile_fix(CHAT_PATH, text, require_live=True)
+    if hashlib.sha256(text.encode()).hexdigest() != PRE_REPAIR438_SHA:
+        raise ValueError('pre-repair composer bytes changed')
     raw = subprocess.check_output(['git', 'show', CHAT437_COMMIT + ':' + CHAT_PATH],
                                   cwd=Path(__file__).resolve().parents[1])
     if hashlib.sha256(raw).hexdigest() != CHAT437_SHA:

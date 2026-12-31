@@ -27,7 +27,8 @@ enum MinisManual {
     private static let syncLock = NSLock()
 
     static var hostDir: URL {
-        AppDirectories.library.appendingPathComponent("MinisManual/docs", isDirectory: true)
+        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("MinisManual/docs", isDirectory: true)
     }
 
     /// What `VERSION` holds once synced: the manual's content hash plus the

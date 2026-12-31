@@ -1986,7 +1986,9 @@ struct ContentView: View {
     @State private var pendingFlushRetryCount = 0
 
     var body: some View {
-        GeometryReader { geo in
+        // Give the type checker shorter expressions without adding view nodes
+        // or changing the order of presentation and lifecycle modifiers.
+        let rootLayout = GeometryReader { geo in
             let wide = isIPad && geo.size.width >= compactThreshold
             Group {
                 if wide {
@@ -2018,6 +2020,8 @@ struct ContentView: View {
                 wireFABActions()
             }
         }
+
+        let withQuickActions = rootLayout
         .onReceive(
             NotificationCenter.default.publisher(for: .sessionDidCreate),
             perform: handleSessionCreatedForPendingFolder
@@ -2085,6 +2089,8 @@ struct ContentView: View {
                 flushPendingBackgroundNavigation()
             }
         }
+
+        let withSessionEvents = withQuickActions
         .onReceive(NotificationCenter.default.publisher(for: .sessionDidCreate)) { note in
             if let real = note.object as? String, let draft = note.userInfo?["draftId"] as? String {
                 DispatchQueue.main.async {
@@ -2192,6 +2198,8 @@ struct ContentView: View {
                 switchToSession(sessionId)
             }
         }
+
+        let withToolSheets = withSessionEvents
         .fullScreenCover(isPresented: $showTerminal) {
             NavigationStack {
                 ISHTerminalView(showCloseButton: true)
@@ -2239,6 +2247,8 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .dismissAllImmersivePresentations)) { _ in
             if activeToolSheet != nil { activeToolSheet = nil }
         }
+
+        let withSessionSheets = withToolSheets
         .sheet(item: $sessionToDelete) { session in
             DeleteConfirmSheet(info: $singleDeleteInfo, isLoading: false) {
                 print("[DELETE] onDelete called for session: \(session.id)")
@@ -2280,6 +2290,8 @@ struct ContentView: View {
         .sheet(isPresented: $showExportPreview) {
             ExportPreviewSheet(fileURL: exportFileURL, previewURL: exportPreviewURL, summary: exportSummary)
         }
+
+        let withFolderActions = withSessionSheets
         .sheet(item: $folderPickerRequest, onDismiss: {
             // Mirror the delete sheet's pattern (see the comment near
             // computeDeleteInfo): selection state is reset only after the
@@ -2352,6 +2364,8 @@ struct ContentView: View {
                 }
             }
         ))
+
+        let withExportProgress = withFolderActions
         .overlay {
             if isExporting {
                 ZStack {
@@ -2388,6 +2402,8 @@ struct ContentView: View {
                 .animation(.easeInOut(duration: 0.2), value: isExporting)
             }
         }
+
+        let withStartup = withExportProgress
         .task {
             // Give the empty, non-personal shell a frame; publish folders and
             // visible sessions together, before resolving the launch destination.
@@ -2528,6 +2544,8 @@ struct ContentView: View {
                 refreshSessionList()
             }
         }
+
+        let withNavigation = withStartup
         .onChange(of: selectedSessionId) { newValue in
             if isWideLayout { folderInbox.navigationChanged(to: newValue) }
             // [T-ios-session-switch-attributegraph-race] Hosting-view race
@@ -2709,6 +2727,8 @@ struct ContentView: View {
             }
             fetchAlarmsIfNeeded()
         }
+
+        let withDeepLinks = withNavigation
         .onChange(of: shareCoordinator.hasPendingShare) { hasPending in
             if hasPending {
                 folderInbox.invalidate()
@@ -2794,6 +2814,8 @@ struct ContentView: View {
             selectedSessionId = sid
             deepLink.pendingSessionId = nil
         }
+
+        withDeepLinks
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             if !isWideLayout { sessionNavigation.resume() }
             // [T-notification-tap-deferred-flush] The authoritative release
@@ -3932,7 +3954,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private func recentSectionRows(for list: [ChatSession], useNavigationLinks: Bool) -> some View {
-        recentSection.setListSuppressed(isSearching || isSelecting)
+        let _ = recentSection.setListSuppressed(isSearching || isSelecting)
         let output = recentSectionOutput(for: list)
         Section {
             if !isSelecting, let section = output.section {

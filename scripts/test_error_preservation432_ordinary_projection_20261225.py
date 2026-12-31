@@ -327,10 +327,13 @@ def recovery438_rows():
     return RECOVERY438_ROWS
 
 
+from swift438_compile_projection import before_compile_fix
+
 def before_unified_recovery438(path, text):
     """Strict inverse: unknown, hybrid and already-reverted live files fail."""
     assert path in PATHS, 'unreviewed recovery438 path'
     row = recovery438_rows()[path]
+    text = before_compile_fix(path, text)
     assert digest(text) == row['from_sha256'], 'unreviewed recovery438 source: ' + path
     for after, before in row['hunks']:
         assert after and before and after != before and text.count(after) == 1, 'recovery438 hunk must be unique: ' + path
@@ -342,7 +345,10 @@ def before_unified_recovery438(path, text):
 def project_unified_recovery438(path, text):
     # Older exact intermediate snapshots must still reach the unchanged chain.
     row = recovery438_rows().get(path)
-    if row is None or digest(text) != row['from_sha256']:
+    if row is None:
+        return text
+    text = before_compile_fix(path, text)
+    if digest(text) != row['from_sha256']:
         return text
     return before_unified_recovery438(path, text)
 
@@ -352,10 +358,25 @@ def check_unified_recovery438():
     for path, row in recovery438_rows().items():
         live = (ROOT / path).read_bytes().decode('utf-8')
         prior = subprocess.check_output(['git', 'show', RECOVERY438_PARENT + ':' + path], cwd=ROOT).decode('utf-8')
+        before_compile_fix(path, live, require_live=True)
         assert before_unified_recovery438(path, live) == prior
         assert project_unified_recovery438(path, live) == prior
         assert project_unified_recovery438(path, prior) == prior
         assert project_build438_to_resume_layer(path, live) == project_build438_to_resume_layer(path, prior)
+        # Keep all 76 original mutations against their original input. With the
+        # two compiler fixes applied, reverting just the VM recovery hunk yields
+        # a new hybrid (previously identical to `prior`); reject it separately.
+        if path == VM:
+            (after, before), = row['hunks']
+            hybrid = live.replace(after, before, 1)
+            assert hybrid not in (live, prior)
+            try:
+                before_unified_recovery438(path, hybrid)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError('accepted partial recovery revert')
+            live = before_compile_fix(path, live, require_live=True)
         bads = [prior, '', live + '\n// unauthorized recovery delta\n', live.replace('\n', '\r\n'), live[:-1]]
         for after, before in row['hunks']:
             hunks += 1

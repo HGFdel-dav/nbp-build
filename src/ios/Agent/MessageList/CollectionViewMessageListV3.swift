@@ -2857,16 +2857,16 @@ extension CollectionViewMessageListV3 {
                 .store(in: &subscriptions)
 
             // 5. State changes → bridge updates
-            Publishers.CombineLatest5(
+            let processingState = Publishers.CombineLatest4(
                 vm.$isProcessing, vm.$autoRetryAttempt,
-                vm.$autoRetryCountdown, vm.$canResume, vm.$retryMarkerVisible
+                vm.$autoRetryCountdown, vm.$canResume
             )
-            .removeDuplicates { a, b in
-                a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3 && a.4 == b.4
-            }
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.updateLastCellBridge() }
-            .store(in: &subscriptions)
+            let bridgeState = processingState.combineLatest(vm.$retryMarkerVisible)
+            bridgeState
+                .removeDuplicates { a, b in a.0 == b.0 && a.1 == b.1 }
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.updateLastCellBridge() }
+                .store(in: &subscriptions)
 
 
             // 6. Compact finished → reconfigure all cells to update opacity/divider

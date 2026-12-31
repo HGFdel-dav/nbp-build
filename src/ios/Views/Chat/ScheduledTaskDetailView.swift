@@ -518,7 +518,7 @@ struct ScheduledCallbackTaskDetailView: View {
     private func openSession(_ sessionId: String) {
         dismiss()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            NotificationCenter.default.post(name: .openSessionFromIntent, object: nil,
+            NotificationCenter.default.post(name: Notification.Name("openSessionFromIntent"), object: nil,
                                             userInfo: ["sessionId": sessionId])
         }
     }

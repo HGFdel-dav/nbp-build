@@ -169,10 +169,13 @@ CHAT438 = {
 }
 
 
+from swift438_compile_projection import before_compile_fix
+
 def project_build438_chat(path, text):
     if path not in CHAT438:
         return text
     live_sha, edits = CHAT438[path]
+    text = before_compile_fix(path, text)
     if sha(text) != live_sha:
         return text  # Old, intermediate or invalid input: original gates decide.
     baseline = subprocess.check_output(
@@ -354,7 +357,7 @@ if __name__ == '__main__':
     # The live tree may not silently roll back to an accepted historical input.
     for path, (pinned, edits) in CHAT438.items():
         source = (ROOT / path).read_bytes().decode('utf-8')
-        assert sha(source) == pinned and edits, path
+        assert sha(before_compile_fix(path, source, require_live=True)) == pinned and edits, path
         assert sha(project_completion428(path, source)) == (f428.get(path) or f433[path])['prior_sha256'], path
         for wrong in (source[1:], source + '// extra', source[:40] + source):
             try:

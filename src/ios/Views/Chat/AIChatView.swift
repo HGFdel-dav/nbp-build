@@ -2647,6 +2647,7 @@ _ios15Seg7
             speakEnabled: cached.vm.speakEnabled,
             showEnhancedCacheToggle: cached.vm.showEnhancedCacheToggle,
             enhancedCacheEnabled: cached.vm.enhancedCacheEnabled,
+            showFastModeToggle: activeModelSupportsFastMode,
             speedTier: displayedSpeedTier,
             showUltrafast: activeModelSupportsUltrafast,
             keepAwakeEnabled: AlwaysOnController.shared.visibleEffective,
@@ -6121,6 +6122,7 @@ private struct ChatToolbarKey: Equatable {
     let speakEnabled: Bool
     let showEnhancedCacheToggle: Bool
     let enhancedCacheEnabled: Bool
+    let showFastModeToggle: Bool
     /// [T-codex-speed-tier] The rendered tier and whether this model offers Ultra.
     let speedTier: SpeedTier
     let showUltrafast: Bool
@@ -6179,6 +6181,7 @@ private struct ChatToolbarHost<Leading: View, Title: View, Trailing: View>: View
             if lhs.key.speakEnabled != rhs.key.speakEnabled { diffs.append("speakEnabled") }
             if lhs.key.showEnhancedCacheToggle != rhs.key.showEnhancedCacheToggle { diffs.append("showEnhancedCacheToggle") }
             if lhs.key.enhancedCacheEnabled != rhs.key.enhancedCacheEnabled { diffs.append("enhancedCacheEnabled") }
+            if lhs.key.showFastModeToggle != rhs.key.showFastModeToggle { diffs.append("showFastModeToggle") }
             if lhs.key.showUltrafast != rhs.key.showUltrafast { diffs.append("showUltrafast") }
             if lhs.key.speedTier != rhs.key.speedTier { diffs.append("speedTier") }
             NavbarEvalStats.logger.info("[NavbarEval] host == FALSE diffs=[\(diffs.joined(separator: ","))]")
@@ -6282,6 +6285,7 @@ private struct ChatTrailingMenu: View, Equatable {
             && lhs.speakEnabled == rhs.speakEnabled
             && lhs.showEnhancedCacheToggle == rhs.showEnhancedCacheToggle
             && lhs.enhancedCacheEnabled == rhs.enhancedCacheEnabled
+            && lhs.showFastModeToggle == rhs.showFastModeToggle
             && lhs.showUltrafast == rhs.showUltrafast
             && lhs.speedTier == rhs.speedTier
     }
@@ -6455,6 +6459,7 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
     let speakEnabled: Bool
     let showEnhancedCacheToggle: Bool
     let enhancedCacheEnabled: Bool
+    let showFastModeToggle: Bool
     /// [T-codex-speed-tier] Effective displayed tier and model-specific Ultra gate.
     let speedTier: SpeedTier
     let showUltrafast: Bool
@@ -6495,6 +6500,7 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
         let speakEnabled: Bool
         let showEnhancedCacheToggle: Bool
         let enhancedCacheEnabled: Bool
+        let showFastModeToggle: Bool
         let speedTier: SpeedTier
         let showUltrafast: Bool
     }
@@ -6505,6 +6511,7 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
             memoryEnabled: memoryEnabled, speakEnabled: speakEnabled,
             showEnhancedCacheToggle: showEnhancedCacheToggle,
             enhancedCacheEnabled: enhancedCacheEnabled,
+            showFastModeToggle: showFastModeToggle,
             speedTier: speedTier,
             showUltrafast: showUltrafast)
     }

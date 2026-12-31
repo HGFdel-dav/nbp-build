@@ -1297,7 +1297,8 @@ final class HelperRunLedger {
              "budget_deadline": deadline.timeIntervalSince1970, "from_history": true]
         }
     }
-    private let file = AppDirectories.library.appendingPathComponent("helper-runs-438-v1.json")
+    private let file = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("helper-runs-438-v1.json")
     private var rows: [String: Row] = [:]
     private var pendingRemoval = Set<String>()
     func removeDeletedSession(_ id: String) {

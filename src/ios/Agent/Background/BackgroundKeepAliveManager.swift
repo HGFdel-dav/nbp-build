@@ -1942,6 +1942,7 @@ struct BackgroundInterruptionBanner: View {
 ///     toggling the setting off (or backgrounding) releases the screen
 ///     immediately, so it is a safe conservative bias, not a leak that traps
 ///     the user.
+@MainActor
 final class ForegroundScreenKeepAlive {
     static let shared = ForegroundScreenKeepAlive()
 
@@ -1958,14 +1959,21 @@ final class ForegroundScreenKeepAlive {
         observers.append(nc.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            self?.isForeground = true
-            self?.reconcile()
+            // NotificationCenter delivers synchronously on the specified main queue.
+            guard let self else { return }
+            MainActor.assumeIsolated {
+                self.isForeground = true
+                self.reconcile()
+            }
         })
         observers.append(nc.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            self?.isForeground = false
-            self?.reconcile()
+            guard let self else { return }
+            MainActor.assumeIsolated {
+                self.isForeground = false
+                self.reconcile()
+            }
         })
         reconcile()
     }

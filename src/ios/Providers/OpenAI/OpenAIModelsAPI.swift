@@ -435,7 +435,6 @@ enum OpenAIModelsAPI {
         }
 
         let enriched = ModelsDevAPI.enrichModels(models)
-        let enriched = ModelsDevAPI.enrichModels(models)
         logger.info("Fetched \(modelsArray.count) total models, \(enriched.count) returned (filterOpenAIOnly: \(filterOpenAIOnly))")
         if let first = modelsArray.first,
            let debugData = try? JSONSerialization.data(withJSONObject: first, options: [.prettyPrinted, .sortedKeys]),

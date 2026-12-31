@@ -230,7 +230,19 @@ private struct ContextMenuPreviewSurface: ViewModifier {
     }
 }
 
-/// Preference key carrying the laid-out preview text size up to the platter.
+/// Offscreen layer rendering cannot composite Liquid Glass. The export host
+/// opts into a solid bubble fill without changing live conversations.
+private struct ChatSnapshotRenderingKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var chatSnapshotRendering: Bool {
+        get { self[ChatSnapshotRenderingKey.self] }
+        set { self[ChatSnapshotRenderingKey.self] = newValue }
+    }
+}
+
 /// Background for the user message bubble.
 ///
 /// Two states that must stay tellable apart at a glance:
@@ -252,6 +264,7 @@ private struct ContextMenuPreviewSurface: ViewModifier {
 /// disappear (the FAB regression).
 private struct UserBubbleSurface: ViewModifier {
     let isQueued: Bool
+    @Environment(\.chatSnapshotRendering) private var snapshotRendering
 
     /// Matches `.contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18))`
     /// on the row exactly — including the default (non-`.continuous`) corner
@@ -271,7 +284,7 @@ private struct UserBubbleSurface: ViewModifier {
                         .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
                         .foregroundStyle(ChatColors.secondaryText.opacity(0.5))
                 )
-        } else if #available(iOS 26.0, *) {
+        } else if #available(iOS 26.0, *), !snapshotRendering {
             content.glassEffect(.regular, in: shape)
         } else {
             content.background(shape.fill(ChatColors.userBubble))
@@ -279,6 +292,7 @@ private struct UserBubbleSurface: ViewModifier {
     }
 }
 
+/// Preference key carrying the laid-out preview text size up to the platter.
 private struct PreviewContentSizeKey: PreferenceKey {
     static var defaultValue: CGSize = .zero
     static func reduce(value: inout CGSize, nextValue: () -> CGSize) {

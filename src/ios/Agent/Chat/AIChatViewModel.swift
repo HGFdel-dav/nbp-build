@@ -2972,6 +2972,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         /// Debug JSON-RPC (DEBUG builds only).
         case debugRPC
     }
+    var compactOrigin: CompactOrigin?
     var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     /// Latched only when iOS expires this run's finite grant without an
     /// independently verified background-survival leg; consumed at run end.
@@ -5480,7 +5481,6 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// flagged via `pendingModelSwitch`; the loop swaps to the new model before
     /// its next LLM request. Same rule as Android (ef4a06e4d), which also moves
     /// the switch to the next request rather than the next turn.
-    @MainActor
     @MainActor
     func backgroundWorkSnapshot() -> BackgroundWorkSnapshot {
         guard let sid = sessionId, !isHelper else { return BackgroundWorkSnapshot() }

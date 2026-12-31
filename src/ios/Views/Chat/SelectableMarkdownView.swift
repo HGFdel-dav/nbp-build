@@ -2111,6 +2111,9 @@ final class TableAttachment: NSTextAttachment {
     /// attachmentBounds 与 layoutSubviews 同在主线程。
     nonisolated(unsafe) static var ios15PinnedW: CGFloat = 0
 
+    /// A standalone adaptive table is not in the collection view that set ios15PinnedW.
+    fileprivate var exportTableWidth: CGFloat?
+
     /// Cached layout computed for a given width, reused by both attachmentBounds and makeView.
     private var cachedLayout: TableLayout?
     /// Per-column maximum cell character count at the time `cachedLayout` was
@@ -2152,6 +2155,7 @@ final class TableAttachment: NSTextAttachment {
         var h = Hasher()
         h.combine(alignments)
         h.combine(theme.baseFontSize)
+        if let exportTableWidth { h.combine(exportTableWidth) } // page-capped wrapping is export-only
         for row in rows {
             for cell in row.cells { h.combine(cell.content.plainText) }
             h.combine(0x1E)  // row separator so cell regrouping changes the hash
@@ -2185,6 +2189,29 @@ final class TableAttachment: NSTextAttachment {
         let rowHeights: [CGFloat]
         let tableWidth: CGFloat
         var totalHeight: CGFloat { rowHeights.reduce(0, +) + 2 }
+    }
+
+    /// The single-line widths before the last column expands to fill its container.
+    /// Sharing this measurement keeps adaptive exports in sync with chat layout.
+    private func measuredColumnWidths(maximum: CGFloat = .infinity) -> [CGFloat] {
+        let colCount = alignments.count
+        var columnWidths = [CGFloat](repeating: 80, count: colCount)
+        for (rowIdx, row) in rows.enumerated() {
+            for (colIdx, cell) in row.cells.enumerated() where colIdx < colCount {
+                let text = cell.content.plainText
+                let font: UIFont = rowIdx == 0
+                    ? .systemFont(ofSize: theme.baseFontSize, weight: .semibold)
+                    : .systemFont(ofSize: theme.baseFontSize)
+                let size = (text as NSString).size(withAttributes: [.font: font])
+                let requested = ceil(size.width) + Self.cellPaddingH * 2 + 12
+                columnWidths[colIdx] = min(maximum, max(columnWidths[colIdx], requested))
+            }
+        }
+        return columnWidths
+    }
+
+    func naturalTableWidth() -> CGFloat {
+        measuredColumnWidths().reduce(0, +)
     }
 
     func computeLayout(for width: CGFloat, persist: Bool = true) -> TableLayout {
@@ -2258,8 +2285,6 @@ final class TableAttachment: NSTextAttachment {
         Self.sharedLayoutMisses &+= 1
 
         let colCount = alignments.count
-        var columnWidths = [CGFloat](repeating: 80, count: colCount)
-
         // [TableColumnCap] Per-column soft maximum at 500% of available width.
         // Only wrap when a single column requests more than 5× the container
         // — typical tables stay on one line per row even when much wider than
@@ -2268,21 +2293,21 @@ final class TableAttachment: NSTextAttachment {
         // the column up to tens of thousands of points. Tighter caps (100%,
         // 200%) caused well-formed tables to wrap and produce uneven row
         // heights — user feedback 2026-05-13.
+        var columnWidths = measuredColumnWidths(maximum: width * 5)
 
-        // Calculate column widths based on single-line content measurement
-        for (rowIdx, row) in rows.enumerated() {
-            for (colIdx, cell) in row.cells.enumerated() where colIdx < colCount {
-                let text = cell.content.plainText
-                let font: UIFont = rowIdx == 0
-                    ? .systemFont(ofSize: theme.baseFontSize, weight: .semibold)
-                    : .systemFont(ofSize: theme.baseFontSize)
-                let size = (text as NSString).size(withAttributes: [.font: font])
-                let requested = ceil(size.width) + Self.cellPaddingH * 2 + 12
-                columnWidths[colIdx] = min(width * 5, max(columnWidths[colIdx], requested))
+        var contentWidth = columnWidths.reduce(0, +)
+        // An adaptive export cannot be scrolled. If the page cap is narrower
+        // than the table, shrink the part above each column's minimum in
+        // proportion, then measure heights with those actual cell widths.
+        if exportTableWidth != nil, contentWidth > width, colCount > 0 {
+            let minimum = min(80, floor(width / CGFloat(colCount)))
+            if minimum >= Self.cellPaddingH * 2 + theme.baseFontSize {
+                let reserved = minimum * CGFloat(colCount)
+                let fraction = max(0, width - reserved) / (contentWidth - reserved)
+                columnWidths = columnWidths.map { minimum + ($0 - minimum) * fraction }
+                contentWidth = width
             }
         }
-
-        let contentWidth = columnWidths.reduce(0, +)
         let tableWidth = max(contentWidth, width)
         if tableWidth > contentWidth, colCount > 0 {
             columnWidths[colCount - 1] += tableWidth - contentWidth
@@ -2384,7 +2409,7 @@ final class TableAttachment: NSTextAttachment {
         //   `isOversizedProbe` 那一行, 这里只做一次**不改变语义**的提前取值:
         //   表达式与下方逐字相同(>= 100_000), 不是新增判定。
         let _v50IsProbe = lineFrag.width >= 100_000
-        let _v50Pinned = _v50IsProbe ? 0 : Self.ios15PinnedW
+        let _v50Pinned = _v50IsProbe ? 0 : (exportTableWidth ?? Self.ios15PinnedW)
         let usableWidth: CGFloat = _v50Pinned > 1
             ? floor(_v50Pinned) - 1
             : floor(lineFrag.width) - 1
@@ -10178,6 +10203,8 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
 /// SwiftUI wrapper for the UITextView-based selectable Markdown renderer.
 struct SelectableMarkdownView: UIViewRepresentable {
     let markdown: String
+    /// Only set on standalone, uncached table chunks in an adaptive export.
+    var exportTableWidth: CGFloat?
     var cachedContent: MarkdownContent?
     var cachedAttributedString: NSAttributedString?
     /// Optional owning assistant message id. When set, inline image tap
@@ -10297,7 +10324,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
         textView.setContentCompressionResistancePriority(.required, for: .vertical)
         // [V60-ZHAO-MAKE] 初建即 sane(zhaoxiufei 3ccdff6 同款):
         // SwiftUI 首趟布局问尺寸时容器宽已是净宽, 不再从 1e7 初值起步。
-        let defaultWidth = UIScreen.main.bounds.width - 32
+        let defaultWidth = exportTableWidth ?? (UIScreen.main.bounds.width - 32)
         textView.textContainer.size = CGSize(width: defaultWidth, height: .greatestFiniteMagnitude)
         context.coordinator.lastMarkdown = ""
         context.coordinator.openURL = openURL
@@ -10712,6 +10739,9 @@ struct SelectableMarkdownView: UIViewRepresentable {
         attributed.enumerateAttribute(.attachment,
                                       in: NSRange(location: 0, length: attributed.length),
                                       options: []) { value, _, _ in
+            if let exportTableWidth, let table = value as? TableAttachment {
+                table.exportTableWidth = exportTableWidth
+            }
             guard let att = value as? ImageAttachment else { return }
             if let messageId { att.messageId = messageId }
             if let loadedFp = att.loadedFingerprint {
