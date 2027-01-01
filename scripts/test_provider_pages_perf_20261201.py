@@ -109,10 +109,15 @@ def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--evidence',type=Path);p.add_argument('--require-native',action='store_true');a=p.parse_args()
  out=a.evidence or Path(tempfile.mkdtemp(prefix='provider-pages-perf-'));out.mkdir(parents=True,exist_ok=True)
  c=checks();verify_service_scope(Q)
+ # Preserve every old protected digest; only the exact reviewed 439 display
+ # addition may be projected away. Run its mutation checks in this same gate.
+ from test_provider_model_row439 import project_reviewed_model_row439, verify_projection
+ model_row439 = verify_projection()
  for name,markers in BASE['protected'].items():
   source=(ROOT/name).read_text()
   for marker,expected in markers.items():
    actual=declaration(source,marker)
+   actual=project_reviewed_model_row439(name,marker,actual)
    if name==DN and marker=='private func codexClientMaskSection(':
     from test_completion_projection_20261215 import project_completion428
     actual=project_completion428(name,actual)
@@ -135,7 +140,7 @@ def main():
   assert rejected,label
   mutants.append({'name':label,'static_rejected':True,'Swift_executed':False})
  src=native_source();file=out/'provider-pages.swift';file.write_text(src)
- result={'source_checks':c,'service_inverse_exact':True,'protected_actions':sum(len(x) for x in BASE['protected'].values()),'static_mutants':mutants,'source_sha256':{n:hashlib.sha256((ROOT/n).read_bytes()).hexdigest() for n in [QN,LN,DN]},'native_runs':[],'native_status':'NOT_RUN','device':False,'network':False,'native_UI':False}
+ result={'source_checks':c,'service_inverse_exact':True,'protected_actions':sum(len(x) for x in BASE['protected'].values()),'model_row439_projection':model_row439,'static_mutants':mutants,'source_sha256':{n:hashlib.sha256((ROOT/n).read_bytes()).hexdigest() for n in [QN,LN,DN]},'native_runs':[],'native_status':'NOT_RUN','device':False,'network':False,'native_UI':False}
  required=a.require_native or os.environ.get('V64R_REQUIRE_SWIFT')=='1';cc=shutil.which('swiftc')
  if not cc or platform.system()!='Darwin':
   result['native_reason']='Apple Swift/Combine toolchain unavailable';result['exit']=2 if required else 0
