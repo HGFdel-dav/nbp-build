@@ -16,10 +16,38 @@ def signature(s):
 class ChineseCatalogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.raw=(ROOT/'src/ios/Localizable.xcstrings').read_bytes()
-        cls.old=before_zh_hans_ui(cls.raw)
+        from zh_hans_ui_20261231 import AVATAR439, before_avatar439
+        cls.live=(ROOT/'src/ios/Localizable.xcstrings').read_bytes()
+        if sha(cls.live) != AVATAR439:
+            raise AssertionError('unknown or incomplete 439 catalog')
+        cls.raw=before_avatar439(cls.live)
+        cls.old=before_zh_hans_ui(cls.live)
         cls.current=json.loads(cls.raw,object_pairs_hook=unique)
         cls.prior=json.loads(cls.old,object_pairs_hook=unique)
+    def test_avatar_translation_layer(self):
+        from zh_hans_ui_20261231 import before_avatar439
+        expected = {
+            'Your Picture': '你的头像', 'Change your picture': '更换你的头像',
+            'Choose Your Picture…': '选择你的头像…', 'Remove Picture': '移除头像',
+            'Shown beside your messages. Never sent to the model.': '显示在你发出的消息旁，不会发送给模型。',
+        }
+        start = self.live.index(b'    "Your Picture":')
+        end = self.live.index(b'    "Mark as Read":')
+        rows = json.loads(b'{' + self.live[start:end].rstrip()[:-1] + b'}', object_pairs_hook=unique)
+        self.assertEqual(set(rows),set(expected))
+        self.assertTrue(set(rows).isdisjoint(self.current['strings']))
+        for key,value in expected.items():
+            self.assertEqual(rows[key],{'localizations':{'zh-Hans':{'stringUnit':{'state':'translated','value':value}}}})
+        self.assertEqual(before_avatar439(self.live.decode()), self.raw.decode())
+        self.assertEqual(before_zh_hans_ui(self.raw), self.old)
+    def test_avatar_and_unrelated_edits_not_accepted(self):
+        from zh_hans_ui_20261231 import before_avatar439
+        for old,new in [('你的头像','改变'),('Your Picture','Your Pic'),('Mark as Read','Read'),
+                        ('"sourceLanguage": "en"','"sourceLanguage": "fr"')]:
+            wrong=self.live.replace(old.encode(),new.encode(),1)
+            self.assertNotEqual(wrong,self.live)
+            self.assertEqual(before_avatar439(wrong),wrong)
+            self.assertEqual(before_zh_hans_ui(wrong),wrong)
     def test_exact_inverse_and_no_source_key_changes(self):
         self.assertEqual(sha(self.raw),CURRENT);self.assertEqual(sha(self.old),PRIOR)
         self.assertEqual({k:v for k,v in self.current.items() if k!='strings'},

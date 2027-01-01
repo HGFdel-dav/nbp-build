@@ -28,6 +28,11 @@ args, remaining = parser.parse_known_args()
 
 def before_438_additions(text):
     import hashlib
+    # Also executed in isolation by the original EnvVar contract.
+    from zh_hans_ui_20261231 import AVATAR439, before_zh_hans_ui
+    if hashlib.sha256(text.encode()).hexdigest() != AVATAR439:
+        raise AssertionError('unexpected live 439 catalogue')
+    text = before_zh_hans_ui(text)
     if hashlib.sha256(text.encode()).hexdigest() != '44202065599e3115ea2a87d4efac6e2bae712e5823a93cc19a945e93f58b05cb':
         raise AssertionError('unexpected live 438 catalogue')
     prior = subprocess.check_output(['git','show','44d5c57c2cb3338a98d54ee8a0cedf802232c784:src/ios/Localizable.xcstrings'], cwd=ROOT)
