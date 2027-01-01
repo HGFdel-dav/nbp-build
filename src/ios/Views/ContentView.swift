@@ -2386,7 +2386,7 @@ struct ContentView: View {
                             .controlSize(.large)
                             .tint(ChatColors.primaryText)
                         if let p = exportProgress, p.total > 0 {
-                            Text(AppLocalized("Exporting… \(p.done) / \(p.total)"))
+                            Text(AppLocalizedFormat("Exporting… %lld / %lld", Int64(p.done), Int64(p.total)))
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         } else {
@@ -5157,7 +5157,7 @@ struct ContentView: View {
         if cachedLockLabelKey == key, let cached = cachedLockLabel {
             return cached
         }
-        let value = AppLocalized("Lock with \(biometry)")
+        let value = AppLocalizedFormat("Lock with %@", biometry)
         cachedLockLabel = value
         cachedLockLabelKey = key
         return value
@@ -5338,7 +5338,7 @@ struct ContentView: View {
                 SessionLockStore.shared.lock(sid)
             case .unlockSession(let sid):
                 Task {
-                    let reason = AppLocalized("Unlock this session to remove \(BiometricAuth.biometryDisplayName) protection")
+                    let reason = AppLocalizedFormat("Unlock this session to remove %@ protection", BiometricAuth.biometryDisplayName)
                     let ok = await BiometricAuth.authenticate(reason: reason)
                     if ok { SessionLockStore.shared.unlockPermanently(sid) }
                 }
@@ -6843,7 +6843,7 @@ struct ContentView: View {
             }
             await MainActor.run {
                 let sessionCount = ids.count
-                forceSyncToast = AppLocalized("Marked \(sessionCount) sessions (\(totalMarked) records) for sync. iCloud is syncing now.")
+                forceSyncToast = AppLocalizedFormat("Marked %lld sessions (%lld records) for sync. iCloud is syncing now.", Int64(sessionCount), Int64(totalMarked))
                 forceSyncInFlight = false
                 if singleSession == nil {
                     // Multi-select path also exits selection mode for the user.
@@ -6881,11 +6881,11 @@ struct ContentView: View {
             let outcome = await ChatStore.shared.forcePullSession(sessionId: sessionId)
             switch outcome {
             case .applied(let pulled, let deleted):
-                forceSyncToast = AppLocalized("Pulled \(pulled) records · removed \(deleted) local")
+                forceSyncToast = AppLocalizedFormat("Pulled %lld records · removed %lld local", Int64(pulled), Int64(deleted))
             case .cloudEmpty:
                 forceSyncToast = AppLocalized("iCloud has no records for this chat — local messages preserved")
             case .failed(let msg):
-                forceSyncToast = AppLocalized("Force Pull failed: \(msg) — local messages preserved")
+                forceSyncToast = AppLocalizedFormat("Force Pull failed: %@ — local messages preserved", msg)
             }
             forceSyncInFlight = false
             // Refresh sessions so any title/updatedAt that came down from
@@ -8625,10 +8625,10 @@ private struct SessionRow: View, Equatable {
                 return AppLocalized("Just now")
             } else if seconds < 3600 {
                 let mins = seconds / 60
-                return AppLocalized("\(mins) min ago")
+                return AppLocalizedFormat("%lld min ago", Int64(mins))
             } else {
                 let hrs = seconds / 3600
-                return AppLocalized("\(hrs) hr ago")
+                return AppLocalizedFormat("%lld hr ago", Int64(hrs))
             }
         } else if calendar.isDateInYesterday(date) {
             return AppLocalized("Yesterday")
@@ -9136,7 +9136,6 @@ private struct AppearanceSettingsView: View {
         let language = appLanguage.isEmpty ? (Locale.preferredLanguages.first ?? "") : appLanguage
         return language.lowercased().hasPrefix("zh")
     }
-    @AppStorage(AutoCompactionPreferences.enabledKey) private var autoCompactOnThreshold = false
     /// 0 = Return inserts a newline (default), 1 = Return sends the message.
     @AppStorage("returnKeyBehavior") private var returnKeyBehavior: Int = 0
     @AppStorage(StopConfirmPolicy.settingsKey) private var confirmBeforeStopping: Bool = StopConfirmPolicy.defaultValue
@@ -9284,12 +9283,16 @@ private struct AppearanceSettingsView: View {
                 Text("When on, the keyboard pops up automatically after the model finishes replying so the input is ready for a follow-up. On by default; turn off if you prefer to read the response without an unexpected keyboard.")
             }
 
+            // [T-compact-settings-single-entry] One editor owns the preference,
+            // budget and provider limit controls; Appearance is navigation only.
             Section {
-                Toggle("自动压缩", isOn: $autoCompactOnThreshold)
+                NavigationLink(destination: AutoContextCompactionSettingsView()) {
+                    Text("Auto Context Compression Settings")
+                }
             } header: {
                 Text("上下文")
             } footer: {
-                Text("上下文接近上限时，自动将早期消息整理为摘要，不再在发送前询问。")
+                Text("Configure automatic context compression, the token budget, and provider turn limits in one place.")
             }
 
             Section {

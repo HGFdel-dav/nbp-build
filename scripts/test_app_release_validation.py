@@ -18,19 +18,19 @@ class Tests(unittest.TestCase):
     bad=dict(marker);bad[key]=value;f.write_text(json.dumps(bad));before=env.read_bytes()
     with self.assertRaises(RuntimeError):gate.prepare(root,env)
     self.assertEqual(env.read_bytes(),before)
- def test_436_current_candidate_and_signed_app_identity(self):
+ def test_439_current_candidate_and_signed_app_identity(self):
   import verify_compat429 as compat
   c=json.loads((R/'scripts/app-release.json').read_text())
   marker=json.loads((R/'scripts/app-release-validation-only.json').read_text())
-  self.assertIs(type(c['build']),int);self.assertEqual(c['build'],438)
-  self.assertEqual(marker['build'],438);self.assertIs(marker['publication_allowed'],False)
-  with tempfile.TemporaryDirectory(prefix='build438-only-') as d:
+  self.assertIs(type(c['build']),int);self.assertEqual(c['build'],439)
+  self.assertEqual(marker['build'],439);self.assertIs(marker['publication_allowed'],False)
+  with tempfile.TemporaryDirectory(prefix='build439-only-') as d:
    target=Path(d)/'env';values=gate.prepare(R,target)
-   self.assertEqual(values,{'APP_MODE':'build','APP_BUILD':'438','APP_IPA':'Minis-1.16-build438-iOS15.5.ipa','APP_PUBLISH_ALLOWED':'0'})
-  valid={'CFBundleIdentifier':'com.openminis.app','MinisBuildNumber':438}
+   self.assertEqual(values,{'APP_MODE':'build','APP_BUILD':'439','APP_IPA':'Minis-1.16-build439-iOS15.5.ipa','APP_PUBLISH_ALLOWED':'0'})
+  valid={'CFBundleIdentifier':'com.openminis.app','MinisBuildNumber':439}
   compat.check_app_identity(valid)
-  compat.check_app_identity(dict(valid,MinisBuildNumber='438'))
-  for value in [432,433,434,435,436,437,True,438.0,'0438','438.0',None]:
+  compat.check_app_identity(dict(valid,MinisBuildNumber='439'))
+  for value in [432,433,434,435,436,437,438,'438',440,True,439.0,'0439','439.0',None]:
    with self.subTest(build=value),self.assertRaises(ValueError):
     compat.check_app_identity(dict(valid,MinisBuildNumber=value))
   with self.assertRaises(ValueError):compat.check_app_identity(dict(valid,CFBundleIdentifier='different.app'))

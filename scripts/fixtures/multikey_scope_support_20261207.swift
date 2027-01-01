@@ -109,7 +109,7 @@ final class ProviderKeychainHelper: @unchecked Sendable {
     }
 }
 func AppLocalized(_ value: String) -> String { value }
-enum ProviderType: String, Sendable { case openAI, openAIResponses, anthropic }
+enum ProviderType: String, Sendable { case openAI, openAIResponses, openRouter, xAI, kimiCode, anthropic, gemini, antigravity, githubCopilot, workBuddy, traeCN, unsupported }
 struct ProviderInstance: Equatable, Sendable {
     enum CredentialType: String, Sendable { case apiKey, oauth }
     let id: String

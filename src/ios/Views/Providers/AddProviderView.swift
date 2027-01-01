@@ -1098,9 +1098,12 @@ struct AddProviderView: View {
                     }
                 } footer: {
                     Text("标准兼容只影响第三方 Responses 请求，使用真实 Minis 身份和稳定缓存；自定义 User-Agent 优先，不保证站点许可。")
+                    if let route = ChatEndpointCatalog.endpoint(customBaseURLInput.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                        Text(route == .responses ? "地址指向 Responses API" : "地址指向 Chat Completions")
+                    }
                     Text(chatAPIFormatMode == .automatic
-                         ? "添加时不发送测试请求。正常聊天遇到明确接口拒绝时自动纠正一次，成功后记住并更新这里。"
-                         : "已按你的选择固定模式，不会自动换接口。")
+                         ? "保存后按模型读取接口声明。没有声明时，在正常聊天中验证，不额外发送测试消息。"
+                         : "优先使用所选接口，仍按模型识别。明确不兼容且尚未输出时最多纠正一次。")
                 }
             }
 

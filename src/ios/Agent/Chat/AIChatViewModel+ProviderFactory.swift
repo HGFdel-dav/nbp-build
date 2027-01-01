@@ -207,7 +207,10 @@ extension AIChatViewModel {
         // exact route of the rejected conversation only in this scoped summary.
         if ProviderTurnRun.isRecoverySummary, let route = ProviderTurnRun.summaryRoute,
            route.entryId == entry.id {
-            guard instance.chatAPIFormatMode == .automatic, instance.credentialType == .apiKey,
+            // A manually preferred endpoint can also be corrected before output.
+            // The exact original entry, credential, configuration and route are
+            // still required by the checks immediately below.
+            guard instance.chatAPIFormatMode != nil, instance.credentialType == .apiKey,
                   instance.providerType == .openAI || instance.providerType == .openAIResponses,
                   let live = await ProviderMultiKeyManager.shared.currentCredentialSnapshotAsync(for: instance.id),
                   let key = live.keys.first(where: { ProviderChatAPI.fingerprint($0) == route.credentialFingerprint }),

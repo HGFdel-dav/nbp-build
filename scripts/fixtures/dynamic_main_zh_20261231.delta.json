@@ -1,0 +1,333 @@
+{
+  "schema": 1,
+  "base_head": "97d5fac2b1e7f9c4a1198ea59c8e687125882967",
+  "scope": [
+    "src/ios/Views/ContentView.swift",
+    "src/ios/Views/Chat/AIChatView.swift",
+    "src/ios/Views/Providers/UnifiedModelPicker.swift",
+    "src/ios/Views/Settings/BackupSettingsView.swift"
+  ],
+  "helper_sha256": "7eda1e2350183fc68a7baa147660c62eeea70cf8a13b6882b7a2d7127c222e32",
+  "purpose": "29 source-only localization substitutions, exact inverse includes pre-existing approved ContentView navigation changes; no runtime/Apple compilation claim",
+  "files": [
+    {
+      "file": "src/ios/Views/ContentView.swift",
+      "before_sha256": "1ef83fd53bc9a39ae03c788b84f65b350bef3fab7f835f0b3d6aed17cede1cec",
+      "after_sha256": "58fcd1138dcea804fc6e9079f88d143f9762a977277bc3110d8ec9a0dffb973d",
+      "replacements": [
+        {
+          "id": "main-01",
+          "file": "src/ios/Views/ContentView.swift",
+          "line": 2389,
+          "old_string": "\n                            Text(AppLocalized(\"Exporting… \\(p.done) / \\(p.total)\"))\n",
+          "new_string": "\n                            Text(AppLocalizedFormat(\"Exporting… %lld / %lld\", Int64(p.done), Int64(p.total)))\n",
+          "keys": [
+            "Exporting… %lld / %lld"
+          ]
+        },
+        {
+          "id": "main-02",
+          "file": "src/ios/Views/ContentView.swift",
+          "line": 5160,
+          "old_string": "\n        let value = AppLocalized(\"Lock with \\(biometry)\")\n",
+          "new_string": "\n        let value = AppLocalizedFormat(\"Lock with %@\", biometry)\n",
+          "keys": [
+            "Lock with %@"
+          ]
+        },
+        {
+          "id": "main-03",
+          "file": "src/ios/Views/ContentView.swift",
+          "line": 5341,
+          "old_string": "\n                    let reason = AppLocalized(\"Unlock this session to remove \\(BiometricAuth.biometryDisplayName) protection\")\n",
+          "new_string": "\n                    let reason = AppLocalizedFormat(\"Unlock this session to remove %@ protection\", BiometricAuth.biometryDisplayName)\n",
+          "keys": [
+            "Unlock this session to remove %@ protection"
+          ]
+        },
+        {
+          "id": "main-04",
+          "file": "src/ios/Views/ContentView.swift",
+          "line": 6846,
+          "old_string": "\n                forceSyncToast = AppLocalized(\"Marked \\(sessionCount) sessions (\\(totalMarked) records) for sync. iCloud is syncing now.\")\n",
+          "new_string": "\n                forceSyncToast = AppLocalizedFormat(\"Marked %lld sessions (%lld records) for sync. iCloud is syncing now.\", Int64(sessionCount), Int64(totalMarked))\n",
+          "keys": [
+            "Marked %lld sessions (%lld records) for sync. iCloud is syncing now."
+          ]
+        },
+        {
+          "id": "main-05",
+          "file": "src/ios/Views/ContentView.swift",
+          "line": 6884,
+          "old_string": "\n                forceSyncToast = AppLocalized(\"Pulled \\(pulled) records · removed \\(deleted) local\")\n",
+          "new_string": "\n                forceSyncToast = AppLocalizedFormat(\"Pulled %lld records · removed %lld local\", Int64(pulled), Int64(deleted))\n",
+          "keys": [
+            "Pulled %lld records · removed %lld local"
+          ]
+        },
+        {
+          "id": "main-06",
+          "file": "src/ios/Views/ContentView.swift",
+          "line": 6888,
+          "old_string": "\n                forceSyncToast = AppLocalized(\"Force Pull failed: \\(msg) — local messages preserved\")\n",
+          "new_string": "\n                forceSyncToast = AppLocalizedFormat(\"Force Pull failed: %@ — local messages preserved\", msg)\n",
+          "keys": [
+            "Force Pull failed: %@ — local messages preserved"
+          ]
+        },
+        {
+          "id": "main-07",
+          "file": "src/ios/Views/ContentView.swift",
+          "line": 8628,
+          "old_string": "\n                return AppLocalized(\"\\(mins) min ago\")\n",
+          "new_string": "\n                return AppLocalizedFormat(\"%lld min ago\", Int64(mins))\n",
+          "keys": [
+            "%lld min ago"
+          ]
+        },
+        {
+          "id": "main-08",
+          "file": "src/ios/Views/ContentView.swift",
+          "line": 8631,
+          "old_string": "\n                return AppLocalized(\"\\(hrs) hr ago\")\n",
+          "new_string": "\n                return AppLocalizedFormat(\"%lld hr ago\", Int64(hrs))\n",
+          "keys": [
+            "%lld hr ago"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "src/ios/Views/Chat/AIChatView.swift",
+      "before_sha256": "1780e3af2273eb17373c156f03b02293ddcc0ac0a8714bd354d1dca9244c1499",
+      "after_sha256": "a83119c4ce436509b736f3a0d4a2e8ead989da6f07b2802e2e87836b48d5f9ff",
+      "replacements": [
+        {
+          "id": "main-09",
+          "file": "src/ios/Views/Chat/AIChatView.swift",
+          "line": 1426,
+          "old_string": "\n            Text(AppLocalized(\"\\(name) is unavailable. It may have been deleted or not yet synced from iCloud.\"))\n",
+          "new_string": "\n            Text(AppLocalizedFormat(\"%@ is unavailable. It may have been deleted or not yet synced from iCloud.\", name))\n",
+          "keys": [
+            "%@ is unavailable. It may have been deleted or not yet synced from iCloud."
+          ]
+        },
+        {
+          "id": "main-10",
+          "file": "src/ios/Views/Chat/AIChatView.swift",
+          "line": 2554,
+          "old_string": "\n                forcePullToast = AppLocalized(\"Marked \\(n) records for sync. iCloud is uploading now.\")\n",
+          "new_string": "\n                forcePullToast = AppLocalizedFormat(\"Marked %lld records for sync. iCloud is uploading now.\", Int64(n))\n",
+          "keys": [
+            "Marked %lld records for sync. iCloud is uploading now."
+          ]
+        },
+        {
+          "id": "main-11",
+          "file": "src/ios/Views/Chat/AIChatView.swift",
+          "line": 2580,
+          "old_string": "\n                    forcePullToast = AppLocalized(\"Pulled \\(pulled) records · removed \\(deleted) local\")\n",
+          "new_string": "\n                    forcePullToast = AppLocalizedFormat(\"Pulled %lld records · removed %lld local\", Int64(pulled), Int64(deleted))\n",
+          "keys": [
+            "Pulled %lld records · removed %lld local"
+          ]
+        },
+        {
+          "id": "main-12",
+          "file": "src/ios/Views/Chat/AIChatView.swift",
+          "line": 2584,
+          "old_string": "\n                    forcePullToast = AppLocalized(\"Force Pull failed: \\(msg) — local messages preserved\")\n",
+          "new_string": "\n                    forcePullToast = AppLocalizedFormat(\"Force Pull failed: %@ — local messages preserved\", msg)\n",
+          "keys": [
+            "Force Pull failed: %@ — local messages preserved"
+          ]
+        },
+        {
+          "id": "main-13",
+          "file": "src/ios/Views/Chat/AIChatView.swift",
+          "line": 2950,
+          "old_string": "\n                                ? AppLocalized(\"\\(modelName), group, signed in\", comment: \"VoiceOver value: model picker, group-bound, authenticated\")\n",
+          "new_string": "\n                                ? AppLocalizedFormat(\"%@, group, signed in\", modelName) /* VoiceOver value: model picker, group-bound, authenticated */\n",
+          "keys": [
+            "%@, group, signed in"
+          ]
+        },
+        {
+          "id": "main-14",
+          "file": "src/ios/Views/Chat/AIChatView.swift",
+          "line": 2951,
+          "old_string": "\n                                : AppLocalized(\"\\(modelName), group, not signed in\", comment: \"VoiceOver value: model picker, group-bound, not authenticated\"))\n",
+          "new_string": "\n                                : AppLocalizedFormat(\"%@, group, not signed in\", modelName) /* VoiceOver value: model picker, group-bound, not authenticated */)\n",
+          "keys": [
+            "%@, group, not signed in"
+          ]
+        },
+        {
+          "id": "main-15",
+          "file": "src/ios/Views/Chat/AIChatView.swift",
+          "line": 2953,
+          "old_string": "\n                                ? AppLocalized(\"\\(modelName), signed in\", comment: \"VoiceOver value: model picker, authenticated\")\n",
+          "new_string": "\n                                ? AppLocalizedFormat(\"%@, signed in\", modelName) /* VoiceOver value: model picker, authenticated */\n",
+          "keys": [
+            "%@, signed in"
+          ]
+        },
+        {
+          "id": "main-16",
+          "file": "src/ios/Views/Chat/AIChatView.swift",
+          "line": 2954,
+          "old_string": "\n                                : AppLocalized(\"\\(modelName), not signed in\", comment: \"VoiceOver value: model picker, not authenticated\"))\n",
+          "new_string": "\n                                : AppLocalizedFormat(\"%@, not signed in\", modelName) /* VoiceOver value: model picker, not authenticated */)\n",
+          "keys": [
+            "%@, not signed in"
+          ]
+        },
+        {
+          "id": "main-17",
+          "file": "src/ios/Views/Chat/AIChatView.swift",
+          "line": 5805,
+          "old_string": "\n                            result = AppLocalized(\"Imported provider \\\"\\(label)\\\".\")\n",
+          "new_string": "\n                            result = AppLocalizedFormat(\"Imported provider \\\"%@\\\".\", label)\n",
+          "keys": [
+            "Imported provider \"%@\"."
+          ]
+        }
+      ]
+    },
+    {
+      "file": "src/ios/Views/Providers/UnifiedModelPicker.swift",
+      "before_sha256": "8d3027a0e7e52f42e7c69647a1c1c37f8fc897740c4d63522b33f801fdf345cb",
+      "after_sha256": "f2aa6294e55a9e2a3a687ee1cbdeaa12c9cb86155d8d995cd798f194a5271bec",
+      "replacements": [
+        {
+          "id": "main-18",
+          "file": "src/ios/Views/Providers/UnifiedModelPicker.swift",
+          "line": 1387,
+          "old_string": "\n                MinisToast.show(AppLocalized(\"Copied: \\(group.name)\"))\n",
+          "new_string": "\n                MinisToast.show(AppLocalizedFormat(\"Copied: %@\", group.name))\n",
+          "keys": [
+            "Copied: %@"
+          ]
+        },
+        {
+          "id": "main-19",
+          "file": "src/ios/Views/Providers/UnifiedModelPicker.swift",
+          "line": 1412,
+          "old_string": "\n            Text(AppLocalized(\"\\(total) models\"))\n",
+          "new_string": "\n            Text(AppLocalizedFormat(\"%lld models\", Int64(total)))\n",
+          "keys": [
+            "%lld models"
+          ]
+        },
+        {
+          "id": "main-20",
+          "file": "src/ios/Views/Providers/UnifiedModelPicker.swift",
+          "line": 1419,
+          "old_string": "\n                Text(AppLocalized(\"\\(total) models\"))\n",
+          "new_string": "\n                Text(AppLocalizedFormat(\"%lld models\", Int64(total)))\n",
+          "keys": [
+            "%lld models"
+          ]
+        },
+        {
+          "id": "main-21",
+          "file": "src/ios/Views/Providers/UnifiedModelPicker.swift",
+          "line": 1423,
+          "old_string": "\n                Text(AppLocalized(\"\\(total) models · all unavailable\"))\n",
+          "new_string": "\n                Text(AppLocalizedFormat(\"%lld models · all unavailable\", Int64(total)))\n",
+          "keys": [
+            "%lld models · all unavailable"
+          ]
+        },
+        {
+          "id": "main-22",
+          "file": "src/ios/Views/Providers/UnifiedModelPicker.swift",
+          "line": 1427,
+          "old_string": "\n                Text(AppLocalized(\"\\(available)/\\(total) available\"))\n",
+          "new_string": "\n                Text(AppLocalizedFormat(\"%lld/%lld available\", Int64(available), Int64(total)))\n",
+          "keys": [
+            "%lld/%lld available"
+          ]
+        },
+        {
+          "id": "main-23",
+          "file": "src/ios/Views/Providers/UnifiedModelPicker.swift",
+          "line": 1663,
+          "old_string": "            dismissIfNeeded()\n        }\n        .contextMenu (menuItems: {\n            Button {\n                UIPasteboard.general.string = \"entry:\\(entry.compositeKey)\"\n                MinisToast.show(AppLocalized(\"Copied: \\(entry.model.displayName)\"))\n            } label: {\n                Label(AppLocalized(\"Copy Shortcut Model ID\"), systemImage: \"link\")\n            }\n        })\n    }\n",
+          "new_string": "            dismissIfNeeded()\n        }\n        .contextMenu (menuItems: {\n            Button {\n                UIPasteboard.general.string = \"entry:\\(entry.compositeKey)\"\n                MinisToast.show(AppLocalizedFormat(\"Copied: %@\", entry.model.displayName))\n            } label: {\n                Label(AppLocalized(\"Copy Shortcut Model ID\"), systemImage: \"link\")\n            }\n        })\n    }\n",
+          "keys": [
+            "Copied: %@"
+          ]
+        },
+        {
+          "id": "main-24",
+          "file": "src/ios/Views/Providers/UnifiedModelPicker.swift",
+          "line": 1801,
+          "old_string": "\n                        Text(AppLocalized(\"Show \\(item.entries.count) models\"))\n",
+          "new_string": "\n                        Text(AppLocalizedFormat(\"Show %lld models\", Int64(item.entries.count)))\n",
+          "keys": [
+            "Show %lld models"
+          ]
+        },
+        {
+          "id": "main-25",
+          "file": "src/ios/Views/Providers/UnifiedModelPicker.swift",
+          "line": 2010,
+          "old_string": "            }\n        }\n        .contextMenu (menuItems: {\n            Button {\n                UIPasteboard.general.string = \"entry:\\(entry.compositeKey)\"\n                MinisToast.show(AppLocalized(\"Copied: \\(entry.model.displayName)\"))\n            } label: {\n                Label(AppLocalized(\"Copy Shortcut Model ID\"), systemImage: \"link\")\n            }\n        })\n    }\n",
+          "new_string": "            }\n        }\n        .contextMenu (menuItems: {\n            Button {\n                UIPasteboard.general.string = \"entry:\\(entry.compositeKey)\"\n                MinisToast.show(AppLocalizedFormat(\"Copied: %@\", entry.model.displayName))\n            } label: {\n                Label(AppLocalized(\"Copy Shortcut Model ID\"), systemImage: \"link\")\n            }\n        })\n    }\n",
+          "keys": [
+            "Copied: %@"
+          ]
+        },
+        {
+          "id": "main-29",
+          "file": "src/ios/Views/Providers/UnifiedModelPicker.swift",
+          "line": 1438,
+          "old_string": "            Text(strategy == .fallback ? \"FB\" : \"LB\")",
+          "new_string": "            Text(strategy == .fallback ? AppLocalized(\"FB\") : AppLocalized(\"LB\"))",
+          "keys": [
+            "FB",
+            "LB"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "src/ios/Views/Settings/BackupSettingsView.swift",
+      "before_sha256": "92e2badca7cb1011676fd68710eb62bd351bc813a33d1929c02088d5ccf311d7",
+      "after_sha256": "533a44623d2c5556a4d6968f0bf635498a8bfa9cab732db2fe0764ef81437d90",
+      "replacements": [
+        {
+          "id": "main-26",
+          "file": "src/ios/Views/Settings/BackupSettingsView.swift",
+          "line": 692,
+          "old_string": "\n            return AppLocalized(\"\\(total) in \\(elapsed)\")\n",
+          "new_string": "\n            return AppLocalizedFormat(\"%@ in %@\", total, elapsed)\n",
+          "keys": [
+            "%@ in %@"
+          ]
+        },
+        {
+          "id": "main-27",
+          "file": "src/ios/Views/Settings/BackupSettingsView.swift",
+          "line": 696,
+          "old_string": "\n            return AppLocalized(\"\\(sent) of \\(total) · \\(rate) · \\(elapsed) elapsed · about \\(BackupTransferStatus.durationText(remaining)) left\")\n",
+          "new_string": "\n            return AppLocalizedFormat(\"%@ of %@ · %@ · %@ elapsed · about %@ left\", sent, total, rate, elapsed, BackupTransferStatus.durationText(remaining))\n",
+          "keys": [
+            "%@ of %@ · %@ · %@ elapsed · about %@ left"
+          ]
+        },
+        {
+          "id": "main-28",
+          "file": "src/ios/Views/Settings/BackupSettingsView.swift",
+          "line": 698,
+          "old_string": "\n        return AppLocalized(\"\\(sent) of \\(total) · \\(elapsed) elapsed\")\n",
+          "new_string": "\n        return AppLocalizedFormat(\"%@ of %@ · %@ elapsed\", sent, total, elapsed)\n",
+          "keys": [
+            "%@ of %@ · %@ elapsed"
+          ]
+        }
+      ]
+    }
+  ]
+}

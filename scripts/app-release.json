@@ -1,3 +1,5 @@
-{"build": 438,
+{
+  "build": 439,
   "version": "1.16",
-  "notes": "Build 438: adds official 116 feature integrations and a TrollStore-aware runtime JIT path for iSH without adding banned iOS 15 entitlements. AOJIT remains the safe fallback. Local candidate; not built, published, installed, or device-validated."}
+  "notes": "Build 439 本地候选：增加用户头像，调整重试详情和自动压缩设置入口，补充简体中文。改进模型接口格式识别，区分压缩恢复与后续断流，增加受限的断流恢复和多密钥脱敏诊断。尚未构建、发布或真机验证。"
+}

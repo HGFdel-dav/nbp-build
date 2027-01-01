@@ -152,8 +152,8 @@ extension ConfigRegistry {
             // formats were checked against ImageIO on-device rather than
             // assumed, and SVG is absent because it genuinely does not decode.
             description: "The Soul's identity icon — also called its avatar, its persona image, or its "
-                + "character image (中文：角色形象 / 图标 / 头像). All of those refer to THIS one setting; "
-                + "there is no separate avatar field. Shown beside the assistant name in the chat header "
+                + "character image (中文：角色形象 / 图标 / 头像). Those refer to THIS assistant setting; "
+                + "the user's own picture is the separate soul.userIcon field. Shown beside the assistant name in the chat header "
                 + "and on the Soul settings card. Accepts an emoji or an image.\n"
                 + "\n"
                 + "EMOJI\n"
@@ -243,6 +243,25 @@ extension ConfigRegistry {
                     throw ConfigError.invalidValue("icon must be a single emoji")
                 }
                 try updateMetadata { $0.icon = trimmed }
+            }
+        ))
+
+        r.register(ClosureField(
+            path: "soul.userIcon",
+            displayName: "Your picture",
+            description: "Picture beside the user's messages, separate from soul.icon. One emoji or the same image sources as soul.icon (data URI, base64, minis://, allowed local path or http/s). Cropped to a square PNG up to 96 px. Read returns <image> instead of bytes. An empty string clears it. Used only for UI, backup and sync, never sent to the model.",
+            valueSchema: .string(maxLength: SoulIconSource.maxInlineBase64Chars),
+            risk: .sensitive, revertable: false,
+            reader: {
+                let raw = currentFile().metadata.userIcon
+                return .string(SoulIconImage.isDataURI(raw) ? "<image>" : raw)
+            },
+            writer: { value in
+                guard case .string(let raw) = value else { throw ConfigError.typeMismatch(expected: "string") }
+                guard let clean = SoulProfileField.userIcon.normalized(raw) else {
+                    throw ConfigError.invalidValue("Invalid avatar. Use one emoji, a resolved square PNG, or an empty string to clear.")
+                }
+                try updateMetadata { $0.editProfile(.userIcon, value: clean) }
             }
         ))
 

@@ -369,12 +369,25 @@ extension BackupImporter {
         let dst = AIChatViewModel.minisMemoryPersistentDir
         try fm.createDirectory(at: dst, withIntermediateDirectories: true)
 
-        // [T-soul-icon-sidecar] Mirror the exporter: the icon sidecar is not a
-        // .md file but must restore with the persona it belongs to.
+        // Restore the user's PNG only as part of SOUL.md's field merge.
+        // ZIP entry order and an orphan PNG cannot override a newer clear.
         for name in (try? fm.contentsOfDirectory(atPath: src.path)) ?? []
-        where name.hasSuffix(".md") || name == SoulIconImage.sidecarName {
+        where name.hasSuffix(".md")
+            || name == SoulIconImage.sidecarName
+            || name == SoulIconImage.userSidecarName {
             let from = src.appendingPathComponent(name)
             let to = dst.appendingPathComponent(name)
+
+            if name == SoulIconImage.userSidecarName { continue }
+            if name == "SOUL.md" {
+                do {
+                    let changed = try await MainActor.run { try SoulStore.restoreBackupSoul(from: from) }
+                    if changed { report.imported += 1 } else { report.skipped += 1 }
+                } catch {
+                    report.unreadable += 1
+                }
+                continue
+            }
 
             // Identical content is a skip, not an import.
             //

@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-// Ordinary chat only: image/voice/OAuth and explicitly fixed legacy instances
+// Ordinary chat only: image/voice/OAuth and legacy instances with no preference
 // retain their existing wire path. No hostname guessing or background probes.
 enum ProviderChatAPIFormat: String, Codable, CaseIterable, Sendable {
     case chatCompletions, responses
@@ -120,6 +120,13 @@ struct ProviderChatAPINoReplayFailure: LocalizedError, CustomStringConvertible, 
             self.recoveryContext = recoveryContext
             self.exposedOutput = exposedOutput
         }
+    }
+
+    func afterSummaryToolStep(exposed: Bool, status: Int?) -> Self {
+        let receipt = status.map { "（HTTP \($0)）" } ?? ""
+        let reason = exposed ? "接收回复时中断" : "请求未完成"
+        return Self(underlying: self, recoveryContext: "后续任务\(reason)\(receipt)。",
+                    exposedOutput: exposed)
     }
 
     // Only fixed client context and numeric HTTP metadata; never a response body.
@@ -249,7 +256,19 @@ struct ProviderChatEndpointRejection: Error, Sendable {
         let directed = status != 403 && plainEnvelope && (error["param"] == nil || error["param"] is NSNull)
             && supported.allSatisfy { otherPaths.contains($0) || $0 == (fromChat ? "responses" : "chat_completions") }
             && requiresOtherEndpoint(text, fromChat: fromChat)
-        guard explicitPair || structuredChoice || directed || (status != 403 && currentDisabled && directsOther) else { return nil }
+        // A Chat relay can accept a short prompt but reject historical reasoning.
+        // This is a candidate for ONE pre-stream correction, not proof of support.
+        // Do not remove history or redirect to a URL supplied by an error.
+        let incompatibleHistory = fromChat && status == 400 && plainEnvelope
+            && (error["type"] as? String)?.lowercased() == "invalid_request_error"
+            && (error["param"] == nil || error["param"] is NSNull)
+            && (error["code"] == nil || error["code"] is NSNull
+                || (error["code"] as? String)?.lowercased() == "invalid_request_error")
+            && [error["supported_endpoint"], error["supported_api"], root["supported_endpoint"], root["supported_api"]]
+                .allSatisfy { $0 == nil || $0 is NSNull }
+            && (text == "cannot preserve chat reasoning or refusal history on this route"
+                || text == "cannot preserve chat reasoning or refusal history on this route.")
+        guard incompatibleHistory || explicitPair || structuredChoice || directed || (status != 403 && currentDisabled && directsOther) else { return nil }
         return fromChat ? .responses : .chatCompletions
     }
 }
@@ -373,7 +392,9 @@ final class ProviderChatAPIContext: @unchecked Sendable {
     let configuration:String
     let credentialFingerprint:String
     let modelId:String
-    let initial:ProviderChatAPIFormat
+    private let fallback: ProviderChatAPIFormat
+    var catalogDefault: (@Sendable () -> ProviderChatAPIFormat?)?
+    var initial:ProviderChatAPIFormat { catalogDefault?() ?? fallback }
     private let workingLock = NSLock()
     private var working: ProviderChatAPIFormat?
     var workingFormat: ProviderChatAPIFormat? {
@@ -391,7 +412,7 @@ final class ProviderChatAPIContext: @unchecked Sendable {
     init(instance:ProviderInstance,scope:String,configuration:String,credentialFingerprint:String,
          modelId:String,initial:ProviderChatAPIFormat,validate:@escaping @MainActor () async -> Bool) {
         self.instance=instance;self.scope=scope;self.configuration=configuration
-        self.credentialFingerprint=credentialFingerprint;self.modelId=modelId;self.initial=initial
+        self.credentialFingerprint=credentialFingerprint;self.modelId=modelId;self.fallback=initial
         epoch=ProviderChatAPIHistory.shared.epoch(instance.id);self.validate=validate
     }
     func record(_ format:ProviderChatAPIFormat) async throws {
@@ -448,34 +469,36 @@ enum ProviderChatAPI {
         guard let mode=instance.chatAPIFormatMode else{return provider} // Legacy fixed choice.
         if mode != .automatic {
             provider.forceResponsesAPI = mode == .responses
-            return provider
+            // Keep non-chat, OAuth, special channels and legacy settings on
+            // their existing fixed path. Only eligible relays can negotiate.
         }
         let modality=provider.model.modalityOverride ?? .textOnly
         guard modality.contains(.textInput),modality.contains(.textOutput),
               !instance.azureMode,!instance.isOpenCodeChannel,
               !provider.codexClientMask,
               provider.perRequestHeaders == nil,let raw=instance.effectiveCustomBaseURL,
-              var url=URLComponents(string:raw),let host=url.host,!host.isEmpty,
+              let url=URLComponents(string:raw),let host=url.host,!host.isEmpty,
               url.user==nil,url.password==nil,
               url.scheme?.lowercased()=="https" || (url.scheme?.lowercased()=="http" && ["localhost","127.0.0.1","::1"].contains(host)),
               case .apiKey(let key)=provider.authMode,
               !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else{return provider}
-        var hint:ProviderChatAPIFormat?
-        let path=url.path.trimmingCharacters(in:CharacterSet(charactersIn:"/"))
-        let trimmedPath=url.path.hasSuffix("/") ? String(url.path.dropLast()) : url.path
-        if path.hasSuffix("chat/completions") {
-            hint = .chatCompletions;url.path=String(trimmedPath.dropLast("chat/completions".count))
-        } else if path.hasSuffix("responses") {
-            hint = .responses;url.path=String(trimmedPath.dropLast("responses".count))
+        let hint: ProviderChatAPIFormat?
+        switch ChatEndpointCatalog.endpoint(raw) {
+        case .responses?: hint = .responses
+        case .chatCompletions?: hint = .chatCompletions
+        case nil: hint = nil
         }
         if hint != nil {
-            provider.customBaseURL=url.string
-            // Endpoint URL was explicit. Its remaining prefix already carries
-            // any /v1, so do not append a second version segment.
-            provider.appendV1Suffix=false
+            let source = ChatEndpointCatalog.listSource(raw, appendV1: instance.appendV1Suffix)
+            provider.customBaseURL = source.base
+            provider.appendV1Suffix = source.appendV1
         }
         guard let scope=configuration(instance:instance,provider:provider) else{return provider}
-        let initial=ProviderChatAPIHistory.shared.cached(scope) ?? hint ?? .chatCompletions
+        let declared = ChatEndpointCatalog.hint(model: provider.model.id, base: raw,
+            appendV1: instance.appendV1Suffix, key: key,
+            userAgent: instance.supportsCustomUserAgent ? instance.effectiveCustomUserAgent : nil)
+        let initial = ChatEndpointCatalog.initial(verified: ProviderChatAPIHistory.shared.cached(scope),
+            url: hint, declaration: declared, preference: mode)
         let credentialKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         let primaryEpoch = ProviderMultiKeyManager.shared.primaryKeyEpoch(for: instance.id)
         let matches: @MainActor () -> Bool = {
@@ -496,6 +519,12 @@ enum ProviderChatAPI {
             return !credentialKey.isEmpty && credentials.keys.contains(credentialKey) && matches()
                 && manager.primaryKeyEpoch(for: instance.id) == primaryEpoch
                 && manager.isCurrentCredentialSnapshot(credentials, for:instance.id)
+        }
+        if mode == .automatic, hint == nil, declared == nil {
+            let id = ChatEndpointCatalog.catalogID(base: raw, appendV1: instance.appendV1Suffix, key: key,
+                userAgent: instance.supportsCustomUserAgent ? instance.effectiveCustomUserAgent : nil)
+            let model = provider.model.id
+            context.catalogDefault = { ChatEndpointCatalog.hints(id: id)[model] == "responses" ? .responses : nil }
         }
         provider.chatAPIContext=context
         provider.forceResponsesAPI = initial == .responses
@@ -524,8 +553,8 @@ enum ProviderChatAPI {
         return "自动"
     }
 
-    // There is deliberately no probe/detect API. Adding a provider never sends
-    // a synthetic chat; only a real user message can establish a working format.
+    // Directory evidence is advisory. Only a complete reply is verified.
+    // Adding an instance never sends a synthetic chat.
 }
 
 // Preserve unknown DB extras and use the existing dirty/sync/save pipeline.
@@ -615,5 +644,21 @@ struct ProviderClientAdmissionRejection: LocalizedError, Sendable {
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let error = root["error"] as? [String: Any] else { return false }
         return [error["code"], error["type"]].contains { ($0 as? String)?.lowercased() == "client_not_allowed" }
+    }
+}
+
+// This is a report of completed replies, not a second routing cache.
+extension ProviderChatAPIHistory {
+    func verifiedLabels(instanceID: String, configuration: String, credentials: Set<String>) -> [String:String] {
+        lock.lock(); let snapshot = Array(rows.values); lock.unlock()
+        var choices = [String:Set<ProviderChatAPIFormat>]()
+        for row in snapshot where row.instanceId == instanceID && row.configuration == configuration
+            && credentials.contains(row.credentialFingerprint) {
+            choices[row.modelId, default: []].insert(row.format)
+        }
+        return choices.mapValues { formats in
+            if formats.count > 1 { return "已验证：按配置适配" }
+            return formats.first == .responses ? "已验证：Responses API" : "已验证：Chat Completions"
+        }
     }
 }

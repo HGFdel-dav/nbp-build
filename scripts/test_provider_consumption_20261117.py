@@ -57,8 +57,10 @@ def turn_event_boundary():
               '    private let lock = NSLock()', '    private var streamEvents = false']
     for field in fields:
         assert lines.count(field) == 1, field
-    return '\n'.join([lines[0], *fields, decl(run, '    func noteStreamEvent('),
-                      decl(run, '    func hasStreamEvents('), '}'])
+    assert lines.count('    let sessionForTrace: String?') == 1
+    # The only run constructed here represents a synthetic offline stream.
+    return '\n'.join([lines[0], *fields, '    let sessionForTrace: String? = nil',
+                      decl(run, '    func noteStreamEvent('), decl(run, '    func hasStreamEvents('), '}'])
 
 def ordinary_attempt_boundary():
     # Keep the actual receipt and two prelude methods, not no-op substitutes.
@@ -105,6 +107,10 @@ def harness():
     base += '\n' + top(CHAT_API, 'struct ProviderClientAdmissionRejection:')
     base += '\n' + top(CAPACITY, 'enum ProviderCapacityNumbers {')
     base += '\n' + turn_event_boundary()
+    # Use real slot tagging and event formatting; only replace the log sink.
+    base += '\nstruct AppLogger { init(category: String) {} ; func info(_ message: String) {} }\n'
+    base += 'enum CompactLifecycleTrace {\n' + decl(TURN, '    static func fingerprint(_ value: String)') + '\n}\n'
+    base += top(M, 'enum ProviderLeaseTrace {') + '\n'
     base += '\n' + ordinary_attempt_boundary()
     base += '\n' + top(CHAT_API, 'final class ProviderChatAPIBudget:')
     base += '\n' + top(TURN, 'struct ProviderTurnLimitRejection:')

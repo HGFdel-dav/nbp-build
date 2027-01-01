@@ -39,7 +39,7 @@ def checks(x):
   'cancel_cannot_mutate_after_end':'guard !ended else { lock.unlock(); return }' in trace,
   'fixed_network_vocabulary':all('"'+word+'"' in trace for word in ['compact_summary','tool_calls','cancel']),
   'marker_commit_readback_rollback':all(t in c for t in ['trace.event("commit_begin"','trace.event("commit_end"','trace.event("rollback"','trace.event("history"','deleteCompactMarker(id: marker.id)']),
-  'only_verified_recovery_is_success':'verifiedRecovery = recorded' in a and 'terminal = verifiedRecovery ? "restored" : "not_restored"' in a,
+  'only_verified_recovery_is_success':'verifiedRecovery = recorded' in a and 'terminal = verifiedRecovery ? "restored" : (toolEnd && sawTool ? "tool_calls" : "not_restored")' in a and 'let completeTools = toolEnd && !completed && !abnormalStop && toolStarts > 0 && toolStarts == toolCompletions' in a,
   'summary_grammar_and_rollup_retained':'previousSummary: summary1, depth: depth + 1' in c,
   'no_raw_error_in_trace':'error_domain_hash' in trace and 'localizedDescription' not in trace and 'logger.info("[Compact] Retry segments:' in c,
   'all_compact_returns_recorded':not re.search(r'return \.(?:success|failed|skipped|cancelled)\b',c.split('func compactBefore(',1)[1].split('/// Build a text representation',1)[0]),
@@ -56,7 +56,7 @@ def harness(x):
 def main():
  parser=argparse.ArgumentParser();parser.add_argument('--require-native',action='store_true');parser.add_argument('--emit-harness',type=Path);args=parser.parse_args()
  x=sources();base=checks(x);print(json.dumps({'source_contracts':base},indent=2));assert all(base.values()),'source contract failure'
- variants=[('empty_splits','compact','if error is CompactSummaryFailure { return false }',''),('wrong_origin','vm','activeCompactionTrace?.cancel("model_switch")','activeCompactionTrace?.cancel("user_stop")'),('late_dropped','engine','(!ended || lateNetwork)','!ended'),('double_end','engine','if stage == "end" { ended = true }',''),('false_success','agent','terminal = verifiedRecovery ? "restored" : "not_restored"','terminal = "restored"')]
+ variants=[('empty_splits','compact','if error is CompactSummaryFailure { return false }',''),('wrong_origin','vm','activeCompactionTrace?.cancel("model_switch")','activeCompactionTrace?.cancel("user_stop")'),('late_dropped','engine','(!ended || lateNetwork)','!ended'),('double_end','engine','if stage == "end" { ended = true }',''),('false_success','agent','terminal = verifiedRecovery ? "restored" : (toolEnd && sawTool ? "tool_calls" : "not_restored")','terminal = "restored"')]
  variants += [('late_waiter_wakes_early','engine','case .pending, .recordingTimeout: waiter = continuation','case .pending: waiter = continuation'), ('no_timeout_origin','engine','trace?.cancel(summaryExpired ? "summary_overall" : "first_output_timeout")','')]
  for label,key,old,new in variants:
   assert x[key].count(old)==1,(label,'mutation seam not unique');y=x.copy();y[key]=x[key].replace(old,new)

@@ -2260,7 +2260,40 @@ extension AIChatViewModel {
         return cleaned
     }
 
-    func effectiveAgentHistoryUncounted() -> [AgentMessage] {
+    // Only a durable v2 summary may replace its optional pre-anchor context.
+    // A cut through a tool pair is never repaired with a synthetic tool result here.
+    static func reusableTurnAnchor(_ marker: CompactMarker?, session: String?,
+                                   history: [AgentMessage], protectedID: String?) -> Int? {
+        guard let marker, marker.version == 2, !marker.id.isEmpty, marker.sessionId == session,
+              !marker.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let anchor = marker.lastCompactedMessageId, !anchor.isEmpty,
+              let protectedID, !protectedID.isEmpty,
+              let index = history.firstIndex(where: { $0.dbMessageId == anchor }),
+              history.lastIndex(where: { $0.dbMessageId == anchor }) == index,
+              let task = history.firstIndex(where: { $0.dbMessageId == protectedID }),
+              task > index, history.lastIndex(where: { $0.dbMessageId == protectedID }) == task,
+              history.lastIndex(where: { Self.isUserBubbleEntry($0) }) == task,
+              Self.isUserBubbleEntry(history[index + 1]) else { return nil }
+        var pending = Set<String>()
+        var seen = Set<String>()
+        for row in history[(index + 1)...] {
+            guard !row.isInterrupted else { return nil }
+            for part in row.parts {
+                switch part {
+                case .toolUse(let id, _, _, _):
+                    let key = Self.pairingKey(id)
+                    guard !key.isEmpty, seen.insert(key).inserted else { return nil }
+                    pending.insert(key)
+                case .toolResult(let id, _, _, _, _, _, _, _, _):
+                    guard pending.remove(Self.pairingKey(id)) != nil else { return nil }
+                default: break
+                }
+            }
+        }
+        return pending.isEmpty ? index : nil
+    }
+
+    func effectiveAgentHistoryUncounted(omittingWarmUpFor verifiedID: String? = nil) -> [AgentMessage] {
         guard let marker = cachedLatestMarker else { return agentHistory }
 
         // ─── v2 markers (id-only model) ────────────────────────────────
@@ -2409,7 +2442,12 @@ extension AIChatViewModel {
             // under the line), which changed the request prefix every turn and
             // defeated prompt caching. Fixed per marker, the prefix is stable,
             // the request grows normally, and compaction fires at the line.
-            if let drop = warmUpDropByMarker[marker.id] {
+            // A verified turn-refusal retry must not re-import the very replies
+            // covered by this summary. Leave the normal token-fit cache untouched.
+            if marker.sessionId == sessionId && (verifiedID == marker.id ||
+                activeTurnRecoveryRun?.omitsWarmUp(session: marker.sessionId, marker: marker.id, anchor: anchorId) == true) {
+                preAnchorPruned.removeAll()
+            } else if let drop = warmUpDropByMarker[marker.id] {
                 preAnchorPruned = Array(preAnchorPruned.dropFirst(min(drop, preAnchorPruned.count)))
             } else {
                 let fitted = trimWarmUpToFit(preAnchorPruned, rest: postAnchor, summaryText: summaryText)

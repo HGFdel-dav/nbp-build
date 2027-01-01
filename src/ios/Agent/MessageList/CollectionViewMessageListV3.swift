@@ -551,7 +551,7 @@ private struct RetryMarkerBadgeV3: View {
             .padding(.vertical, 2)
             .background(Color.yellow)
             .clipShape(Capsule())
-            .accessibilityLabel(Text(AppLocalized("Minis: Retrying")))
+            .accessibilityLabel(Text(AppLocalized("Retry details")))
     }
 }
 
@@ -2895,6 +2895,16 @@ extension CollectionViewMessageListV3 {
                 }
                 .store(in: &subscriptions)
 
+            // 7a. Only a USER avatar change affects user-row render state.
+            NotificationCenter.default.publisher(for: .soulMdChanged)
+                .receive(on: DispatchQueue.main)
+                .map { _ in SoulStore.cachedMetadata.userIcon }
+                .prepend(SoulStore.cachedMetadata.userIcon)
+                .removeDuplicates()
+                .dropFirst()
+                .sink { [weak self] _ in self?.refreshUserAvatarRows() }
+                .store(in: &subscriptions)
+
             // 7b. Memory pressure — drop the measured-height LRU.
             // [T-ios-listsessions-perf] This cache now outlives session change,
             // so it needs an explicit pressure release. Dropping it is always
@@ -4899,6 +4909,40 @@ extension CollectionViewMessageListV3 {
             }
         }
 
+        /// Invalidate user rows only; assistant metadata edits must not flush the list.
+        private func refreshUserAvatarRows() {
+            userBubbleHeightCache.removeAll()
+            guard let cv = viewController?.collectionView,
+                  let layout = viewController?.messageListLayout,
+                  let ds = dataSource, let messages = vm?.messages else { return }
+            var snapshot = ds.snapshot()
+            let userIDs = Set(messages.filter { $0.role == .user && $0.agentCallback == nil }.map(\.id))
+            let items = snapshot.itemIdentifiers.filter {
+                if case .wholeMessage(let id) = $0 { return userIDs.contains(id) }
+                return false
+            }
+            guard !items.isEmpty else { return }
+            performHostingHeightChange(preserveVisibleAnchor: true) {
+                for item in items {
+                    guard let ip = ds.indexPath(for: item) else { continue }
+                    let key = Self.contentKey(for: item, messages: messages, messageIndex: messageIndex)
+                    layout.invalidateMemo(forKey: key)
+                    layout.invalidateHeight(at: ip.item, discardPrecalc: true)
+                    (cv.cellForItem(at: ip) as? SelfSizingCell)?.clearCachedHeight()
+                }
+                snapshot.reconfigureItems(items)
+                (cv as? NoAnimationCollectionView)?.isApplyingSnapshot = true
+                ds.apply(snapshot, animatingDifferences: false)
+                (cv as? NoAnimationCollectionView)?.isApplyingSnapshot = false
+                // Clear BOTH sides of reconfigure, as in remeasureVisibleCells.
+                for item in items {
+                    guard let ip = ds.indexPath(for: item) else { continue }
+                    (cv.cellForItem(at: ip) as? SelfSizingCell)?.clearCachedHeight()
+                }
+                layout.invalidateLayout()
+            }
+        }
+
         private func reconfigureAllCells() {
             viewController?.messageListLayout?.clearHeightCache()
             // [T-ios-listsessions-perf] Not cleared: the font size is IN the
@@ -5033,6 +5077,8 @@ extension CollectionViewMessageListV3 {
             //
             // Under-estimates are the harmful direction (over-estimates merely
             // leave a gap); subtract the button when it is actually rendered.
+            // Avatar + gap borrow 36pt from the 60pt spacer, so wrap widths stay unchanged.
+            let avatarHeight: CGFloat = SoulStore.cachedMetadata.userIcon.isEmpty ? 0 : 28
             let withdrawButtonWidth: CGFloat = message.isQueued ? (22 /*icon*/ + 6 /*HStack spacing*/) : 0
             let usableTextWidth = max(cvWidth - 32 /*cell*/ - 60 /*Spacer*/ - 28 /*bubble pad*/ - withdrawButtonWidth, 80)
 
@@ -5044,6 +5090,8 @@ extension CollectionViewMessageListV3 {
             guard !text.isEmpty else {
                 // Attachment-only message: return tiles height if any, else nil
                 // so the caller uses the coarse estimate (covers oddball cases).
+                // Avatar-only rows still need their 28pt circle + 8pt row padding.
+                if avatarHeight > 0 { return max(attachH, avatarHeight + 8) + receiptHeight }
                 return attachCount > 0 ? attachH + receiptHeight : (receiptHeight > 0 ? receiptHeight : nil)
             }
 
@@ -5051,7 +5099,7 @@ extension CollectionViewMessageListV3 {
             // (which differ by the withdraw button's 28pt) can't share a cached
             // measurement — the entry is invalidated implicitly when the queue
             // drains. Stated here because that is load-bearing, not incidental.
-            let key = "\(text.count)|\(Int(usableTextWidth))|\(Int(fontSize))|\(attachCount)|\(text.hashValue)" + (receiptHeight > 0 ? "|receipt" : "")
+            let key = "\(text.count)|\(Int(usableTextWidth))|\(Int(fontSize))|\(attachCount)|\(text.hashValue)" + (receiptHeight > 0 ? "|receipt" : "") + (avatarHeight > 0 ? "|avatar" : "")
             if let cached = cache[key] {
                 return cached
             }
@@ -5129,7 +5177,7 @@ extension CollectionViewMessageListV3 {
             // bubble it is absorbed silently.
             let rowChrome: CGFloat = 7
             // bubble vertical padding (10*2) + row chrome + attachment block + 1pt safety.
-            let total = textH + 20 + rowChrome + attachH + 1 + receiptHeight
+            let total = max(textH + 20 + rowChrome + attachH + 1, avatarHeight + 8) + receiptHeight
             cache[key] = total
             #if DEBUG
             // [BottomGapDiag][user-bubble-estimate] Cheap trace of what this
@@ -5269,7 +5317,9 @@ extension CollectionViewMessageListV3 {
                 // length fingerprint, never the text itself).
                 let n = msg(id)?.content.utf8.count ?? 0
                 let a = msg(id)?.attachments.count ?? 0
-                return "w:\(id.uuidString):\(n):\(a)" + (msg(id)?.turnContinuationBlock == nil ? "" : ":receipt")
+                let avatarSuffix = msg(id)?.role == .user && msg(id)?.agentCallback == nil
+                    && !SoulStore.cachedMetadata.userIcon.isEmpty ? ":avatar" : ""
+                return "w:\(id.uuidString):\(n):\(a)" + (msg(id)?.turnContinuationBlock == nil ? "" : ":receipt") + avatarSuffix
             case .assistantHeader(let id):
                 return "h:\(id.uuidString)"
             case .assistantFooter(let id):

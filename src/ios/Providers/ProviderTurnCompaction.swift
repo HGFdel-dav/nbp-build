@@ -533,9 +533,22 @@ final class ProviderTurnContinuationRequest: @unchecked Sendable {
     // One object per actual attempt. Never recover stage data from another task.
     private var phase = "retry_open"
     private var status: Int?
-    // A compatibility correction may open a second wire request inside one stream.
+    // A format correction already opened a second transport. Never stack
+    // partial input recovery onto it, or an ordinary retry onto a broken repair.
+    private var transports = 0
+    private var partialInputClosed = false
+    func closePartialInput() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !partialInputClosed else { return false }
+        partialInputClosed = true  // even a veto must not fall through to a generic retry
+        return !forceRewrite && transports == 1 && phase == "receive" && status == 200
+    }
+    func blocksPartialReplay() -> Bool {
+        lock.lock(); defer { lock.unlock() }; return partialInputClosed
+    }
     func beginTransport() {
         lock.lock(); defer { lock.unlock() }
+        transports += 1
         phase = "transport"
         status = nil
     }
@@ -569,6 +582,15 @@ final class ProviderTurnTaskBudget: @unchecked Sendable {
     private var recoverySpent = false
     private var handoffSpent = false
     private var transientRetries = 0
+    private var partialInputRepairUsed = false
+    // One per user task, including automatic handoffs. Also consumes a slot
+    // in the existing transient budget; never adds a second retry ladder.
+    func takePartialInputRepair() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !partialInputRepairUsed, transientRetries < 2 else { return false }
+        partialInputRepairUsed = true; transientRetries += 1
+        return true
+    }
     // Ordinary chat owns a separate consecutive-failure window. Do not reset
     // on open, metadata, transient text, a context repair, or an auto-handoff.
     private var ordinaryFailures = 0
@@ -759,11 +781,34 @@ final class ProviderTurnRun: @unchecked Sendable {
             compactionStarted = nil
         }
     }
+    // Confirmed pre-output refusal only; no persistent marker or preference changes.
+    @TaskLocal static var rejectedTurn: ProviderTurnLimitRejection?
+    private var reducedMarker: (id: String, anchor: String)?
+    func retainReducedMarker(_ id: String, anchor: String) {
+        lock.lock(); defer { lock.unlock() }
+        reducedMarker = (id, anchor)
+    }
+    func omitsWarmUp(session: String, marker: String, anchor: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return sessionForTrace == session && reducedMarker?.id == marker && reducedMarker?.anchor == anchor
+    }
+    func usesReducedMarker() -> Bool {
+        lock.lock(); defer { lock.unlock() }; return reducedMarker != nil
+    }
     @MainActor
-    func performCompaction(_ entryId: String?, route: SummaryRoute? = nil) async -> [AgentMessage]? {
-        lifecycle()?.event("begin", ["trigger":"learned_limit"])
+    func performCompaction(_ entryId: String?, route: SummaryRoute? = nil,
+                           refusal: ProviderTurnLimitRejection? = nil) async -> [AgentMessage]? {
+        if let refusal {
+            guard refusal.confirmedServerRejection, refusal.stop == .notAttempted,
+                  !refusal.exposedOutput, !hasStreamEvents(), hasSpentRecovery(), !Task.isCancelled else {
+                noteCompactionFailure(.scopeChanged); return nil
+            }
+        }
+        lifecycle()?.event("begin", ["trigger":refusal == nil ? "learned_limit" : "turn_limit"])
         setCompacting(true); defer { setCompacting(false) }
-        let reduced = await ProviderTurnRun.$summaryRoute.withValue(route) { await compact(entryId) }
+        let reduced = await ProviderTurnRun.$rejectedTurn.withValue(refusal) {
+            await ProviderTurnRun.$summaryRoute.withValue(route) { await compact(entryId) }
+        }
         if reduced != nil { markSummaryRecovery() }
         return reduced
     }

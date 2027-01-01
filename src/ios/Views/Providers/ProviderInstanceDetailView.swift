@@ -362,6 +362,7 @@ struct ProviderInstanceDetailView: View {
     private let quotaService = ProviderQuotaService.shared
     @Environment(\.dismiss) private var dismiss
 
+    @State private var formatEvidence = ProviderFormatEvidence()
     @State private var detectedChatFormat = "自动"
     @State private var chatFormatSelection = ProviderChatFormatSelection()
     private func chatFormatUpdates() -> AsyncStream<Void> {
@@ -450,6 +451,7 @@ struct ProviderInstanceDetailView: View {
         Group {
             if let instance = instance {
                 instanceContent(instance)
+                    .modifier(FormatEvidenceLoader(instance: instance, value: $formatEvidence))
                     .onAppear {
                         // [T-multikey] Re-read the persisted ring state whenever
                         // this screen appears. The old sync lived inside a
@@ -1971,6 +1973,11 @@ struct ProviderInstanceDetailView: View {
                         .foregroundStyle(isHidden || entry.isUnavailableFromProvider ? .secondary : .primary)
                     modalityIcons(for: entry.model)
                 }
+                if let instance, ProviderFormatEvidence.supports(instance),
+                   (entry.model.modalityOverride ?? .textOnly).contains(.textOutput) {
+                    Text(verbatim: formatEvidence.label(entry.model.id, instance: instance, revision: store.authRevision))
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
                 HStack(spacing: 4) {
                     Text(entry.model.id)
                         .font(.caption2)
@@ -2372,6 +2379,7 @@ struct ProviderInstanceDetailView: View {
 // MARK: - Add Custom Model Sheet
 
 struct AddCustomModelSheet: View {
+    @State private var formatEvidence = ProviderFormatEvidence()
     let instanceId: String
     @ObservedObject private var store = ProviderConfigStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -2399,6 +2407,11 @@ struct AddCustomModelSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .onChange(of: modelId) { _ in duplicateError = nil }
+                    if let instance, ProviderFormatEvidence.supports(instance) {
+                        Text(verbatim: formatEvidence.label(modelId, instance: instance, revision: store.authRevision))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .modifier(FormatEvidenceLoader(instance: instance, value: $formatEvidence))
+                    }
 
                     TextField("Display name (optional)", text: $displayName)
                         .textInputAutocapitalization(.never)
@@ -2529,6 +2542,7 @@ struct AddCustomModelSheet: View {
 // MARK: - Model Entry Detail Sheet
 
 struct ModelEntryDetailSheet: View {
+    @State private var formatEvidence = ProviderFormatEvidence()
     let entry: ModelEntry
     @ObservedObject private var store = ProviderConfigStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -2601,6 +2615,12 @@ struct ModelEntryDetailSheet: View {
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
                         }
+                    }
+
+                    if let owner = store.instance(for: entry.providerInstanceId), ProviderFormatEvidence.supports(owner) {
+                        Text(verbatim: formatEvidence.label(entry.isCustom ? modelId : entry.model.id, instance: owner, revision: store.authRevision))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .modifier(FormatEvidenceLoader(instance: owner, value: $formatEvidence))
                     }
 
                     HStack {
@@ -3458,5 +3478,66 @@ private struct KeyQuotaTokenSheet: View {
                 userID = ProviderQuotaService.userID(instanceId: instanceId, keyId: row.id) ?? ""
             }
         }
+    }
+}
+
+
+private struct ProviderFormatEvidence: Equatable {
+    var owner = ""
+    var revision: UInt = 0
+    var verified = [String:String]()
+    var declared = [String:String]()
+    @MainActor func label(_ model: String, instance: ProviderInstance, revision: UInt) -> String {
+        let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if owner == ProviderChatAPI.instanceConfiguration(instance), revision == self.revision, !id.isEmpty {
+            if let value = verified[id] { return value }
+            switch declared[id] {
+            case "both": return "供应商声明：Chat 和 Responses"
+            case "responses": return "供应商声明：Responses API"
+            case "chatCompletions": return "供应商声明：Chat Completions"
+            default: break
+            }
+        }
+        if let endpoint = ChatEndpointCatalog.endpoint(instance.effectiveCustomBaseURL ?? "") {
+            return endpoint == .responses ? "地址指向 Responses API" : "地址指向 Chat Completions"
+        }
+        return "待验证：未读取到接口声明"
+    }
+    static func supports(_ instance: ProviderInstance) -> Bool {
+        ProviderChatFormatSelection.supports(instance) && instance.effectiveCustomBaseURL != nil
+            && !instance.azureMode && !instance.codexClientMask && !instance.isOpenCodeChannel
+    }
+}
+
+@MainActor private struct FormatEvidenceLoader: ViewModifier {
+    let instance: ProviderInstance
+    @ObservedObject private var store = ProviderConfigStore.shared
+    @Binding var value: ProviderFormatEvidence
+    @State private var change = 0
+    init(instance: ProviderInstance, value: Binding<ProviderFormatEvidence>) {
+        self.instance = instance; self._value = value
+    }
+    func body(content: Content) -> some View {
+        let revision = store.authRevision
+        let identity = ProviderChatAPI.instanceConfiguration(instance)
+        return content
+            .onReceive(NotificationCenter.default.publisher(for: ChatEndpointCatalog.didChange)) { _ in change &+= 1 }
+            .onReceive(NotificationCenter.default.publisher(for: ProviderChatAPIHistory.didChange)) { _ in change &+= 1 }
+            .task(id: "\(identity).\(revision).\(change)") {
+                guard ProviderFormatEvidence.supports(instance), let base = instance.effectiveCustomBaseURL else { return }
+                let manager = ProviderMultiKeyManager.shared
+                guard let snapshot = await manager.currentCredentialSnapshotAsync(for: instance.id) else { return }
+                let key = await manager.primaryKeyAsync(for: instance.id) ?? ""
+                let id = ChatEndpointCatalog.catalogID(base: base, appendV1: instance.appendV1Suffix, key: key,
+                    userAgent: instance.supportsCustomUserAgent ? instance.effectiveCustomUserAgent : nil)
+                let hints = await Task.detached(priority: .utility) { ChatEndpointCatalog.hints(id: id) }.value
+                guard !Task.isCancelled, revision == store.authRevision,
+                      store.instance(for: instance.id) == instance,
+                      manager.isCurrentCredentialSnapshot(snapshot, for: instance.id) else { return }
+                let credentials = Set(snapshot.keys.map { ProviderChatAPI.fingerprint($0) })
+                let labels = ProviderChatAPIHistory.shared.verifiedLabels(instanceID: instance.id,
+                    configuration: identity, credentials: credentials)
+                value = ProviderFormatEvidence(owner: identity, revision: revision, verified: labels, declared: hints)
+            }
     }
 }

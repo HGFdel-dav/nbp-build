@@ -114,6 +114,17 @@ def fixture_support():
         assert source.splitlines().count(field) == support.splitlines().count(anchor) == 1, field
         support = support.replace(anchor + '\n', anchor + '\n' + field + '\n', 1)
     assert support.count('// PRODUCTION MEMBERS') == 1
+    # Keep the complete production catalog; isolate just the disk cache and
+    # substitute a reserved .invalid host for the unused nil-base fallback.
+    directory = top((P / 'OpenAI/OpenAIModelsAPI.swift').read_text(), 'enum ChatEndpointCatalog {')
+    fallback = 'let address = base ?? "https://api.openai.com"'
+    assert directory.count(fallback) == 1
+    support += '\n' + directory.replace(fallback, 'let address = base ?? "https://offline.invalid"', 1) + '''
+enum OpenAIModelsCache { static func readHints(_ id: String) -> (date: Date, values: [String:String])? { nil } }
+extension ProviderInstance {
+''' + declaration(INSTANCE, 'var supportsCustomUserAgent: Bool {') + '''
+}
+'''
     return support.replace('// PRODUCTION MEMBERS', '\n\n'.join(production_fragments()))
 
 
@@ -323,11 +334,23 @@ class SourceContracts(unittest.TestCase):
         self.assertNotIn('import Security', text)
         for token in ('URLSession', 'SecItemCopyMatching', 'SecItemAdd', 'Process()', 'https://api.openai'):
             self.assertNotIn(token, text)
+        catalog = (ROOT / 'src/ios/Providers/OpenAI/OpenAIModelsAPI.swift').read_text()
+        self.assertIn('OpenAIModelsCache.readHints(id)', catalog)
+        self.assertIn('static func hint(model:', catalog)
+        user_agent = 'var supportsCustomUserAgent: Bool {'
+        self.assertEqual(text.count(user_agent), 1)
+        self.assertEqual(text.count(declaration(INSTANCE, user_agent)), 1)
+        generated = top(text, 'enum ChatEndpointCatalog {')
+        self.assertEqual(generated.count('"https://offline.invalid"'), 1)
+        self.assertEqual(generated.replace('"https://offline.invalid"', '"https://api.openai.com"'),
+                         top(catalog, 'enum ChatEndpointCatalog {'))
+        self.assertIn('check(await provider.turnCompactionContext!.validate(), "fixed compaction accepts main")', text)
+        self.assertIn('"fixed retains real compaction configure"', text)
         self.assertIn('for strategy in MultiKeyStrategy.allCases', text)
         for label in ('disabled-main-fallback', 'empty-ring', 'switch-off', 'trim-dedup',
                       'replaced', 'deleted', 'disabled', 'cooldown', 'status-main',
                       'status-mixed', 'entry-during-await', 'revision-during-await',
-                      'cancel-during-await', 'fixed-format', 'save-does-not-upgrade-reply'):
+                      'cancel-during-await', 'manual fixed route context', 'manual fixed context validates', 'legacy remains fixed', 'save-does-not-upgrade-reply'):
             self.assertIn('"' + label + '"', text)
 
 

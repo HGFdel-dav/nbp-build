@@ -19,8 +19,8 @@ class Wiring(unittest.TestCase):
     def test_identity_has_one_build_and_old_app_baseline(self):
         cfg=release.config(ROOT/'scripts/app-release.json')
         marker=json.loads((ROOT/'scripts/app-release-validation-only.json').read_text())
-        self.assertIs(type(cfg['build']),int);self.assertEqual(cfg['build'],438)
-        self.assertEqual(cfg['version'],'1.16');self.assertEqual(marker['build'],438)
+        self.assertIs(type(cfg['build']),int);self.assertEqual(cfg['build'],439)
+        self.assertEqual(cfg['version'],'1.16');self.assertEqual(marker['build'],439)
         self.assertIs(marker['publication_allowed'],False)
         self.assertEqual(marker['mode'],'build-verify-only')
         source=(ROOT/'scripts/app_release.py').read_text()

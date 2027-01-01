@@ -7165,10 +7165,23 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             guard self.compactionResumeToolsArePaired() else {
                 recoveryRun?.noteCompactionFailure(.brokenTools); return nil
             }
-            guard let target = self.budgetCompactionTarget(before: budgetProtectedRawId)
-                    ?? self.withinTurnCompactionTarget(before: budgetProtectedRawId),
-                  let taskIndex = self.agentHistory.firstIndex(where: { $0.dbMessageId == budgetProtectedRawId }),
-                  let anchorIndex = self.agentHistory.firstIndex(where: { $0.dbMessageId == target.rawId }),
+            let refusal = ProviderTurnRun.rejectedTurn
+            let target = self.budgetCompactionTarget(before: budgetProtectedRawId)
+                ?? self.withinTurnCompactionTarget(before: budgetProtectedRawId)
+            // If the previous summary already reaches this task, another model
+            // summary would cover an empty interval. Reuse only a valid cut.
+            var reuse: CompactMarker?
+            if refusal != nil, let prior = self.cachedLatestMarker,
+               let previous = Self.reusableTurnAnchor(prior, session: learnedSession,
+                    history: self.agentHistory, protectedID: budgetProtectedRawId) {
+                let proposed = target.flatMap { cut in self.agentHistory.firstIndex { $0.dbMessageId == cut.rawId } }
+                if self.agentHistory[previous + 1].dbMessageId == budgetProtectedRawId ||
+                    (proposed ?? previous) <= previous { reuse = prior }
+            }
+            guard let rawAnchor = reuse?.lastCompactedMessageId ?? target?.rawId,
+                  let protectedID = budgetProtectedRawId, !protectedID.isEmpty,
+                  let taskIndex = self.agentHistory.firstIndex(where: { $0.dbMessageId == protectedID }),
+                  let anchorIndex = self.agentHistory.firstIndex(where: { $0.dbMessageId == rawAnchor }),
                   anchorIndex < taskIndex || (anchorIndex > taskIndex && anchorIndex < self.agentHistory.count - 4) else {
                 recoveryRun?.noteCompactionFailure(.noSafeCut); return nil
             }
@@ -7215,33 +7228,60 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     historyStart < self.agentHistory.count &&
                     ProviderTaskHistoryFingerprint.make(self.agentHistory[historyStart...]) == historyFingerprint
             }
-            let outcome = await ProviderTurnRun.$isRecoverySummary.withValue(true) {
-                await ProviderTurnRun.$current.withValue(nil) {
-                    await self.compactBefore(target.uiId, allowDuringProcessing: true, explicitRawAnchor: target.rawId,
-                        validity: recoveryIsCurrent, recoveryRun: recoveryRun)
+            if reuse == nil {
+                guard let target else { recoveryRun?.noteCompactionFailure(.noSafeCut); return nil }
+                let outcome = await ProviderTurnRun.$isRecoverySummary.withValue(true) {
+                    await ProviderTurnRun.$current.withValue(nil) {
+                        await self.compactBefore(target.uiId, allowDuringProcessing: true, explicitRawAnchor: target.rawId,
+                            validity: recoveryIsCurrent, recoveryRun: recoveryRun)
+                    }
                 }
-            }
-            guard outcome == .success else {
-                if !recoveryIsCurrent() { recoveryRun?.noteCompactionFailure(.scopeChanged) }
-                else if outcome == .cancelled { recoveryRun?.noteCompactionFailure(.cancelled) }
-                else if outcome == .skipped { recoveryRun?.noteCompactionFailure(.skipped) }
-                return nil
+                guard outcome == .success else {
+                    if !recoveryIsCurrent() { recoveryRun?.noteCompactionFailure(.scopeChanged) }
+                    else if outcome == .cancelled { recoveryRun?.noteCompactionFailure(.cancelled) }
+                    else if outcome == .skipped { recoveryRun?.noteCompactionFailure(.skipped) }
+                    return nil
+                }
             }
             guard recoveryIsCurrent() else {
                 recoveryRun?.noteCompactionFailure(.scopeChanged); return nil
             }
-            guard let marker = self.cachedLatestMarker, marker.id != markerBefore,
-                  marker.version >= 2, marker.lastCompactedMessageId == target.rawId,
+            guard let marker = self.cachedLatestMarker,
+                  (reuse == nil ? marker.id != markerBefore : marker.id == reuse?.id && marker.summary == reuse?.summary),
+                  marker.version >= 2, marker.lastCompactedMessageId == rawAnchor,
                   !marker.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let persisted = await ChatStore.shared.getCompactMarker(id: marker.id),
                   persisted.sessionId == learnedSession, persisted.summary == marker.summary,
-                  persisted.version == marker.version, persisted.lastCompactedMessageId == target.rawId else {
+                  persisted.version == marker.version, persisted.lastCompactedMessageId == rawAnchor else {
                 recoveryRun?.noteCompactionFailure(.commitFailed); return nil
             }
-            guard recoveryIsCurrent(), self.cachedLatestMarker?.id == marker.id else {
+            if refusal != nil {
+                guard let session = learnedSession, marker.sessionId == session,
+                      let latest = await ChatStore.shared.latestCompactMarker(sessionId: session),
+                      latest.id == marker.id, latest.version == marker.version,
+                      latest.sessionId == session, latest.lastCompactedMessageId == rawAnchor,
+                      latest.summary == marker.summary else {
+                    recoveryRun?.noteCompactionFailure(.commitFailed); return nil
+                }
+            }
+            guard recoveryIsCurrent(), self.cachedLatestMarker?.id == marker.id,
+                  self.cachedLatestMarker?.summary == marker.summary,
+                  self.cachedLatestMarker?.version == marker.version,
+                  self.cachedLatestMarker?.lastCompactedMessageId == rawAnchor else {
                 recoveryRun?.noteCompactionFailure(.scopeChanged); return nil
             }
-            let history = self.effectiveAgentHistory()
+            let omit = refusal != nil && anchorIndex < taskIndex
+            let history: [AgentMessage]
+            if omit {
+                guard let recoveryRun, self.activeTurnRecoveryRun === recoveryRun,
+                      Self.reusableTurnAnchor(marker, session: learnedSession, history: self.agentHistory,
+                                              protectedID: protectedID) == anchorIndex else {
+                    recoveryRun?.noteCompactionFailure(.noSafeCut); return nil
+                }
+                history = Self.dropOrphanedToolParts(self.effectiveAgentHistoryUncounted(omittingWarmUpFor: marker.id), logger: logger)
+            } else {
+                history = self.effectiveAgentHistory()
+            }
             let afterTokens = ContextSizeMeter.estimateTokens(history, includeReasoning: compareReasoning)
             // Hold the ratio/fixed costs constant: a different calibration/model
             // is not evidence that the effective summary made the input smaller.
@@ -7249,6 +7289,14 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             guard ProviderTurnRun.count(history) < before,
                   afterTokens < beforeTokens, measuredAfter < beforeMeasurement.measured else {
                 recoveryRun?.noteCompactionFailure(.notReduced); return nil
+            }
+            if omit {
+                // The wrapper independently checks the actual outbound copy. Reject
+                // unchanged history or a stated bound that the live tail still meets.
+                if let limit = refusal?.limit, ProviderTurnRun.count(history) >= limit {
+                    recoveryRun?.noteCompactionFailure(.notReduced); return nil
+                }
+                recoveryRun?.retainReducedMarker(marker.id, anchor: rawAnchor)
             }
             recoveryRun?.lifecycle()?.event("history", ["before":String(before), "after":String(ProviderTurnRun.count(history)),
                 "before_tokens":String(beforeTokens), "after_tokens":String(afterTokens),

@@ -246,7 +246,7 @@ final class OpenAIAgentProvider: AgentProvider {
                                 verifiedRecovery = true
                                 lifecycle.event("verification", ["recorded":"0", "reason":"learned_limit", "after":String(ProviderTurnRun.count(history))])
                             }
-                            terminal = verifiedRecovery ? "restored" : "not_restored"
+                            terminal = verifiedRecovery ? "restored" : (toolEnd && sawTool ? "tool_calls" : "not_restored")
                             continuation.finish(); return
                         } catch let rejection as ProviderTurnLimitRejection {
                             try Task.checkCancellation()
@@ -269,7 +269,7 @@ final class OpenAIAgentProvider: AgentProvider {
                             if retried { throw rejection.stopped(.retryRejected) }
                             guard !exposed, !retried, run.takeRecovery() else { throw rejection }
                             failure = rejection; retried = true
-                            guard let reduced = await run.performCompaction(context.entryId, route: context.summaryRoute(rejection.responses)) else { throw run.compactionFailure(rejection) }
+                            guard let reduced = await run.performCompaction(context.entryId, route: context.summaryRoute(rejection.responses), refusal: rejection) else { throw run.compactionFailure(rejection) }
                             guard ProviderTurnRun.count(reduced) < ProviderTurnRun.count(history) && run.historyTokens(reduced) < run.historyTokens(history) else { throw rejection.stopped(.notReduced) }
                             try Task.checkCancellation()
                             guard await context.validate(), await run.enabled() else { throw rejection.stopped(.scopeChanged) }
@@ -281,7 +281,10 @@ final class OpenAIAgentProvider: AgentProvider {
                             // replay a recovered task. The only transient allowance is the
                             // existing task-wide budget, on this same concrete provider.
                             if error is ProviderClientAdmissionRejection || error is ProviderContextCapacityRejection { throw error }
-                            let recovering = run.hasSummaryRecovery() || retried || proactiveCompacted
+                            // A previous tool round recovered. Do not invent a fresh
+                            // learned-limit trigger on this request. Keep replay fences.
+                            let recovering = retried || proactiveCompacted
+                            let followingTool = run.hasSummaryRecovery() && !recovering
                             let info = attempt.diagnostic()
                             let stage = emitted || info.stage == "receive" ? "receive" : nil
                             let httpStatus: (Error) -> Int? = {
@@ -290,11 +293,13 @@ final class OpenAIAgentProvider: AgentProvider {
                                 return nil
                             }
                             if let noReplay = error as? ProviderChatAPINoReplayFailure {
+                                if followingTool { throw noReplay.afterSummaryToolStep(exposed: emitted, status: httpStatus(noReplay.underlying)) }
                                 throw recovering ? noReplay.recovering(afterTurnRejection: failure != nil, exposedOutput: emitted,
                                     stage: stage, httpStatus: info.http ?? httpStatus(noReplay.underlying)) : noReplay
                             }
-                            guard recovering || exposed else { throw error }
-                            if !exposed, run.mayRetryTransient(error),
+                            guard recovering || followingTool || exposed else { throw error }
+                            if !exposed, run.mayRetryTransient(error), !attempt.blocksPartialReplay(),
+                               !run.usesReducedMarker() || !retried,
                                await run.enabled(), await run.ownsTurn(), await context.validate(),
                                let attempt = run.taskBudget.takeTransientRetry() {
                                 lifecycle.event("retry_error", ["reason":"transient", "retry":String(attempt)])
@@ -306,6 +311,7 @@ final class OpenAIAgentProvider: AgentProvider {
                                 continue
                             }
                             let noReplay = ProviderChatAPINoReplayFailure(underlying: error, exposedOutput: emitted)
+                            if followingTool { throw noReplay.afterSummaryToolStep(exposed: emitted, status: httpStatus(error)) }
                             throw recovering ? noReplay.recovering(afterTurnRejection: failure != nil, exposedOutput: emitted,
                                 stage: stage, httpStatus: httpStatus(error)) : noReplay
                         }
@@ -325,6 +331,10 @@ final class OpenAIAgentProvider: AgentProvider {
                         lifecycle.event("verification", ["recorded":"0", "reason":rejection.traceStop, "error_code":String(rejection.causeCode ?? 0)])
                         logger.info("[TurnCompact] stopped stage=\(String(describing: rejection.stop)) serverRejection=\(rejection.confirmedServerRejection) causeCode=\(rejection.causeCode ?? 0)")
                         continuation.finish(throwing: rejection.afterOutput(emitted))
+                    }
+                    else if failure == nil && !proactiveCompacted && run.hasSummaryRecovery() {
+                        continuation.finish(throwing: ProviderChatAPINoReplayFailure(underlying: error)
+                            .afterSummaryToolStep(exposed: emitted, status: nil))
                     }
                     else if failure != nil || run.hasSummaryRecovery() {
                         lifecycle.event("verification", ["recorded":"0", "reason":"retry_failed", "error_code":String((error as NSError).code)])
@@ -1373,7 +1383,38 @@ final class OpenAIAgentProvider: AgentProvider {
             body["service_tier"] = "priority"
         }
 
-        let (lineStream, _) = try await provider.streamRaw(body: body, isResponsesAPI: true)
+        let (original, status) = try await provider.streamRaw(body: body, isResponsesAPI: true)
+        let lineStream: LocalCallPrefix.Lines
+        let partialAttempt = ProviderTurnRun.summaryRequest
+        if status == 200, let run = ProviderTurnRun.current, run.hasSummaryRecovery(),
+           !ProviderTurnRun.isRecoverySummary, let partialAttempt, !run.usesReducedMarker(),
+           !run.hasStreamEvents(), !run.usesContinuation, !isCodexOAuth, !provider.isOAuth, !provider.isAzure,
+           !provider.codexClientMask, provider.perRequestHeaders == nil, provider.overrideExtraBody.isEmpty,
+           let context = provider.turnCompactionContext, !responsesTools.isEmpty,
+           responsesTools.allSatisfy({ $0["type"] as? String == "function" }),
+           let snapshot = try? JSONSerialization.data(withJSONObject: body) {
+            let functions = Set(responsesTools.compactMap { $0["name"] as? String })
+            lineStream = LocalCallPrefix.protect(original, functions: functions) { [self] in
+                try Task.checkCancellation()
+                guard partialAttempt.closePartialInput(), ProviderTurnRun.summaryRequest === partialAttempt,
+                      !run.hasStreamEvents(), await run.enabled(), await run.ownsTurn(),
+                      await context.validate(), run.taskBudget.takePartialInputRepair() else { return nil }
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                try Task.checkCancellation()
+                guard await run.enabled(), await context.validate(), await run.ownsTurn(),
+                      !run.hasStreamEvents(), !Task.isCancelled,
+                      let unchanged = try JSONSerialization.jsonObject(with: snapshot) as? [String:Any] else {
+                    throw ProviderChatAPIError.requestScopeChanged
+                }
+                logger.info("[PartialInput] session=\(CompactLifecycleTrace.fingerprint(run.sessionForTrace ?? "unknown")) reason=upstream_http2 policy=same_key_once")
+                do {
+                    let (fresh, _) = try await self.provider.streamRaw(body: unchanged, isResponsesAPI: true,
+                        partialRepair: (run, context))
+                    return fresh
+                } catch is CancellationError { throw CancellationError() }
+                catch { throw ProviderChatAPINoReplayFailure(underlying: error) }
+            }
+        } else { lineStream = original }
 
         return AsyncThrowingStream { continuation in
             let task = Task {
@@ -1683,6 +1724,9 @@ final class OpenAIAgentProvider: AgentProvider {
                         }
                     }
                     continuation.finish()
+                } catch let failure as ProviderChatAPINoReplayFailure {
+                    // Preserve the cause and the no-replay boundary across the parser.
+                    continuation.finish(throwing: failure)
                 } catch {
                     let failure: Error = (error as? ProviderTurnLimitRejection).map { $0 as Error }
                         ?? (error as? ProviderContextCapacityRejection).map { $0 as Error }
@@ -1726,7 +1770,9 @@ final class OpenAIAgentProvider: AgentProvider {
     static func shouldSendPromptCacheKey(for provider: OpenAIProvider) -> Bool {
         // Automatic discovery is not the user's explicit opt-in to optional
         // relay-specific body fields; neither setup nor correction adds them.
-        if provider.chatAPIContext != nil { return false }
+        if let context = provider.chatAPIContext {
+            return context.instance.chatAPIFormatMode == .responses
+        }
         if provider.customBaseURL == nil && !provider.isAzure { return true }
         return provider.forceResponsesAPI
     }
@@ -3362,3 +3408,174 @@ struct DSMLStreamFilter {
         return text
     }
 }
+
+
+// BEGIN PARTIAL_LOCAL_CALL_439
+// The only replayable prefix is an *unpublished*, incomplete local function call.
+// Text, reasoning, server tools, usage, parallel calls, completed arguments, any
+// unfamiliar shape or excess buffering permanently close the window. No logging
+// of response IDs, arguments, names, errors or request data here.
+private struct LocalCallPrefix {
+    enum Decision { case hold, forward, upstreamBreak }
+    private var itemID: String?
+    private var arguments = ""
+    private var lines = 0
+    private var bytes = 0
+    private var closed = false
+    private var eventName: String?
+    let functions: Set<String>
+    init(functions: Set<String>) { self.functions = functions }
+    mutating func inspect(_ line: String) -> Decision {
+        guard !closed else { return .forward }
+        lines += 1; bytes += line.utf8.count
+        let verdict: Decision
+        if lines > 4096 || bytes > 512 * 1024 { verdict = .forward }
+        else if line.isEmpty || line.hasPrefix(":") { verdict = .hold }
+        else if line.hasPrefix("event: "), eventName == nil {
+            eventName = String(line.dropFirst(7)); verdict = .hold
+        } else { verdict = parse(line); eventName = nil }
+        if verdict != .hold { closed = true }
+        return verdict
+    }
+    // An accepted tool call uses an object. Only a *strictly unfinished*
+    // object prefix is eligible, never merely a JSON decoding failure. Check
+    // once, at the break, not after every fragment of a long file write.
+    private static func incompleteObject(_ text: String) -> Bool {
+        var ends = [UInt8]()
+        var quoted = false, escaped = false
+        var last: UInt8 = 0
+        for b in text.utf8 {
+            if quoted {
+                guard b >= 32 else { return false }
+                if escaped { escaped = false }
+                else if b == 92 { escaped = true }
+                else if b == 34 { quoted = false; last = b }
+                continue
+            }
+            if b == 32 || b == 9 || b == 10 || b == 13 { continue }
+            if ends.isEmpty && b != 123 { return false }
+            switch b {
+            case 123: ends.append(125)
+            case 91: ends.append(93)
+            case 34: quoted = true
+            case 125, 93:
+                // A closed root is final, even if followed by more bytes.
+                guard last != 44, ends.popLast() == b, !ends.isEmpty else { return false }
+            default: break
+            }
+            guard ends.count <= 64 else { return false }
+            last = b
+        }
+        guard !ends.isEmpty, !escaped else { return false }
+        // Require evidence that appending a suffix, without changing a single
+        // received byte, can produce a valid object. Never send this test data.
+        var probe = text
+        if quoted { probe += "\"" }
+        if !quoted && last == 58 { probe += "null" }
+        if !quoted && last == 44 { probe += ends.last == 125 ? "\"_\":null" : "null" }
+        probe += String(decoding: ends.reversed(), as: UTF8.self)
+        return (try? JSONSerialization.jsonObject(with: Data(probe.utf8))) is [String: Any]
+    }
+    private mutating func parse(_ line: String) -> Decision {
+        guard line.hasPrefix("data:"),
+              let event = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String:Any],
+              let type = event["type"] as? String,
+              eventName == nil || eventName == type else { return .forward }
+        if type == "error" {
+            // Neither envelope may carry usage, a second cause, completed
+            // output or any other unrecognised evidence. Never infer success
+            // or retryability from a generic decoding error.
+            let allowed: Set<String> = ["type", "code", "message", "param", "sequence_number", "event_id"]
+            let error: [String:Any]
+            if let nested = event["error"] {
+                guard Set(event.keys).isSubset(of: ["type", "error", "sequence_number", "event_id"]),
+                      let inner = nested as? [String:Any] else { return .forward }
+                error = inner
+            } else { error = event }
+            guard itemID != nil, Set(error.keys).isSubset(of: allowed),
+                  error["code"] as? String == "upstream_http2_stream_error",
+                  error["message"] as? String == "Upstream HTTP/2 stream failed",
+                  error["type"] as? String == "error",
+                  error["param"] == nil || error["param"] is NSNull,
+                  Self.incompleteObject(arguments) else { return .forward }
+            return .upstreamBreak
+        }
+        guard event["error"] == nil || event["error"] is NSNull,
+              event["usage"] == nil, event["status"] == nil else { return .forward }
+        let envelope: Set<String> = ["type", "sequence_number", "event_id"]
+        switch type {
+        case "response.created", "response.in_progress":
+            guard Set(event.keys).isSubset(of: envelope.union(["response"])),
+                  itemID == nil, let header = event["response"] as? [String:Any],
+                  (header["output"] as? [Any])?.isEmpty == true,
+                  header["error"] == nil || header["error"] is NSNull,
+                  header["usage"] == nil || header["usage"] is NSNull,
+                  header["incomplete_details"] == nil || header["incomplete_details"] is NSNull,
+                  header["status"] as? String == "in_progress" else { return .forward }
+        case "response.output_item.added":
+            guard Set(event.keys).isSubset(of: envelope.union(["output_index", "item"])),
+                  itemID == nil, let item = event["item"] as? [String:Any],
+                  Set(item.keys).isSubset(of: ["type", "id", "name", "call_id", "arguments", "status"]),
+                  item["type"] as? String == "function_call", item["arguments"] as? String == "",
+                  let id = item["id"] as? String, !id.isEmpty,
+                  let call = item["call_id"] as? String, !call.isEmpty,
+                  let name = item["name"] as? String, functions.contains(name),
+                  item["status"] == nil || item["status"] as? String == "in_progress" else { return .forward }
+            itemID = id
+        case "response.function_call_arguments.delta":
+            guard Set(event.keys).isSubset(of: envelope.union(["item_id", "output_index", "delta", "obfuscation"])),
+                  let itemID, event["item_id"] as? String == itemID,
+                  let delta = event["delta"] as? String else { return .forward }
+            arguments += delta
+        default: return .forward
+        }
+        return .hold
+    }
+
+    typealias Lines = AsyncThrowingStream<String,Error>
+    static func protect(_ first: Lines, functions: Set<String>,
+                        replacement: @escaping @Sendable () async throws -> Lines?) -> Lines {
+        Lines { out in
+            let pump = Task {
+                var prefix = LocalCallPrefix(functions: functions)
+                var held = [String]()
+                do {
+                    for try await line in first {
+                        try Task.checkCancellation()
+                        switch prefix.inspect(line) {
+                        case .hold: held.append(line); continue
+                        case .upstreamBreak:
+                            // Replace the whole unpublished prefix atomically.
+                            held.removeAll()
+                            let fresh = try await replacement()
+                            try Task.checkCancellation()
+                            if let fresh {
+                                // The second stream never re-enters this gate.
+                                for try await next in fresh {
+                                    try Task.checkCancellation(); out.yield(next)
+                                }
+                                out.finish(); return
+                            }
+                            // A veto is terminal: expose just the original error,
+                            // never the old prefix or stray frames after the error.
+                            out.yield(line); out.finish(); return
+                        case .forward: break
+                        }
+                        if !held.isEmpty {
+                            for value in held { out.yield(value) }; held.removeAll()
+                        }
+                        out.yield(line)
+                    }
+                    try Task.checkCancellation()
+                    for value in held { out.yield(value) }
+                    out.finish()
+                } catch {
+                    if !Task.isCancelled { for value in held { out.yield(value) } }
+                    out.finish(throwing: error)
+                }
+            }
+            out.onTermination = { _ in pump.cancel() }
+        }
+    }
+}
+// END PARTIAL_LOCAL_CALL_439

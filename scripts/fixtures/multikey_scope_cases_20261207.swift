@@ -227,10 +227,13 @@
             ProviderConfigStore.shared.instances[instance.id] = instance
             let provider = OpenAIProvider(key: "main-key", instance: instance)
             ProviderChatAPI.configure(provider, instance: instance, entry: entry)
-            check(provider.chatAPIContext == nil, "fixed-format")
             check(provider.turnCompactionContext != nil, "fixed retains real compaction configure")
             check(await provider.turnCompactionContext!.validate(), "fixed compaction accepts main")
-            if let mode { check(provider.forceResponsesAPI == (mode == .responses), "fixed route unchanged") }
+            if let mode {
+                check(provider.chatAPIContext?.initial == (mode == .responses ? .responses : .chatCompletions), "manual fixed route context")
+                check(await provider.chatAPIContext!.validate(), "manual fixed context validates")
+                check(provider.forceResponsesAPI == (mode == .responses), "fixed route unchanged")
+            } else { check(provider.chatAPIContext == nil, "legacy remains fixed") }
         }
         let (instance, entry) = setup("stage-errors")
         let provider = configured("main-key", instance, entry)

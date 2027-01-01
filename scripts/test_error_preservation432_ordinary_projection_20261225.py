@@ -329,6 +329,32 @@ def recovery438_rows():
 
 from swift438_compile_projection import before_compile_fix
 
+# Historical comparisons only. A new hash cannot be inferred during the test.
+# Production extraction and current-behaviour tests must still read the live files.
+PARENT439 = '97d5fac2b1e7f9c4a1198ea59c8e687125882967'
+INPUT439 = {
+    API: ('87e96f4c8f05475203ddac8c6ba9d7c004aa540730c54d3f19e3ec8e5772204b', 'd3b8bf1025c6ea159f257e519446292ba4ad2ae62d46beb084a7e3100a17288b'),
+    'src/ios/Providers/ProviderTurnCompaction.swift': ('194afc4bf531747dd0c435def5bca09bf3b76b0ad250dd90759144bc13dbd697', 'ad5e0685908882e3e8fc7f8ae99119879dfc8301e72546516e4b294807e40856'),
+    'src/ios/Providers/OpenAI/OpenAIAgentProvider.swift': ('a08382f0f3e35ce64a9b50ef312ff9d67ffd2b205ca08c8bf5e312f146a5641d', '9229000515988de46a0e41975c441597eca713eafb326e8a24c3862863f5a6c3'),
+    'src/ios/Providers/OpenAI/OpenAIProvider.swift': ('332214d6fcddf6d348552484acf95efb02a4843238548410d9f704b2455f775e', '85d1b2c665444d95a22ce91e4e7154b890f412cc814617955f888d6bb8a3331b'),
+}
+
+@lru_cache(maxsize=4)
+def parent439(path):
+    assert path in INPUT439
+    raw = subprocess.check_output(['git','show',PARENT439 + ':' + path],cwd=ROOT)
+    assert digest(raw) == INPUT439[path][1], path
+    return raw.decode('utf-8')
+
+def before_endpoint439(path, text, strict=False):
+    if path not in INPUT439:
+        return text
+    if digest(text) != INPUT439[path][0]:
+        if strict:
+            raise AssertionError('unreviewed 439 recovery input: ' + path)
+        return text
+    return parent439(path)
+
 def before_unified_recovery438(path, text):
     """Strict inverse: unknown, hybrid and already-reverted live files fail."""
     assert path in PATHS, 'unreviewed recovery438 path'
@@ -347,7 +373,7 @@ def project_unified_recovery438(path, text):
     row = recovery438_rows().get(path)
     if row is None:
         return text
-    text = before_compile_fix(path, text)
+    text = before_compile_fix(path, before_endpoint439(path, text))
     if digest(text) != row['from_sha256']:
         return text
     return before_unified_recovery438(path, text)
@@ -359,6 +385,16 @@ def check_unified_recovery438():
         live = (ROOT / path).read_bytes().decode('utf-8')
         prior = subprocess.check_output(['git', 'show', RECOVERY438_PARENT + ':' + path], cwd=ROOT).decode('utf-8')
         before_compile_fix(path, live, require_live=True)
+        assert project_unified_recovery438(path, live) == prior
+        if path in INPUT439:
+            for wrong in (parent439(path), live[:-1], live+' ', live.replace('\n','\r\n')):
+                assert before_endpoint439(path, wrong) == wrong
+                try:
+                    before_endpoint439(path, wrong, strict=True)
+                except AssertionError:
+                    continue
+                raise AssertionError('accepted partial, stale or foreign input: '+path)
+            live = before_endpoint439(path, live, strict=True)
         assert before_unified_recovery438(path, live) == prior
         assert project_unified_recovery438(path, live) == prior
         assert project_unified_recovery438(path, prior) == prior

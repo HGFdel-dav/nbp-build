@@ -281,7 +281,7 @@ class SourceContracts(unittest.TestCase):
         for marker in ('func lease(for instanceId:', 'func recordFailure(lease:', 'private func reserveCursor('):
             current = declaration(M, marker)
             if marker == 'func recordFailure(lease:':
-                # Only these three exact single-site changes since b0bec05.
+                # Three policy/stat edits and a single anonymized diagnostic since b0bec05.
                 # Both non-key denials must stop before stats or cooldown.
                 policy = declaration(M, 'var mayTryAnotherKey: Bool')
                 self.assertIn('.identityRejected: return false', policy)
@@ -294,6 +294,8 @@ class SourceContracts(unittest.TestCase):
                      '            case .forbidden: return nil\n'),
                     ('            // Nothing about the key is wrong, so do not park or cool it down.\n'
                      '            case .identityRejected: return nil\n', ''),
+                    ('        Self.logger.info("key failure instance=\\(CompactLifecycleTrace.fingerprint(instanceId)) slot=\\(ProviderLeaseTrace.tag(instanceId, lease)) kind=\\(kind) cooldown=\\(kind == .credential || kind == .quota ? "5m" : "-")")\n',
+                     '        Self.logger.info("key failure instance=\\(instanceId.prefix(8)) row=\\(lease.id) kind=\\(kind) cooldown=\\(kind == .credential || kind == .quota ? "5m" : "-")")\n'),
                 ):
                     self.assertEqual(current.count(approved), 1, approved)
                     current = current.replace(approved, original, 1)

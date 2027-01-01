@@ -16,14 +16,16 @@ enum OpenAIModelsAPI {
     private static let defaultBaseURL = "https://api.openai.com"
 
     static func fetchModels(apiKey: String, baseURL: String? = nil, appendV1Suffix: Bool = true, forceRefresh: Bool = false, userAgent: String? = nil) async throws -> [LLMModel] {
-        if !forceRefresh, let cached = OpenAIModelsCache.load(credential: apiKey) {
+        let catalogID = ChatEndpointCatalog.catalogID(base: baseURL, appendV1: appendV1Suffix, key: apiKey, userAgent: userAgent)
+        if !forceRefresh, let cached = OpenAIModelsCache.load(credential: catalogID) {
             logger.info("Returning \(cached.count) cached models (API key)")
             return cached
         }
 
         let isCustomBase = baseURL != nil
-        let base = appendV1Suffix ? stripV1Suffix(baseURL ?? defaultBaseURL) : (baseURL ?? defaultBaseURL)
-        let v1Path = appendV1Suffix ? "/v1" : ""
+        let source = ChatEndpointCatalog.listSource(baseURL ?? defaultBaseURL, appendV1: appendV1Suffix)
+        let base = source.appendV1 ? stripV1Suffix(source.base) : source.base
+        let v1Path = source.appendV1 ? "/v1" : ""
         guard let plain = URL(string: URLBuilding.join(base, v1Path, "/models")),
               var components = URLComponents(url: plain, resolvingAgainstBaseURL: false) else {
             throw LLMError.providerError(message: "Invalid base URL: \(base)")
@@ -44,8 +46,9 @@ enum OpenAIModelsAPI {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         if let ua = userAgent { request.setValue(ua, forHTTPHeaderField: "User-Agent") }
         logger.info("Fetching OpenAI models (API key auth, custom base: \(isCustomBase), appendV1: \(appendV1Suffix))")
-        let models = try await performFetch(request, filterOpenAIOnly: !isCustomBase)
-        OpenAIModelsCache.save(models, credential: apiKey)
+        let (models, hints) = try await performFetch(request, filterOpenAIOnly: !isCustomBase)
+        OpenAIModelsCache.save(models, credential: catalogID, hints: hints)
+        ChatEndpointCatalog.publish(hints, id: catalogID, date: Date())
         return models
     }
 
@@ -327,7 +330,7 @@ enum OpenAIModelsAPI {
         }
     }
 
-    private static func performFetch(_ request: URLRequest, filterOpenAIOnly: Bool = true) async throws -> [LLMModel] {
+    private static func performFetch(_ request: URLRequest, filterOpenAIOnly: Bool = true) async throws -> ([LLMModel], [String: String]) {
         guard let start = request.url else {
             throw LLMError.providerError(message: "Missing models URL")
         }
@@ -436,12 +439,7 @@ enum OpenAIModelsAPI {
 
         let enriched = ModelsDevAPI.enrichModels(models)
         logger.info("Fetched \(modelsArray.count) total models, \(enriched.count) returned (filterOpenAIOnly: \(filterOpenAIOnly))")
-        if let first = modelsArray.first,
-           let debugData = try? JSONSerialization.data(withJSONObject: first, options: [.prettyPrinted, .sortedKeys]),
-           let debugStr = String(data: debugData, encoding: .utf8) {
-            logger.info("First model raw JSON:\n\(debugStr)")
-        }
-        return enriched
+        return (enriched, ChatEndpointCatalog.declarations(modelsArray))
     }
 
     /// Strip `_input` / `_output` suffix and lowercase. Provider APIs are inconsistent —
@@ -462,6 +460,7 @@ private enum OpenAIModelsCache {
     private struct Entry: Codable {
         let models: [LLMModel]
         let date: Date
+        var hints: [String: String]? = nil
     }
 
     private static let ttl: TimeInterval = 7 * 24 * 3600
@@ -480,20 +479,137 @@ private enum OpenAIModelsCache {
         cacheDir.appendingPathComponent(cacheKey(for: credential) + ".json")
     }
 
+    static func readHints(_ id: String) -> (date: Date, values: [String:String])? {
+        struct IndexOnly: Decodable { let date: Date; let hints: [String:String]? }
+        guard let data = try? Data(contentsOf: cacheFile(for: id), options: .mappedIfSafe),
+              let entry = try? JSONDecoder().decode(IndexOnly.self, from: data),
+              (0..<ttl).contains(Date().timeIntervalSince(entry.date)), let hints = entry.hints else { return nil }
+        return (entry.date, hints)
+    }
+
     static func load(credential: String) -> [LLMModel]? {
         let file = cacheFile(for: credential)
         guard let data = try? Data(contentsOf: file),
               let entry = try? JSONDecoder().decode(Entry.self, from: data),
-              Date().timeIntervalSince(entry.date) < ttl else {
+              (0..<ttl).contains(Date().timeIntervalSince(entry.date)) else {
             return nil
+        }
+        if let hints = entry.hints {
+            ChatEndpointCatalog.publish(hints, id: credential, date: entry.date)
         }
         return entry.models
     }
 
-    static func save(_ models: [LLMModel], credential: String) {
-        let entry = Entry(models: models, date: Date())
+    static func save(_ models: [LLMModel], credential: String, hints: [String: String]? = nil) {
+        let entry = Entry(models: models, date: Date(), hints: hints)
         guard let data = try? JSONEncoder().encode(entry) else { return }
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         try? data.write(to: cacheFile(for: credential), options: .atomic)
+    }
+}
+
+// Only endpoint capabilities explicitly supplied by THIS model's directory.
+// Never infer them from a model name, a different publisher or a URL in metadata.
+enum ChatEndpointCatalog {
+    static func declarations(_ rows: [[String:Any]]) -> [String:String] {
+        var results = [String:String]()
+        var visited = Set<String>()
+        for row in rows {
+            guard let id = row["id"] as? String, !id.isEmpty else { continue }
+            var found = Set<String>()
+            var conflict = false
+            for field in ["supported_endpoints", "supported_endpoint_types", "supported_endpoint", "supported_api", "supported_apis"] {
+                guard let raw = row[field] else { continue }
+                let labels: [String]
+                if let label = raw as? String { labels = [label] }
+                else if let array = raw as? [String] { labels = array }
+                else { conflict = true; break }
+                var known = Set<String>()
+                for label in labels {
+                    switch label.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) {
+                    case "responses", "responses_api", "responses api", "/responses", "/v1/responses", "v1/responses", "openai-response", "openai-responses":
+                        known.insert("responses")
+                    case "chat_completions", "chatcompletions", "chat completions", "chat/completions", "/chat/completions", "/v1/chat/completions", "v1/chat/completions", "openai-chat":
+                        known.insert("chatCompletions")
+                    case "openai" where field == "supported_endpoint_types": known.insert("chatCompletions")
+                    default: continue
+                    }
+                }
+                if known.isEmpty || (!found.isEmpty && known != found) { conflict = true; break }
+                found = known
+            }
+            let value: String? = conflict ? nil : (found.count == 2 ? "both" : found.first)
+            if visited.insert(id).inserted { results[id] = value }
+            else if results[id] != value { results[id] = nil }
+        }
+        return results
+    }
+
+    static func initial(verified: ProviderChatAPIFormat?, url: ProviderChatAPIFormat?,
+                        declaration: String?, preference: ProviderChatAPIMode) -> ProviderChatAPIFormat {
+        // A deliberate change invalidates the verified records. Never write the
+        // correction back into the provider-wide preference or another model.
+        if let verified { return verified }
+        if preference == .responses { return .responses }
+        if preference == .chatCompletions { return .chatCompletions }
+        return url ?? (declaration == "responses" ? .responses : .chatCompletions)
+    }
+
+    static func endpoint(_ raw: String) -> ProviderChatAPIFormat? {
+        guard let url = URLComponents(string: raw), url.host?.isEmpty == false,
+              url.user == nil, url.password == nil,
+              url.scheme?.lowercased() == "https" || (url.scheme?.lowercased() == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host ?? "")) else { return nil }
+        let path = url.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if path == "responses" || path.hasSuffix("/responses") { return .responses }
+        if path == "chat/completions" || path.hasSuffix("/chat/completions") { return .chatCompletions }
+        return nil
+    }
+
+    static func listSource(_ raw: String, appendV1: Bool) -> (base: String, appendV1: Bool) {
+        guard let format = endpoint(raw), var url = URLComponents(string: raw) else { return (raw, appendV1) }
+        var path = url.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        let suffix = format == .responses ? "/responses" : "/chat/completions"
+        url.percentEncodedPath = String(path.dropLast(suffix.count))
+        return (url.string ?? raw, false)
+    }
+
+    static func catalogID(base: String?, appendV1: Bool, key: String, userAgent: String? = nil) -> String {
+        let address = base ?? "https://api.openai.com"
+        return ProviderResponsesCompatibility.scope(["model-endpoints-v1", address, String(appendV1), userAgent ?? "", key])
+    }
+
+    // Cache a small index, not a second model list. Never retain the key or URL.
+    private final class Index: @unchecked Sendable {
+        let lock = NSLock()
+        var rows = [String:(Date, [String:String])]()
+    }
+    private static let index = Index()
+    static let didChange = Notification.Name("MinisEndpointDirectoryChanged")
+    static func publish(_ hints: [String:String], id: String, date: Date) {
+        index.lock.lock()
+        if let prior = index.rows[id], prior.0 >= date { index.lock.unlock(); return }
+        if index.rows.count >= 48, let oldest = index.rows.min(by: { $0.value.0 < $1.value.0 })?.key {
+            index.rows[oldest] = nil
+        }
+        index.rows[id] = (date, hints)
+        index.lock.unlock()
+        DispatchQueue.main.async { NotificationCenter.default.post(name: didChange, object: nil) }
+    }
+    static func hints(id: String) -> [String:String] {
+        index.lock.lock(); let row = index.rows[id]; index.lock.unlock()
+        if let row { return (0..<604800.0).contains(Date().timeIntervalSince(row.0)) ? row.1 : [:] }
+        guard !Thread.isMainThread else {
+            DispatchQueue.global(qos: .utility).async { _ = hints(id: id) }
+            return [:]
+        }
+        // On a cold launch read only the optional index, not all model structs.
+        guard let entry = OpenAIModelsCache.readHints(id) else { return [:] }
+        publish(entry.values, id: id, date: entry.date)
+        index.lock.lock(); defer { index.lock.unlock() }
+        return index.rows[id]?.1 ?? [:]
+    }
+    static func hint(model: String, base: String, appendV1: Bool, key: String, userAgent: String? = nil) -> String? {
+        hints(id: catalogID(base: base, appendV1: appendV1, key: key, userAgent: userAgent))[model]
     }
 }

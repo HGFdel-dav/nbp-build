@@ -135,7 +135,12 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('attemptedSecrets.insert(lease.key).inserted',WRAP)
         pooled=WRAP.split('final class MultiKeyAgentProvider:',1)[1].split('var pending: [AgentStreamEvent] = []',1)[1]
         stop='if exposed || !pending.isEmpty {'
+        diagnostic=stop+' trace(.blocked, "stream_started") }'
+        self.assertEqual(pooled.count(diagnostic),1)
+        self.assertLess(pooled.index(diagnostic),pooled.index('guard kind.mayTryAnotherKey else'))
+        pooled=pooled.replace(diagnostic,'',1)
         self.assertEqual(pooled.count(stop),1)
+        self.assertLess(pooled.index('guard kind.mayTryAnotherKey else'),pooled.index(stop))
         self.assertLess(pooled.index('ProviderTurnRun.current?.noteStreamEvent()'),pooled.index('pending.append(event)'))
         self.assertLess(pooled.index('pending.removeAll(); exposed = true'),pooled.index(stop))
         self.assertIn('continuation.finish(throwing: error); return',pooled.split(stop,1)[1].split('}',1)[0])

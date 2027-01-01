@@ -329,7 +329,7 @@ actor BackupExporter {
             try await exportSkills(dataDir: dataDir, trees: trees)
         }
         try await run(.memory, AppLocalized("Exporting memory…")) {
-            try exportMemory(dataDir: dataDir)
+            try await exportMemory(dataDir: dataDir)
         }
         try await run(.providers, AppLocalized("Exporting providers…")) {
             try await exportProviders(dataDir: dataDir, staging: staging,
@@ -719,21 +719,36 @@ actor BackupExporter {
     /// Note this deliberately does NOT reuse the sync hydrator's daily-memory
     /// path: that one drops anything older than 30 days, which is correct for
     /// sync traffic and wrong for a full backup.
-    private func exportMemory(dataDir: URL) throws -> BackupManifest.CategoryStat {
+    private func exportMemory(dataDir: URL) async throws -> BackupManifest.CategoryStat {
         let src = AIChatViewModel.minisMemoryPersistentDir
         let dst = dataDir.appendingPathComponent("memory", isDirectory: true)
         try fm.createDirectory(at: dst, withIntermediateDirectories: true)
 
+        // Settings/sync writes run on the main actor. Read SOUL.md and both
+        // PNGs together there so the package cannot pair old metadata with
+        // a newly-selected picture (or a just-cleared picture's old bytes).
+        let soulNames = ["SOUL.md", SoulIconImage.sidecarName, SoulIconImage.userSidecarName]
+        let soulFiles = try await MainActor.run { () throws -> [(String, Data)] in
+            var files: [(String, Data)] = []
+            for name in soulNames {
+                let url = src.appendingPathComponent(name)
+                guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                      info.isRegularFile == true, info.isSymbolicLink != true else { continue }
+                files.append((name, try Data(contentsOf: url)))
+            }
+            return files
+        }
         var count = 0
         var bytes: Int64 = 0
+        for (name, data) in soulFiles {
+            try data.write(to: dst.appendingPathComponent(name), options: .atomic)
+            count += 1
+            bytes += Int64(data.count)
+        }
         let names = (try? fm.contentsOfDirectory(atPath: src.path)) ?? []
-        // [T-soul-icon-sidecar] `.md` alone would silently drop SOUL.icon.png,
-        // so a restore would bring the persona back with its avatar missing —
-        // the frontmatter would still name a sidecar that no longer exists.
-        // The icon is the one non-Markdown file this directory holds; matching
-        // it by name rather than widening to every extension keeps stray files
-        // (editor swap files, .DS_Store) out of the package.
-        for name in names where name.hasSuffix(".md") || name == SoulIconImage.sidecarName {
+        // Keep the other memory files' existing verbatim-copy behavior. Only
+        // the known Soul files participate in the avatar snapshot above.
+        for name in names where name.hasSuffix(".md") && !soulNames.contains(name) {
             let from = src.appendingPathComponent(name)
             guard (try? from.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
             else { continue }

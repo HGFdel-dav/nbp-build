@@ -75,7 +75,7 @@ checks={
  'no banned iOS runtime-code entitlements added': all(x not in ent for x in ['dynamic-codesigning','com.apple.private.cs.debugger','com.apple.private.skip-library-validation','get-task-allow']),
  'Xcode includes the new Rootfs section source': 'RuntimeJITSettingsView.swift in Sources' in pbx and 'path = RuntimeJITSettingsView.swift;' in pbx,
  'build applies the exact JIT patch after submodule init': 'patch_ish_runtime_jit.py" --apply "$ISH_DIR"' in build,
- 'release remains build-only with incremented package version': '"build": 438' in read(R/'scripts/app-release.json') and '"build": 438' in read(R/'scripts/app-release-validation-only.json') and 'CURRENT_PROJECT_VERSION=160653' in wf,
+ 'release remains build-only with incremented package version': '"build": 439' in read(R/'scripts/app-release.json') and '"build": 439' in read(R/'scripts/app-release-validation-only.json') and 'CURRENT_PROJECT_VERSION=160653' in wf,
 }
 checks.update(receiver_checks(h, m))
 for n,v in checks.items(): print(('PASS' if v else 'FAIL')+' '+n)

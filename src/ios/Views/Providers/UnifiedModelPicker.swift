@@ -1384,7 +1384,7 @@ struct UnifiedModelPicker: View {
         .contextMenu (menuItems: {
             Button {
                 UIPasteboard.general.string = "group:\(group.id)"
-                MinisToast.show(AppLocalized("Copied: \(group.name)"))
+                MinisToast.show(AppLocalizedFormat("Copied: %@", group.name))
             } label: {
                 Label(AppLocalized("Copy Shortcut Model ID"), systemImage: "link")
             }
@@ -1409,22 +1409,22 @@ struct UnifiedModelPicker: View {
                 .foregroundStyle(.secondary)
         } else if let scope = sessionCredentialScope, sessionCredentials?.scope != scope {
             let total = group.memberEntryIds.count
-            Text(AppLocalized("\(total) models"))
+            Text(AppLocalizedFormat("%lld models", Int64(total)))
                 .font(.caption)
                 .foregroundStyle(.tertiary)
         } else {
             let available = availableMemberEntryIds(group).count
             let total = group.memberEntryIds.count
             if available == total {
-                Text(AppLocalized("\(total) models"))
+                Text(AppLocalizedFormat("%lld models", Int64(total)))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             } else if available == 0 {
-                Text(AppLocalized("\(total) models · all unavailable"))
+                Text(AppLocalizedFormat("%lld models · all unavailable", Int64(total)))
                     .font(.caption)
                     .foregroundStyle(.red.opacity(0.7))
             } else {
-                Text(AppLocalized("\(available)/\(total) available"))
+                Text(AppLocalizedFormat("%lld/%lld available", Int64(available), Int64(total)))
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
@@ -1435,7 +1435,7 @@ struct UnifiedModelPicker: View {
         HStack(spacing: 2) {
             Image(systemName: strategy == .fallback ? "arrow.down.circle" : "arrow.triangle.branch")
                 .font(.system(size: 8))
-            Text(strategy == .fallback ? "FB" : "LB")
+            Text(strategy == .fallback ? AppLocalized("FB") : AppLocalized("LB"))
                 .font(.system(size: 9, weight: .medium, design: .rounded))
         }
         .foregroundStyle(.secondary)
@@ -1660,7 +1660,7 @@ struct UnifiedModelPicker: View {
         .contextMenu (menuItems: {
             Button {
                 UIPasteboard.general.string = "entry:\(entry.compositeKey)"
-                MinisToast.show(AppLocalized("Copied: \(entry.model.displayName)"))
+                MinisToast.show(AppLocalizedFormat("Copied: %@", entry.model.displayName))
             } label: {
                 Label(AppLocalized("Copy Shortcut Model ID"), systemImage: "link")
             }
@@ -1798,7 +1798,7 @@ struct UnifiedModelPicker: View {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 11, weight: .medium))
-                        Text(AppLocalized("Show \(item.entries.count) models"))
+                        Text(AppLocalizedFormat("Show %lld models", Int64(item.entries.count)))
                             .font(.caption)
                     }
                     .foregroundStyle(.tint)
@@ -2007,7 +2007,7 @@ struct UnifiedModelPicker: View {
         .contextMenu (menuItems: {
             Button {
                 UIPasteboard.general.string = "entry:\(entry.compositeKey)"
-                MinisToast.show(AppLocalized("Copied: \(entry.model.displayName)"))
+                MinisToast.show(AppLocalizedFormat("Copied: %@", entry.model.displayName))
             } label: {
                 Label(AppLocalized("Copy Shortcut Model ID"), systemImage: "link")
             }

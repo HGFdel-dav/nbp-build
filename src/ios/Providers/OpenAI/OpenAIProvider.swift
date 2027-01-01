@@ -1514,7 +1514,8 @@ final class OpenAIProvider: LLMProvider {
         body: [String: Any],
         isResponsesAPI: Bool,
         identityRetry: Int = 0,
-        compatibilityRequest: CodexClientCompatibility.Request? = nil
+        compatibilityRequest: CodexClientCompatibility.Request? = nil,
+        partialRepair: (run: ProviderTurnRun, context: ProviderTurnContext)? = nil
     ) async throws -> (AsyncThrowingStream<String, Error>, Int) {
         let turnAttempt = ProviderTurnRun.summaryRequest ?? ProviderTurnRun.continuationRequest
         turnAttempt?.beginTransport()
@@ -1761,7 +1762,7 @@ final class OpenAIProvider: LLMProvider {
         // [T-ios-stream-connection-reuse] Own session for this stream; see
         // `makeStreamingSession()`. This is the agent loop's request path — the
         // one the 22:11 stall happened on.
-        let session = makeStreamingSession(rejectRedirects: chatAPIContext != nil)
+        let session = makeStreamingSession(rejectRedirects: partialRepair != nil || chatAPIContext != nil)
         let byteStream: URLSession.AsyncBytes
         let response: URLResponse
         // BEGIN TURN RETRY SEND
@@ -1781,6 +1782,24 @@ final class OpenAIProvider: LLMProvider {
             try Task.checkCancellation()
             if let codexRequest, !(await codexCompatibilityIsCurrent(codexRequest, beforeOutput: true)) {
                 throw ProviderChatAPIError.requestScopeChanged
+            }
+            // Re-check after rebuilding the request; an earlier check before the
+            // delay or JSON encoding cannot authorize a revoked credential.
+            if let (run, context) = partialRepair {
+                guard isResponsesAPI, codexRequest == nil, identityRetry == 0,
+                      !isOAuth, !isCodexOAuth, !isAzure, !codexClientMask, perRequestHeaders == nil,
+                      overrideExtraBody.isEmpty, !extraHeaders.keys.contains(where: {
+                          ["authorization", "api-key", "x-api-key"].contains($0.lowercased())
+                      }),
+                      !ProviderTurnRun.isRecoverySummary, !run.usesContinuation, !run.usesReducedMarker(),
+                      run.hasSummaryRecovery(), ProviderTurnRun.current === run,
+                      let attempt = ProviderTurnRun.summaryRequest, attempt.blocksPartialReplay(),
+                      turnCompactionContext === context, await context.validate(),
+                      await MainActor.run(body: { context.confirm() && run.ownsTurn() && run.enabled() }),
+                      turnCompactionContext === context, !run.hasStreamEvents(), !Task.isCancelled else {
+                    try Task.checkCancellation()
+                    throw ProviderChatAPIError.requestScopeChanged
+                }
             }
             (byteStream, response) = try await session.bytes(for: request)
         } catch {

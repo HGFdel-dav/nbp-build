@@ -34,7 +34,23 @@ BACKUP_BLOCKS=(
  (1266,1741,'bd8e7e73fac9a61a782dc95403c4cc8ee6d57588e033d5a18104f163fddb4bf3'),
 )
 
+def project_trace439(source):
+ # Invert only this complete reviewed 439 file, not any marker-shaped edit.
+ # The exact old whole-file digest below also protects unrelated code.
+ if hashlib.sha256(source.encode()).hexdigest() == '2eb717d3f058c9c73bc148aecc25b83ffeb9a9d9c057de81ff8fcad168125fdd':
+  current_log='        Self.logger.info("key failure instance=\\(CompactLifecycleTrace.fingerprint(instanceId)) slot=\\(ProviderLeaseTrace.tag(instanceId, lease)) kind=\\(kind) cooldown=\\(kind == .credential || kind == .quota ? "5m" : "-")")'
+  old_log='        Self.logger.info("key failure instance=\\(instanceId.prefix(8)) row=\\(lease.id) kind=\\(kind) cooldown=\\(kind == .credential || kind == .quota ? "5m" : "-")")'
+  assert source.count(current_log)==1
+  source=source.replace(current_log,old_log,1)
+  begin='\n\n\n// BEGIN KEY_TRACE_439'
+  end='// END KEY_TRACE_439\n'
+  assert source.count(begin)==source.count(end)==1 and source.endswith(end)
+  source=source.split(begin,1)[0]+'\n'
+  assert hashlib.sha256(source.encode()).hexdigest()=='3d64526577aa84dfb6e3fbf3a1851b1a32c5fc7f2e4d41066ef5b13e43d2e379'
+ return source
+
 def project_backup433(source):
+ source=project_trace439(source)
  lines=source.splitlines(keepends=True)
  for start,end,sha in reversed(BACKUP_BLOCKS):
   block=''.join(lines[start:end])
@@ -47,6 +63,22 @@ def project_backup433(source):
  return prior
 
 def check_backup433(source):
+ reviewed=project_trace439(source)
+ if reviewed!=source:
+  trace=source.split('\n\n\n// BEGIN KEY_TRACE_439',1)[1]
+  bad439=[source+' ',source.replace('\n','\r\n'),source+trace,
+          source.replace('private static let salt = UUID().uuidString','private static let salt = "fixed"',1),
+          source.replace('log.info("session=', 'log.info("changed_session=',1),
+          source.replace('slot=\\(ProviderLeaseTrace.tag(instanceId, lease))','slot=\\(lease.id)',1),
+          source.replace('guard kind != .network, kind.mayTryAnotherKey else { return }',
+                         'guard kind != .network else { return }',1)]
+  assert len(set(bad439))==7 and source not in bad439
+  for mutant in bad439:
+   try:project_backup433(mutant)
+   except AssertionError:continue
+   raise AssertionError('unreviewed 439 trace or business edit accepted')
+  print('PASS anonymous trace 439 inverse: 7 changed/duplicated/unrelated mutants rejected')
+ source=reviewed
  prior=project_backup433(source)
  lineage=subprocess.check_output(['git','rev-list','--parents','-1',BACKUP433],cwd=R).decode().split()
  assert lineage==[BACKUP433,PARENT433]

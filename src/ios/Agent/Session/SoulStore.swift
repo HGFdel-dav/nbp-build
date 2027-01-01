@@ -80,6 +80,10 @@ enum SoulIconImage {
     /// True when `value` names the sidecar file rather than holding bytes.
     static func isSidecarRef(_ s: String) -> Bool { s == sidecarName }
 
+    /// The user's avatar has its own bytes, never the assistant's icon file.
+    static let userSidecarName = "SOUL.user-icon.png"
+    static func isUserSidecarRef(_ s: String) -> Bool { s == userSidecarName }
+
     /// Raw PNG bytes behind a stored data URI, or nil if not a data URI.
     static func pngData(from dataURI: String) -> Data? {
         guard isDataURI(dataURI) else { return nil }
@@ -490,6 +494,37 @@ struct SoulIconView: View {
     }
 }
 
+/// A user-owned avatar, separate from the assistant's rounded icon and
+/// sparkle fallback. Callers hide an unset avatar in ordinary message rows.
+struct UserAvatarView: View {
+    let icon: String
+    let size: CGFloat
+    var showsPlaceholder: Bool = false
+
+    var body: some View {
+        Group {
+            if let image = SoulIconImage.decode(icon) {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else if !icon.isEmpty && !SoulIconImage.isDataURI(icon) {
+                Text(icon)
+                    .font(.system(size: size * 0.68))
+            } else if showsPlaceholder {
+                Image(systemName: "person.crop.circle.fill")
+                    .font(.system(size: size * 0.72, weight: .regular))
+                    .foregroundStyle(.secondary)
+            } else {
+                Color.clear
+            }
+        }
+        .frame(width: size, height: size)
+        .background(Circle().fill(Color.secondary.opacity(0.12)))
+        .clipShape(Circle())
+        .accessibilityLabel(AppLocalized("Your Picture"))
+    }
+}
+
 /// Persistent personality/identity file living alongside GLOBAL.md and the
 /// daily memory logs. Two-part format: YAML frontmatter (delimited by `---`)
 /// followed by a Markdown body. The body is injected as Layer 1 of the
@@ -518,6 +553,11 @@ struct SoulMetadata: Equatable {
     /// tokens. Putting it in the body would both burn context and count
     /// against the body length limit.
     var icon: String
+
+    /// User message avatar only. Never a prompt/provider-message field, and
+    /// never falls back to the assistant's `icon`. Empty keeps avatar-free rows.
+    var userIcon: String = ""
+    var profileRevisions: [SoulProfileField: Int64] = [:]
 
     /// The icon shown in every UI surface (chat bubble header, Soul
     /// Settings preview card): the user's `icon` when set, else the
@@ -557,6 +597,63 @@ struct SoulMetadata: Equatable {
     )
 }
 
+/// Avatar-only subset of the previous profile format. Empty is an explicit
+/// clear; nil rejects the entire value, never silently clearing a picture.
+enum SoulProfileField: String, CaseIterable {
+    case userIcon = "user-icon"
+
+    var path: WritableKeyPath<SoulMetadata, String> { \.userIcon }
+
+    func normalized(_ input: String) -> String? {
+        if input.isEmpty { return "" }
+        let icon = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if SoulIconImage.isDataURI(icon) {
+            guard icon.utf8.count <= SoulIconSource.maxStoredChars,
+                  let data = SoulIconImage.pngData(from: icon),
+                  data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]),
+                  let image = UIImage(data: data)?.cgImage,
+                  image.width == image.height, image.width <= Int(SoulIconImage.storedPixels)
+            else { return nil }
+            return icon
+        }
+        guard icon.utf8.count <= 128, icon.count == 1,
+              let glyph = icon.first, let first = glyph.unicodeScalars.first else { return nil }
+        // Bare ASCII digits have Unicode's Emoji property but are not emoji.
+        let isEmoji = glyph.unicodeScalars.count > 1
+            ? glyph.unicodeScalars.contains { $0.properties.isEmoji }
+            : first.properties.isEmojiPresentation
+        return isEmoji ? icon : nil
+    }
+}
+
+extension SoulMetadata {
+    /// Microsecond revision advances only for an actual avatar edit or clear,
+    /// not when saving an unrelated assistant setting.
+    mutating func editProfile(_ field: SoulProfileField, value: String) {
+        self[keyPath: field.path] = value
+        let now = Int64(Date().timeIntervalSince1970 * 1_000_000)
+        profileRevisions[field] = max(now, (profileRevisions[field] ?? 0) + 1)
+    }
+
+    /// Missing, invalid or unversioned blank fields mean "no information".
+    /// A versioned clear wins over stale values, even in a newer SOUL.md.
+    mutating func mergeProfile(from incoming: SoulMetadata, preferIncoming: Bool) {
+        for field in SoulProfileField.allCases {
+            let candidate = incoming[keyPath: field.path]
+            let next = incoming.profileRevisions[field] ?? 0
+            let current = profileRevisions[field] ?? 0
+            if next == 0 {
+                guard !candidate.isEmpty, current == 0,
+                      preferIncoming || self[keyPath: field.path].isEmpty else { continue }
+            } else if next < current || (next == current && !candidate.isEmpty) {
+                continue
+            }
+            self[keyPath: field.path] = candidate
+            profileRevisions[field] = incoming.profileRevisions[field]
+        }
+    }
+}
+
 /// Result of parsing a SOUL.md file. `body` is the Markdown body with
 /// frontmatter stripped (trimmed of leading newlines).
 struct SoulFile: Equatable {
@@ -571,7 +668,7 @@ enum SoulMDParser {
     /// falls back to default. Designed to be lossless enough that
     /// `serialize(parse(s)) == s` for files this app writes itself.
     static func parse(_ source: String) -> SoulFile {
-        let trimmedLeading = source.drop(while: { $0 == "\n" || $0 == "\r" })
+        let trimmedLeading = source.replacingOccurrences(of: "\r\n", with: "\n").drop(while: { $0 == "\n" || $0 == "\r" })
         // Frontmatter must start with "---" on its own line and end with
         // another "---" on its own line. Otherwise return as plain body.
         guard trimmedLeading.hasPrefix("---") else {
@@ -588,6 +685,7 @@ enum SoulMDParser {
         let bodyLines = Array(lines[(closeIdx + 1)...])
         let body = bodyLines.joined(separator: "\n").drop(while: { $0 == "\n" || $0 == "\r" })
         var meta = SoulMetadata.default
+        var profile: [String: String] = [:]
         for raw in frontmatterLines {
             let line = raw.trimmingCharacters(in: .whitespaces)
             guard let colon = line.firstIndex(of: ":") else { continue }
@@ -605,9 +703,31 @@ enum SoulMDParser {
             // the split above uses `firstIndex(of: ":")` — the key is
             // everything before the FIRST colon and the rest is taken whole.
             case "icon":  meta.icon = value
+            case let k where k == "user-icon" || k == "user-icon-edited" || k == "user-icon-cleared":
+                // Undo the serializer's escaping once, not arbitrary YAML.
+                profile[k] = value.replacingOccurrences(of: "\\\"", with: "\"")
+                    .replacingOccurrences(of: "\\\\", with: "\\")
             case "style": meta.style = value
             case "lang":  if !value.isEmpty { meta.lang = value }
             default: break
+            }
+        }
+        for field in SoulProfileField.allCases {
+            let key = field.rawValue
+            func revision(_ suffix: String) -> Int64? {
+                guard let raw = profile[key + suffix], let t = Int64(raw),
+                      t > 0, t < 253_402_300_800_000_000 else { return nil }
+                return t
+            }
+            if let cleared = revision("-cleared") {
+                meta.profileRevisions[field] = cleared
+            } else if let raw = profile[key], !raw.isEmpty {
+                if SoulIconImage.isUserSidecarRef(raw) {
+                    meta.userIcon = raw
+                } else if let valid = field.normalized(raw) {
+                    meta[keyPath: field.path] = valid
+                } else { continue }
+                meta.profileRevisions[field] = revision("-edited")
             }
         }
         return SoulFile(metadata: meta, body: String(body))
@@ -638,6 +758,16 @@ enum SoulMDParser {
         out += "name: \"\(escape(file.metadata.name))\"\n"
         if !file.metadata.icon.isEmpty {
             out += "icon: \"\(escape(file.metadata.icon))\"\n"
+        }
+        for field in SoulProfileField.allCases {
+            let value = file.metadata[keyPath: field.path]
+            if !value.isEmpty {
+                out += "\(field.rawValue): \"\(escape(value))\"\n"
+            }
+            if let revision = file.metadata.profileRevisions[field] {
+                let action = value.isEmpty ? "cleared" : "edited"
+                out += "\(field.rawValue)-\(action): \(revision)\n"
+            }
         }
         out += "style: \"\(escape(file.metadata.style))\"\n"
         out += "lang: \"\(escape(file.metadata.lang))\"\n"
@@ -706,6 +836,11 @@ enum SoulStore {
             .appendingPathComponent(SoulIconImage.sidecarName)
     }
 
+    static var userIconFileURL: URL {
+        AIChatViewModel.minisMemoryPersistentDir
+            .appendingPathComponent(SoulIconImage.userSidecarName)
+    }
+
     /// Resolve a parsed-from-disk `icon:` value into the in-memory form.
     ///
     /// Handles all three shapes a file can legitimately hold:
@@ -756,15 +891,46 @@ enum SoulStore {
         }
     }
 
-    /// Re-inline a sidecar reference for transports that carry ONE text blob.
-    ///
-    /// iCloud sync keeps shipping the icon as base64 inside `contentMarkdown`
-    /// (deliberate: no schema change, and a build predating the sidecar still
-    /// receives a working icon). This turns the on-disk form into that wire
-    /// form. Callers that write files, not records, must NOT use this.
+    /// Sidecar references are valid only relative to their own file. Missing
+    /// or damaged bytes are no information, not an explicit avatar clear.
+    private static func resolveUserIconForRead(_ meta: inout SoulMetadata, at url: URL?) {
+        guard SoulIconImage.isUserSidecarRef(meta.userIcon) else { return }
+        guard let url,
+              let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              info.isRegularFile == true, info.isSymbolicLink != true,
+              let size = info.fileSize, size <= SoulIconSource.maxStoredChars,
+              let data = try? Data(contentsOf: url),
+              let icon = SoulProfileField.userIcon.normalized(SoulIconImage.dataURI(fromPNG: data)) else {
+            meta.userIcon = ""
+            meta.profileRevisions[.userIcon] = nil
+            return
+        }
+        meta.userIcon = icon
+    }
+
+    private static func persistUserIconSidecar(_ icon: String) -> String {
+        let fm = FileManager.default
+        // Delay deleting a stale PNG until the Markdown write succeeds.
+        guard SoulIconImage.isDataURI(icon),
+              let png = SoulIconImage.pngData(from: icon) else { return icon }
+        try? fm.createDirectory(at: userIconFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do {
+            if (try? Data(contentsOf: userIconFileURL)) != png {
+                try png.write(to: userIconFileURL, options: .atomic)
+            }
+            return SoulIconImage.userSidecarName
+        } catch {
+            iconLogger.error("[Soul] failed to write user icon sidecar: \(error.localizedDescription)")
+            return icon
+        }
+    }
+
+    /// Re-inline sidecar references for the single SoulV2 transport blob.
+    /// Disk backups keep both independent PNG files alongside SOUL.md.
     static func serializedForWire(_ file: SoulFile) -> String {
         var f = file
         f.metadata.icon = resolveIconForRead(f.metadata.icon)
+        resolveUserIconForRead(&f.metadata, at: userIconFileURL)
         return SoulMDParser.serialize(f)
     }
 
@@ -906,6 +1072,7 @@ enum SoulStore {
         // consumer expects `icon` to be a data URI (or an emoji), so resolve
         // it here at the single disk-read boundary.
         file.metadata.icon = resolveIconForRead(file.metadata.icon)
+        resolveUserIconForRead(&file.metadata, at: userIconFileURL)
         return file
     }
 
@@ -927,6 +1094,60 @@ enum SoulStore {
         NotificationCenter.default.post(name: .soulMdChanged, object: nil)
     }
 
+    /// Commit the user's PNG with its reference; do not delete/replace a
+    /// previous image permanently if writing SOUL.md fails.
+    private static func writeWithUserIcon(_ file: SoulFile) throws {
+        var disk = file
+        let previous = FileManager.default.fileExists(atPath: userIconFileURL.path)
+            ? try Data(contentsOf: userIconFileURL) : nil
+        disk.metadata.userIcon = persistUserIconSidecar(file.metadata.userIcon)
+        do {
+            try Data(SoulMDParser.serialize(disk).utf8).write(to: fileURL, options: .atomic)
+        } catch {
+            if SoulIconImage.isUserSidecarRef(disk.metadata.userIcon) {
+                if let previous {
+                    try previous.write(to: userIconFileURL, options: .atomic)
+                } else {
+                    try? FileManager.default.removeItem(at: userIconFileURL)
+                }
+            }
+            throw error
+        }
+        if !SoulIconImage.isUserSidecarRef(disk.metadata.userIcon) {
+            try? FileManager.default.removeItem(at: userIconFileURL)
+        }
+    }
+
+    /// Assistant fields retain file-level LWW. Only the user's avatar is
+    /// merged by field revision, so legacy peers cannot erase it implicitly.
+    private static func merged(_ incoming: SoulFile, local: SoulFile?, preferIncoming: Bool) -> SoulFile {
+        guard let local else { return incoming }
+        var result = preferIncoming ? incoming : local
+        var profile = local.metadata
+        profile.mergeProfile(from: incoming.metadata, preferIncoming: preferIncoming)
+        for field in SoulProfileField.allCases {
+            result.metadata[keyPath: field.path] = profile[keyPath: field.path]
+        }
+        result.metadata.profileRevisions = profile.profileRevisions
+        return result
+    }
+
+    /// Import the user's PNG and metadata as one unit, regardless of ZIP
+    /// enumeration order. Old backups without this field keep the local avatar.
+    /// The importer refreshes the cache after the other memory files finish.
+    @MainActor
+    static func restoreBackupSoul(from url: URL) throws -> Bool {
+        let source = try String(contentsOf: url, encoding: .utf8)
+        var incoming = SoulMDParser.parse(source)
+        let picture = url.deletingLastPathComponent().appendingPathComponent(SoulIconImage.userSidecarName)
+        resolveUserIconForRead(&incoming.metadata, at: picture)
+        let local = load()
+        let restored = merged(incoming, local: local, preferIncoming: true)
+        if let local, serializedForWire(restored) == serializedForWire(local) { return false }
+        try writeWithUserIcon(restored)
+        return true
+    }
+
     /// Persist a SoulFile back to disk and refresh the cache.
     @MainActor
     static func save(_ file: SoulFile) throws {
@@ -936,11 +1157,18 @@ enum SoulStore {
         // [T-soul-icon-sidecar] Write the image bytes to SOUL.icon.png and put
         // only the filename in the frontmatter. `cachedMetadata` keeps the
         // resolved data URI so in-memory consumers are unaffected.
-        var onDisk = file
-        onDisk.metadata.icon = persistIconSidecar(file.metadata.icon)
-        let text = SoulMDParser.serialize(onDisk)
-        try text.data(using: .utf8)?.write(to: url, options: .atomic)
-        cachedMetadata = file.metadata
+        // The editor may have been open while sync applied a newer avatar.
+        // Validate before merging; a rejected input must not become a clear.
+        guard let clean = SoulProfileField.userIcon.normalized(file.metadata.userIcon) else {
+            throw SoulIconImage.RejectionReason.unreadable
+        }
+        var incoming = file
+        incoming.metadata.userIcon = clean
+        let resolved = merged(incoming, local: load(), preferIncoming: true)
+        var onDisk = resolved
+        onDisk.metadata.icon = persistIconSidecar(resolved.metadata.icon)
+        try writeWithUserIcon(onDisk)
+        cachedMetadata = resolved.metadata
         NotificationCenter.default.post(name: .soulMdChanged, object: nil)
         // Notify the V2 sync layer so SOUL.md changes propagate to the
         // user's other devices. SoulStore is a singleton record on
@@ -959,62 +1187,43 @@ enum SoulStore {
     static func applyRemoteContent(_ markdown: String, remoteUpdatedAt: Date) {
         let url = fileURL
         let fm = FileManager.default
-        // Compare local file mtime against the remote updatedAt; skip
-        // the write if local is strictly newer (peer's record reflects
-        // an older snapshot).
-        if let attrs = try? fm.attributesOfItem(atPath: url.path),
-           let localMtime = attrs[.modificationDate] as? Date,
-           localMtime > remoteUpdatedAt {
-            return
-        }
-        // [T-icloud-local-edit-clobber] Content-equality short circuit: an
-        // echo of what we already have must not rewrite the file (rewriting
-        // refreshes the LWW clock and fires soulMdChanged for nothing).
-        //
-        // [T-soul-icon-sidecar] Compare in WIRE form, not against the raw
-        // file. On disk the icon is now the sidecar FILENAME while the inbound
-        // record carries the base64 — a byte comparison of those two never
-        // matches, so every echo would rewrite the file and re-fire
-        // soulMdChanged, exactly what this guard exists to prevent.
-        if let localFile = load(), serializedForWire(localFile) == markdown {
-            return
-        }
-        // Reject a remote default-seed payload when the local file is
-        // already customized. The matching buildSoul guard prevents
-        // healthy peers from pushing default seeds, but a record that
-        // landed in iCloud before the buildSoul guard existed (or that
-        // came from a downgraded device) would otherwise wipe out a
-        // customized local SOUL.md via LWW.
-        // [T-soul-icon-sidecar] `defaultContent` has no icon line, so a local
-        // file that differs ONLY by its sidecar reference must still count as
-        // customized here. Comparing the wire form keeps that true.
+        let local = load()
+        if let localFile = local, serializedForWire(localFile) == markdown { return }
+        let localTime = latestModification([url, iconFileURL, userIconFileURL]) ?? .distantPast
+        var incoming = SoulMDParser.parse(markdown)
+        // A sidecar filename on the wire must not bind to this device's PNG.
+        resolveUserIconForRead(&incoming.metadata, at: nil)
+        // Retain the existing exact seed guard; avatar work must not turn
+        // whitespace-only legacy payloads into a new sync-policy decision.
         if markdown == defaultContent,
-           let localFile = load(),
-           serializedForWire(localFile) != defaultContent {
-            return
-        }
-        try? fm.createDirectory(at: url.deletingLastPathComponent(),
-                                withIntermediateDirectories: true)
-        // [T-soul-icon-sidecar] A peer ships the icon as base64 inside this
-        // text (the wire format is deliberately unchanged, so a build
-        // predating the sidecar still receives a working icon). Writing it
-        // verbatim would silently restore the ~20 KB SOUL.md this change
-        // exists to remove, so normalize inbound content the same way a local
-        // save does: bytes to the sidecar, filename in the frontmatter.
-        var inbound = SoulMDParser.parse(markdown)
+           let localFile = local,
+           serializedForWire(localFile) != defaultContent { return }
+        var inbound = merged(incoming, local: local, preferIncoming: remoteUpdatedAt >= localTime)
+        if let local, serializedForWire(local) == serializedForWire(inbound) { return }
         let resolvedIcon = resolveIconForRead(inbound.metadata.icon)
         inbound.metadata.icon = persistIconSidecar(resolvedIcon)
-        let textToWrite = SoulMDParser.serialize(inbound)
-        try? textToWrite.data(using: .utf8)?.write(to: url, options: .atomic)
-        // Stamp the file's mtime to match the remote updatedAt so the
-        // local mtime comparison stays meaningful across round-trips.
-        try? fm.setAttributes([.modificationDate: remoteUpdatedAt],
-                              ofItemAtPath: url.path)
-        // Cache the RESOLVED icon, not the filename now on disk.
+        do {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try writeWithUserIcon(inbound)
+        } catch {
+            iconLogger.error("[Soul] failed to apply synced metadata")
+            return
+        }
+        // Materializing PNGs must not advance the LWW clock to the local now.
+        let timestamp = max(localTime, remoteUpdatedAt)
+        for path in [url, iconFileURL, userIconFileURL] where fm.fileExists(atPath: path.path) {
+            try? fm.setAttributes([.modificationDate: timestamp], ofItemAtPath: path.path)
+        }
         var cached = inbound.metadata
         cached.icon = resolvedIcon
         cachedMetadata = cached
         NotificationCenter.default.post(name: .soulMdChanged, object: nil)
+    }
+
+    static func latestModification(_ urls: [URL]) -> Date? {
+        urls.compactMap { url -> Date? in
+            (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        }.max()
     }
 }
 

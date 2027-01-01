@@ -36,7 +36,10 @@ def assemble():
     assert 'BackupCredentialPolicy.plan(' in importer and 'BackupCredentialPolicy.plan(' in policy, 'official policy required'
     assert 'restoreForBackup(from:' in (ROOT / 'src/ios/Agent/Backup/BackupImporter+Categories.swift').read_text()
     assert 'collectForBackup(instances:' in (ROOT / 'src/ios/Agent/Backup/BackupExporter.swift').read_text()
-    mgr_block = slice_between(multi, '    // MARK: - Backup snapshot / restore\n', None)
+    # Only this type owns the backup members. File-level trace declarations
+    # after its closing brace must never become part of the fixture manager.
+    manager = declaration(multi, 'final class ProviderMultiKeyManager:')
+    mgr_block = slice_between(manager, '    // MARK: - Backup snapshot / restore\n', None)
     assert mgr_block.endswith('\n}'), 'manager extension tail changed'
     mgr_block = mgr_block[:-1].replace('UserDefaults.standard', 'defaults')
     fragments = {

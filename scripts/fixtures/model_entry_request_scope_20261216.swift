@@ -221,7 +221,10 @@
         for mode in [ProviderChatAPIMode?.none, .some(.chatCompletions), .some(.responses)] {
             let base = seed("fixed-" + (mode?.rawValue ?? "legacy"))
             let provider = configure(base, mode: mode)
-            check(provider.chatAPIContext == nil, "fixed/legacy no auto-format context")
+            if let mode {
+                check(provider.chatAPIContext?.initial == (mode == .responses ? .responses : .chatCompletions), "manual starts on selected route")
+                check(await provider.chatAPIContext?.validate() == true, "manual credential validated")
+            } else { check(provider.chatAPIContext == nil, "legacy remains fixed") }
             check(await provider.turnCompactionContext!.validate(), "fixed/legacy initial turn")
             ProviderConfigStore.shared.entries[base.id] = try edit(base, overrides: ["displayName": "Alias"])
             check(await provider.turnCompactionContext!.validate(), "fixed/legacy rename preserved")

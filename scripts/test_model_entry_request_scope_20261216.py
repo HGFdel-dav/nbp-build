@@ -126,8 +126,10 @@ def harness():
         old = extract.top(support, marker)
         assert support.count(old) == 1
         support = support.replace(old, '', 1)
-    old_type = 'enum ProviderType: String, Sendable { case openAI, openAIResponses, anthropic }'
-    assert support.count(old_type) == 1
+    # The IO fixture uses a single-line enum; replace that declaration only.
+    old_type, = [line for line in support.splitlines() if line.startswith('enum ProviderType:')]
+    assert old_type.endswith(' }') and support.count(old_type) == 1
+    assert support.count('var supportsCustomUserAgent: Bool {') == 1
     support = support.replace(old_type, (P / 'ProviderTypes.swift').read_text(), 1)
     assert support.count('var model = ScopeModel()') == 1
     support = support.replace('var model = ScopeModel()',

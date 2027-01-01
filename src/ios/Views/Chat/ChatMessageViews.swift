@@ -338,6 +338,7 @@ struct ChatMessageRow: View {
     var browserPool: BrowserTabPool?
     var toolSnapshots: [ToolSnapshotItem] = []
     @State private var showUsage = false
+    @State private var userIcon: String = SoulStore.cachedMetadata.userIcon
     @State private var showCompactSummary = false
     /// [T-ios-delete-from-message] Confirmation gate for the suffix delete.
     @State private var showDeleteFromConfirm = false
@@ -409,6 +410,10 @@ struct ChatMessageRow: View {
                 TurnContinuationNoticeCard(block: notice) { detailBlock = notice }
                     .padding(.horizontal, 16)
             }
+        }
+        .onAppear { userIcon = SoulStore.cachedMetadata.userIcon }
+        .onReceive(NotificationCenter.default.publisher(for: .soulMdChanged)) { _ in
+            userIcon = SoulStore.cachedMetadata.userIcon
         }
         .sheet(item: $detailBlock) { block in
             if block.turnContinuation != nil {
@@ -540,10 +545,7 @@ struct ChatMessageRow: View {
         else { Text(text) }
     }
 
-    private var userRow: some View {
-        HStack {
-            Spacer(minLength: 60)
-
+    private var userBubbleContent: some View {
             VStack(alignment: .trailing, spacing: 6) {
                 // User-attached files above the text bubble
                 if !message.attachments.isEmpty {
@@ -635,6 +637,28 @@ struct ChatMessageRow: View {
                     }
                 }
             }) 
+    }
+
+    private var userRow: some View {
+        Group {
+            if userIcon.isEmpty {
+                // Keep the original HStack's default spacing and 60pt spacer.
+                HStack {
+                    Spacer(minLength: 60)
+                    userBubbleContent
+                }
+            } else {
+                HStack(alignment: .bottom) {
+                    // The avatar (28) + its gap (8) borrow 36pt from the spacer.
+                    // The OUTER stack retains the original default spacing.
+                    Spacer(minLength: 24)
+                    HStack(alignment: .bottom, spacing: 8) {
+                        userBubbleContent
+                        UserAvatarView(icon: userIcon, size: 28, showsPlaceholder: true)
+                            .accessibilityIdentifier("userAvatar")
+                    }
+                }
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 4)

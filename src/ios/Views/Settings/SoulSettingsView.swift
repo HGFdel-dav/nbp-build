@@ -14,6 +14,12 @@ struct SoulSettingsView: View {
     /// [T-soul-custom-icon] The user's identity icon: an emoji, a
     /// `data:image/png;base64,…` URI, or empty for the default sparkle.
     @State private var icon: String = SoulMetadata.default.icon
+    /// App-only message picture; independent of the assistant's identity icon.
+    @State private var userIcon: String = SoulMetadata.default.userIcon
+    @State private var showUserIconOptions = false
+    @State private var showUserEmojiPrompt = false
+    @State private var userEmojiDraft = ""
+    @StateObject private var userIconPhotoPicker = SoulIconPhotoPicker()
     @State private var showIconOptions = false
     @State private var showEmojiPrompt = false
     @State private var emojiDraft = ""
@@ -68,6 +74,8 @@ struct SoulSettingsView: View {
             } footer: {
                 Text(AppLocalized("只影响新建会话：开着时新会话从空白开始，需要时在会话里选人格；老会话不受影响，继续用全局灵魂。"))
             }
+
+            userPictureSection
 
             Section {
                 previewCard
@@ -129,6 +137,7 @@ struct SoulSettingsView: View {
                 } label: {
                     Label(AppLocalized("Restore Default"), systemImage: "arrow.uturn.backward")
                 }
+                .disabled(profileIsDirty || isPickingImage)
 
                 // Force iCloud Sync — re-marks SOUL.md dirty and asks
                 // SyncCore to send immediately. Same gating predicate
@@ -163,9 +172,14 @@ struct SoulSettingsView: View {
         .navigationTitle(AppLocalized("Soul"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                if isDirty || isPickingImage {
+                    Button(AppLocalized("Cancel")) { reload() }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button(AppLocalized("Save")) { save() }
-                    .disabled(!isDirty || isBodyOverLimit)
+                    .disabled(!isDirty || !canSaveDraft)
             }
         }
         // [T-soul-language-sticks] `reload()` used to run on EVERY appear. The
@@ -174,6 +188,13 @@ struct SoulSettingsView: View {
         // had just made (not saved yet) was thrown away. Load once per view
         // lifetime; a later sync is what updates the page, not a re-appear.
         .onAppear { if !loadedRef.didLoad { reload() } }
+        .onReceive(NotificationCenter.default.publisher(for: .soulMdChanged)) { _ in
+            if !isDirty && !isPickingImage { reload() }
+        }
+        .onDisappear {
+            iconPhotoPicker.cancelIfNotPresented()
+            userIconPhotoPicker.cancelIfNotPresented()
+        }
         // Using .alert (not .confirmationDialog) so the dialog stays
         // centered on iPad / Mac. confirmationDialog without a source
         // rect renders as a popover anchored to the screen's top edge
@@ -193,6 +214,11 @@ struct SoulSettingsView: View {
             emojiDraft: $emojiDraft,
             iconError: $iconError
         ))
+        .modifier(SoulUserIconEditing(
+            icon: $userIcon,
+            showEmojiPrompt: $showUserEmojiPrompt,
+            emojiDraft: $userEmojiDraft
+        ))
         .overlay(alignment: .bottom) {
             if didJustSave {
                 Text(AppLocalized("Saved"))
@@ -208,6 +234,50 @@ struct SoulSettingsView: View {
 
     // MARK: - Subviews
 
+    // The user picture is app-only and independent of the assistant icon.
+    private var userPictureSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                UserAvatarView(icon: userIcon, size: 42, showsPlaceholder: true)
+                    .frame(width: 52, height: 52)
+                    .background(Circle().fill(Color.secondary.opacity(0.12)))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(AppLocalized("Your Picture")).font(.body.weight(.medium))
+                    Text(AppLocalized("You")).font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    userIconPhotoPicker.cancelPending()
+                    showUserIconOptions = true
+                } label: {
+                    Image(systemName: "pencil.circle.fill").font(.system(size: 26))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AppLocalized("Change your picture"))
+                .confirmationDialog(AppLocalized("Your Picture"), isPresented: $showUserIconOptions) {
+                    Button(AppLocalized("Choose Emoji…")) {
+                        userIconPhotoPicker.cancelPending()
+                        userEmojiDraft = (userIcon.isEmpty || SoulIconImage.isDataURI(userIcon)) ? "" : userIcon
+                        showUserEmojiPrompt = true
+                    }
+                    Button(AppLocalized("Choose Your Picture…")) { presentUserPhotoPicker() }
+                    if !userIcon.isEmpty {
+                        Button(AppLocalized("Remove Picture"), role: .destructive) {
+                            userIconPhotoPicker.cancelPending()
+                            userIcon = ""
+                        }
+                    }
+                    Button(AppLocalized("Cancel"), role: .cancel) {}
+                }
+            }
+            .padding(.vertical, 2)
+        } header: {
+            Text(AppLocalized("You"))
+        } footer: {
+            Text(AppLocalized("Shown beside your messages. Never sent to the model."))
+        }
+    }
+
     // Standard Form row — the insetGrouped section provides the rounded
     // card chrome automatically, so we only render content here. Matches
     // the visual width of every other section on the page.
@@ -221,6 +291,7 @@ struct SoulSettingsView: View {
             // use. It doubles as a backdrop for transparent PNG icons, whose
             // whole point is having no background of their own.
             Button {
+                iconPhotoPicker.cancelPending()
                 showIconOptions = true
             } label: {
                 // Inset inside the 52pt button so the grey disc stays visible
@@ -265,12 +336,16 @@ struct SoulSettingsView: View {
             // centered/full-screen and stay at page level.
             .confirmationDialog(AppLocalized("Change icon"), isPresented: $showIconOptions) {
                 Button(AppLocalized("Choose Emoji…")) {
+                    iconPhotoPicker.cancelPending()
                     emojiDraft = (icon.isEmpty || SoulIconImage.isDataURI(icon)) ? "" : icon
                     showEmojiPrompt = true
                 }
                 Button(AppLocalized("Choose Image…")) { presentIconPhotoPicker() }
                 if !icon.isEmpty {
-                    Button(AppLocalized("Use Default"), role: .destructive) { icon = "" }
+                    Button(AppLocalized("Use Default"), role: .destructive) {
+                        iconPhotoPicker.cancelPending()
+                        icon = ""
+                    }
                 }
                 Button(AppLocalized("Cancel"), role: .cancel) {}
             } message: {
@@ -351,24 +426,53 @@ struct SoulSettingsView: View {
     // MARK: - Persistence
 
     private var currentFile: SoulFile {
-        SoulFile(
-            metadata: SoulMetadata(
-                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                // Round-trip the on-disk emoji untouched — UI no longer
-                // edits this field, but a SOUL.md authored elsewhere
-                // (other device / hand-edit) should not have its emoji
-                // rewritten on save.
-                emoji: rawEmoji,
-                style: style,
-                lang: lang,
-                icon: icon
-            ),
-            body: bodyText
-        )
+        var metadata = loadedRef.value.metadata
+        metadata.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Preserve the existing raw emoji and independent assistant icon.
+        metadata.emoji = rawEmoji
+        metadata.style = style
+        metadata.lang = lang
+        metadata.icon = icon
+        metadata.userIcon = userIcon
+        return SoulFile(metadata: metadata, body: bodyText)
+    }
+
+    private var profileIsDirty: Bool {
+        userIcon != loadedRef.value.metadata.userIcon
+    }
+
+    private var isPickingImage: Bool {
+        iconPhotoPicker.isLoading || userIconPhotoPicker.isLoading
+    }
+
+    private var canSaveDraft: Bool {
+        Self.canSaveDraft(isPickingImage: isPickingImage,
+                          bodyOverLimit: isBodyOverLimit,
+                          bodyChanged: bodyText != loadedRef.value.body)
+    }
+
+    // Kept pure so the same save gate can be exercised without UIKit.
+    static func canSaveDraft(isPickingImage: Bool, bodyOverLimit: Bool, bodyChanged: Bool) -> Bool {
+        !isPickingImage && (!bodyOverLimit || !bodyChanged)
     }
 
     private var isDirty: Bool {
         currentFile != loadedRef.value
+    }
+
+    static func mergedDraft(_ draft: SoulFile, baseline: SoulFile, latest: SoulFile) -> SoulFile? {
+        var result = latest
+        for key in [\SoulMetadata.name, \.emoji, \.icon, \.style, \.lang] {
+            if draft.metadata[keyPath: key] != baseline.metadata[keyPath: key] {
+                result.metadata[keyPath: key] = draft.metadata[keyPath: key]
+            }
+        }
+        if draft.body != baseline.body { result.body = draft.body }
+        if draft.metadata.userIcon != baseline.metadata.userIcon {
+            guard let clean = SoulProfileField.userIcon.normalized(draft.metadata.userIcon) else { return nil }
+            result.metadata.editProfile(.userIcon, value: clean)
+        }
+        return result
     }
 
     /// Validate and normalize a picked photo into the stored form.
@@ -403,14 +507,40 @@ struct SoulSettingsView: View {
             applyPickedImage(image)
         }
         picker.delegate = iconPhotoPicker
-        UIKitPickerPresenter.present(picker)
+        iconPhotoPicker.beginPresenting(picker)
+        UIKitPickerPresenter.present(picker) { [weak owner = iconPhotoPicker] in
+            owner?.isActive(picker) == true
+        }
+    }
+
+    private func presentUserPhotoPicker() {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.filter = .images
+        config.selectionLimit = 1
+        config.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: config)
+        userIconPhotoPicker.onPicked = { image in
+            switch SoulIconImage.encode(image) {
+            case .success(let uri): userIcon = uri
+            case .failure: iconError = AppLocalized("That image couldn't be read.")
+            }
+        }
+        userIconPhotoPicker.onFailure = { iconError = AppLocalized("That image couldn't be read.") }
+        picker.delegate = userIconPhotoPicker
+        userIconPhotoPicker.beginPresenting(picker)
+        UIKitPickerPresenter.present(picker) { [weak owner = userIconPhotoPicker] in
+            owner?.isActive(picker) == true
+        }
     }
 
     private func reload() {
+        iconPhotoPicker.cancelPending()
+        userIconPhotoPicker.cancelPending()
         let file = SoulStore.load() ?? SoulFile(metadata: .default, body: "")
         name = file.metadata.name
         rawEmoji = file.metadata.emoji
         icon = file.metadata.icon
+        userIcon = file.metadata.userIcon
         style = file.metadata.style
         lang = file.metadata.lang
         bodyText = file.body
@@ -420,11 +550,16 @@ struct SoulSettingsView: View {
     }
 
     private func save() {
+        guard canSaveDraft else { return }
         do {
-            let f = currentFile
-            try SoulStore.save(f)
-            loadedRef.value = f
-            saveError = nil
+            let baseline = loadedRef.value
+            let latest = SoulStore.load() ?? baseline
+            guard let file = Self.mergedDraft(currentFile, baseline: baseline, latest: latest) else {
+                iconError = AppLocalized("That image couldn't be read.")
+                return
+            }
+            try SoulStore.save(file)
+            reload()
             withAnimation { didJustSave = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 withAnimation { didJustSave = false }
@@ -451,7 +586,8 @@ struct SoulSettingsView: View {
         // 3. Re-read the on-disk file in case the merger just replaced
         //    it with a peer's newer copy — otherwise the form stays
         //    showing the pre-sync values.
-        reload()
+        // Do not discard an avatar selected while the cloud pull was running.
+        if !isDirty && !isPickingImage { reload() }
         showForceSyncDone = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { showForceSyncDone = false }
     }
@@ -608,18 +744,89 @@ private struct SoulEmojiPickerSheet: View {
 /// Lives in a `@StateObject` on the page rather than a struct-local variable:
 /// `PHPickerViewController.delegate` is weak, so a temporary would be gone by
 /// the time the user finishes picking and the callback would never arrive.
+/// Pure selection generation: late loads cannot write into a cancelled/new pick.
+struct SoulIconSelectionState {
+    private(set) var generation: UInt64 = 0
+    private(set) var isLoading = false
+    mutating func begin() -> UInt64 {
+        generation &+= 1
+        isLoading = true
+        return generation
+    }
+    mutating func cancel() {
+        generation &+= 1
+        isLoading = false
+    }
+    mutating func finish(_ ticket: UInt64) -> Bool {
+        guard isLoading, ticket == generation else { return false }
+        isLoading = false
+        return true
+    }
+}
+
 private final class SoulIconPhotoPicker: NSObject, ObservableObject, PHPickerViewControllerDelegate {
     var onPicked: ((UIImage) -> Void)?
+    var onFailure: (() -> Void)?
+    @Published private(set) var isLoading = false
+    private var selection = SoulIconSelectionState()
+    private weak var activePicker: PHPickerViewController?
+
+    func beginPresenting(_ picker: PHPickerViewController) {
+        cancelPending()
+        activePicker = picker
+        _ = selection.begin()
+        isLoading = true
+    }
+
+    func isActive(_ picker: PHPickerViewController) -> Bool {
+        activePicker === picker && selection.isLoading
+    }
+
+    func cancelPending() {
+        selection.cancel()
+        isLoading = false
+        activePicker?.delegate = nil
+        activePicker = nil
+    }
+
+    func cancelIfNotPresented() {
+        // Presenting PHPicker itself may make the Form disappear. Only a real
+        // departure while no picker covers it invalidates an outstanding load.
+        if activePicker?.presentingViewController == nil { cancelPending() }
+    }
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        guard activePicker === picker else { return }
+        let ticket = selection.generation
+        activePicker = nil
         picker.dismiss(animated: true)
         guard let provider = results.first?.itemProvider,
-              provider.canLoadObject(ofClass: UIImage.self) else { return }
+              provider.canLoadObject(ofClass: UIImage.self) else {
+            cancelPending()
+            return
+        }
         provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
-            guard let image = object as? UIImage else { return }
-            // The picker calls back on a background queue; the icon is view
-            // state, so it must be written on the main actor.
-            DispatchQueue.main.async { self?.onPicked?(image) }
+            DispatchQueue.main.async {
+                guard let self, self.selection.finish(ticket) else { return }
+                self.isLoading = false
+                guard let image = object as? UIImage else {
+                    self.onFailure?()
+                    return
+                }
+                self.onPicked?(image)
+            }
+        }
+    }
+}
+
+/// Independent user-emoji sheet; assistant editing keeps its original channel.
+private struct SoulUserIconEditing: ViewModifier {
+    @Binding var icon: String
+    @Binding var showEmojiPrompt: Bool
+    @Binding var emojiDraft: String
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $showEmojiPrompt) {
+            SoulEmojiPickerSheet(draft: $emojiDraft) { chosen in icon = chosen }
         }
     }
 }

@@ -70,9 +70,22 @@ def project_picker_quota(source):
     assert spec['schema'] == 1 and spec['path'] == PICKER_PATH
     assert spec['masked_before_sha256'] == BEFORE_SHA
     current = mask_toolbar(source)
-    # Strip exactly the reviewed subscription hint rows, then use every
-    # unmodified historical fixture, ordering check and digest below.
-    if digest(current) == 'e1dbce7f4e05e3ffa8d7346a25983484c6ce545868065af6aa592ce78c54c156':
+    # Only this exact fully reviewed current source may be inverse-projected.
+    # Restore nine locale-safe interpolation edits and three quota hint rows,
+    # then retain the original digest and every historical hunk check below.
+    if digest(current) == '114e850ac510ff8e9d9530ef40ac80161f84b945ed3abbabe3b3328acab20934':
+        formats = (
+            ('AppLocalizedFormat("Copied: %@", group.name)', 'AppLocalized("Copied: \\(group.name)")', 1),
+            ('AppLocalizedFormat("%lld models", Int64(total))', 'AppLocalized("\\(total) models")', 2),
+            ('AppLocalizedFormat("%lld models · all unavailable", Int64(total))', 'AppLocalized("\\(total) models · all unavailable")', 1),
+            ('AppLocalizedFormat("%lld/%lld available", Int64(available), Int64(total))', 'AppLocalized("\\(available)/\\(total) available")', 1),
+            ('strategy == .fallback ? AppLocalized("FB") : AppLocalized("LB")', 'strategy == .fallback ? "FB" : "LB"', 1),
+            ('AppLocalizedFormat("Copied: %@", entry.model.displayName)', 'AppLocalized("Copied: \\(entry.model.displayName)")', 2),
+            ('AppLocalizedFormat("Show %lld models", Int64(item.entries.count))', 'AppLocalized("Show \\(item.entries.count) models")', 1),
+        )
+        for after, before, count in formats:
+            assert current.count(after) == count, 'missing/duplicated reviewed localization interpolation'
+            current = current.replace(after, before)
         for row in ('                    if let instance = store.instance(for: entry.providerInstanceId),\n                       let route = SubscriptionQuotaRoute(instance) {\n                        SubscriptionQuotaHint(route: route, model: entry.model.id)\n                    }\n', '                if let route = SubscriptionQuotaRoute(item.instance) {\n                    SubscriptionQuotaHint(route: route, model: nil)\n                }\n', '                if let instance = store.instance(for: entry.providerInstanceId),\n                   let route = SubscriptionQuotaRoute(instance) {\n                    SubscriptionQuotaHint(route: route, model: entry.model.id)\n                }\n'):
             assert current.count(row) == 1, 'missing or duplicated subscription hint'
             current = current.replace(row, '', 1)

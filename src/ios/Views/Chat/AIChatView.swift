@@ -1423,7 +1423,7 @@ struct AIChatView: View {
         ) { _ in
             Button(AppLocalized("OK"), role: .cancel) { missingMinisFileName = nil }
         } message: { name in
-            Text(AppLocalized("\(name) is unavailable. It may have been deleted or not yet synced from iCloud."))
+            Text(AppLocalizedFormat("%@ is unavailable. It may have been deleted or not yet synced from iCloud.", name))
         }
         .fullScreenCover(item: $imageGallery) { presentation in
             MessageImageGallery(items: presentation.items, startIndex: presentation.startIndex, floatSession: previewOwner)
@@ -2551,7 +2551,7 @@ _ios15Seg7
             }
             await MainActor.run {
                 isForcePulling = false
-                forcePullToast = AppLocalized("Marked \(n) records for sync. iCloud is uploading now.")
+                forcePullToast = AppLocalizedFormat("Marked %lld records for sync. iCloud is uploading now.", Int64(n))
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                     forcePullToast = nil
                 }
@@ -2577,11 +2577,11 @@ _ios15Seg7
                 isForcePulling = false
                 switch outcome {
                 case .applied(let pulled, let deleted):
-                    forcePullToast = AppLocalized("Pulled \(pulled) records · removed \(deleted) local")
+                    forcePullToast = AppLocalizedFormat("Pulled %lld records · removed %lld local", Int64(pulled), Int64(deleted))
                 case .cloudEmpty:
                     forcePullToast = AppLocalized("iCloud has no records for this chat — local messages preserved")
                 case .failed(let msg):
-                    forcePullToast = AppLocalized("Force Pull failed: \(msg) — local messages preserved")
+                    forcePullToast = AppLocalizedFormat("Force Pull failed: %@ — local messages preserved", msg)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                     forcePullToast = nil
@@ -2947,11 +2947,11 @@ _ios15Seg7
                     .accessibilityValue(Text(
                         isGroupBound
                             ? (isAuthed
-                                ? AppLocalized("\(modelName), group, signed in", comment: "VoiceOver value: model picker, group-bound, authenticated")
-                                : AppLocalized("\(modelName), group, not signed in", comment: "VoiceOver value: model picker, group-bound, not authenticated"))
+                                ? AppLocalizedFormat("%@, group, signed in", modelName) /* VoiceOver value: model picker, group-bound, authenticated */
+                                : AppLocalizedFormat("%@, group, not signed in", modelName) /* VoiceOver value: model picker, group-bound, not authenticated */)
                             : (isAuthed
-                                ? AppLocalized("\(modelName), signed in", comment: "VoiceOver value: model picker, authenticated")
-                                : AppLocalized("\(modelName), not signed in", comment: "VoiceOver value: model picker, not authenticated"))
+                                ? AppLocalizedFormat("%@, signed in", modelName) /* VoiceOver value: model picker, authenticated */
+                                : AppLocalizedFormat("%@, not signed in", modelName) /* VoiceOver value: model picker, not authenticated */)
                     ))
                     .accessibilityHint(Text("Opens the model picker", comment: "VoiceOver hint for the model picker button"))
                     .accessibilityAddTraits(.isButton)
@@ -5802,7 +5802,7 @@ private struct ProviderImportPromptModifier: ViewModifier {
                     onImport: {
                         pending = nil
                         if let label = onImport(item.json) {
-                            result = AppLocalized("Imported provider \"\(label)\".")
+                            result = AppLocalizedFormat("Imported provider \"%@\".", label)
                         } else {
                             result = AppLocalized("Could not import this provider configuration.")
                         }
@@ -8586,26 +8586,25 @@ private struct RetryDetailsPresentation: Identifiable {
             Group {
                 if hidden {
                     Image(systemName: "lock.fill").foregroundColor(.secondary)
-                } else if trace.events.isEmpty {
-                    Text(AppLocalized("No retries so far in this run."))
-                        .foregroundColor(.secondary).padding()
                 } else {
                     List {
-                        Section {
-                            ForEach(trace.events.reversed()) { event in
-                                RetryDetailsRow(event: event)
-                            }
-                        } header: {
-                            VStack(alignment: .leading, spacing: 6) {
+                        if trace.events.isEmpty {
+                            Text(AppLocalized("No retries so far in this run."))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Section {
+                                ForEach(trace.events) { event in
+                                    RetryDetailsRow(event: event)
+                                }
+                            } header: {
                                 Text(AppLocalizedFormat("%lld retry event(s) in this run", Int64(trace.events.count)))
+                            } footer: {
                                 if trace.ended {
                                     Text(AppLocalized("This generation has ended. This is its last retry record."))
-                                        .font(.footnote).foregroundColor(.secondary)
                                 }
                             }
-                            .textCase(nil)
                         }
-                    }.listStyle(.insetGrouped)
+                    }
                 }
             }
             .navigationTitle(Text(AppLocalized("Retry details")))
@@ -8640,37 +8639,47 @@ private struct RetryDetailsRow: View {
         case .pending: return (AppLocalized("Retrying"), .orange)
         case .succeeded: return (AppLocalized("Recovered"), .green)
         case .failed: return (AppLocalized("Not recovered"), .red)
-        case .unfinished: return (AppLocalized("Unfinished"), .secondary)
+        case .unfinished: return (AppLocalized("Unfinished"), .gray)
         }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: summary.0).foregroundColor(.orange).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: summary.0)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.orange)
                 Text(summary.1).font(.subheadline.weight(.semibold))
-                Spacer(minLength: 2)
-                Text(result.0).font(.caption.weight(.medium)).foregroundColor(result.1)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Capsule().fill(result.1.opacity(0.12)))
+                Spacer()
+                Text(result.0)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(result.1)
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(result.1.opacity(0.12))
+                    .clipShape(Capsule())
+                Text(Self.clock.string(from: event.time))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
             }
-            HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: Self.clock.string(from: event.time))
-                if let n = event.attempt, let total = event.maxAttempts {
-                    Text(AppLocalizedFormat("Attempt %lld of %lld", Int64(n), Int64(total)))
-                }
-            }.font(.caption.monospacedDigit()).foregroundColor(.secondary)
-            if let delay = event.delaySeconds {
-                Text(AppLocalizedFormat("Planned wait: %lld s", Int64(delay)))
-                    .font(.caption).foregroundColor(.secondary)
+            if let n = event.attempt, let total = event.maxAttempts {
+                let attempt = AppLocalizedFormat("Attempt %lld of %lld", Int64(n), Int64(total))
+                // The trace records the scheduled delay before sleeping, not elapsed time.
+                let wait = event.delaySeconds.map { " · " + AppLocalizedFormat("Planned wait: %lld s", Int64($0)) } ?? ""
+                Text(attempt + wait).font(.caption).foregroundStyle(.secondary)
             }
-            Text(verbatim: AppLocalizedFormat("Model: %@", event.model)).font(.subheadline)
+            Text(verbatim: AppLocalizedFormat("Model: %@", event.model))
+                .font(.caption).foregroundStyle(.secondary)
             if let target = event.switchedTo {
-                Text(verbatim: AppLocalizedFormat("Switched to: %@", target)).font(.subheadline)
+                Text(verbatim: AppLocalizedFormat("Switched to: %@", target))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if !event.reason.isEmpty {
-                Text(verbatim: event.reason).font(.footnote).foregroundColor(.secondary)
-                    .lineLimit(6).textSelection(.enabled)
+                Text(verbatim: event.reason)
+                    .font(.caption)
+                    .foregroundStyle(.primary.opacity(0.8))
+                    .lineLimit(6)
+                    .textSelection(.enabled)
             }
-        }.padding(.vertical, 4)
+        }
+        .padding(.vertical, 2)
     }
 }

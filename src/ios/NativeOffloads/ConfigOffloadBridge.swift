@@ -644,7 +644,8 @@ private let logger = AppLogger(category: "ConfigOffload")
             // What lands in `newValue` is the finished data URI; what lands in
             // the sheet and the audit log is the literal "<image>", so neither
             // ever carries base64.
-            if field.path == "soul.icon", case .string(let rawIcon) = newValue,
+            if (field.path == "soul.icon" || field.path == "soul.userIcon"),
+               case .string(let rawIcon) = newValue,
                SoulIconSource.looksLikeImageSource(rawIcon) {
                 do {
                     let dataURI = try await SoulIconSource.resolveToDataURI(rawIcon)

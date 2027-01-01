@@ -483,6 +483,9 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                 let capacityLease = takeCapacityRetryLease()
                 var retryLease = capacityLease ?? takeNetworkRetryLease()
                 let requiresCapacityLease = capacityLease != nil
+                let traceRequest = String(UUID().uuidString.prefix(12))
+                var traceIndex = 0
+                var traceReason = requiresCapacityLease ? "capacity_same" : (retryLease != nil ? "network_same" : (initialExclusions.isEmpty ? "initial" : "resume_exclusions"))
                 var sameKeyRetries = 0
                 var gatewayRetries = 0
                 /// [T-codex-identity-selfheal] Count of key rotations caused by
@@ -522,6 +525,13 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                         // this request; only a newly leased key is deduped.
                         guard attemptedSecrets.insert(lease.key).inserted else { continue }
                     }
+                    traceIndex += 1
+                    let ordinal = traceIndex
+                    func trace(_ phase: ProviderLeaseTrace.Phase, _ reason: String) {
+                        ProviderLeaseTrace.emit(phase, request: traceRequest, ordinal: ordinal,
+                            instance: instanceId, lease: lease, reason: reason)
+                    }
+                    trace(.selected, traceReason)
                     var exposed = false
                     var pending: [AgentStreamEvent] = []
                     do {
@@ -573,12 +583,19 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                         try Task.checkCancellation()
                         let succeededAt = Date()
                         for item in pending { continuation.yield(item) }
+                        trace(.completed, "stream_finished")
                         if await manager.isActiveAsync(for: instanceId) {
                             manager.recordSuccess(lease: lease, for: instanceId, succeededAt: succeededAt, requestEpoch: requestEpoch, credentialIdentity: credentialIdentity)
                         }
                         continuation.finish(); return
                     } catch {
-                        if Task.isCancelled { continuation.finish(throwing: CancellationError()); return }
+                        if Task.isCancelled { trace(.cancelled, "cancel"); continuation.finish(throwing: CancellationError()); return }
+                        if error is ProviderChatAPINoReplayFailure { trace(.blocked, "no_replay") }
+                        else if error is ProviderChatAPIError { trace(.blocked, "format") }
+                        else if error is ProviderClientAdmissionRejection { trace(.blocked, "admission") }
+                        else if error is ProviderTurnLimitRejection { trace(.blocked, "turn_limit") }
+                        else if error is ProviderContextCapacityRejection { trace(.blocked, "capacity") }
+                        else if requiresCapacityLease { trace(.blocked, "capacity_same") }
                         if error is ProviderClientAdmissionRejection || error is ProviderChatAPINoReplayFailure || error is ProviderChatAPIError { continuation.finish(throwing: error); return }
                         if error is ProviderTurnLimitRejection { continuation.finish(throwing: error); return }
                         if var capacity = error as? ProviderContextCapacityRejection {
@@ -595,6 +612,11 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                             continuation.finish(throwing: error); return
                         }
                         let kind = MultiKeyFailureKind.classify(error)
+                        // `kind` has no associated values. Never log an error or its description.
+                        let category = String(describing: kind)
+                        trace(.failed, category)
+                        if exposed || !pending.isEmpty { trace(.blocked, "stream_started") }
+                        traceReason = "rotate_" + category
                         if await manager.isActiveAsync(for: instanceId) { manager.recordFailure(lease: lease, kind: kind, for: instanceId) }
                         if kind == .network {
                             // The outer countdown retries this same wrapper;
@@ -614,6 +636,7 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                         // keep their existing one-failure-per-key behavior.
                         if kind == .transient, priorityRetries > 0, sameKeyRetries < priorityRetries {
                             sameKeyRetries += 1
+                            traceReason = "priority_same"
                             // New startedAt so a success after a failed retry
                             // clears the parked/error state instead of being
                             // ignored as older than the failure.
@@ -624,6 +647,7 @@ final class MultiKeyAgentProvider: AgentProvider, @unchecked Sendable {
                         }
                         if kind == .gatewayTimeout, gatewayRetries < gatewayRetrySlots {
                             gatewayRetries += 1
+                            traceReason = "gateway_same"
                             retryLease = ProviderKeyLease(id: lease.id, key: lease.key,
                                                           startedAt: Date())
                             await Task.yield()

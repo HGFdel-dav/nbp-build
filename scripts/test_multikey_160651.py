@@ -308,6 +308,11 @@ class FailoverWiring(unittest.TestCase):
         self.assertIn('pending.removeAll(); exposed = true', pooled)
         # 428: stop outright, not the old exclude-and-redispatch path.
         guard = 'if exposed || !pending.isEmpty {'
+        diagnostic = guard + ' trace(.blocked, "stream_started") }'
+        self.assertEqual(pooled.count(diagnostic), 1)
+        self.assertLess(pooled.index('trace(.failed, category)'), pooled.index(diagnostic))
+        self.assertLess(pooled.index(diagnostic), pooled.index('guard kind.mayTryAnotherKey else'))
+        pooled = pooled.replace(diagnostic, '', 1)
         self.assertEqual(pooled.count(guard), 1)
         branch = pooled.split(guard, 1)[1].split('\n                        }', 1)[0]
         self.assertEqual([line.strip() for line in branch.splitlines() if line.strip() and not line.strip().startswith('//')],

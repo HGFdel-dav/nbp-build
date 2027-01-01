@@ -245,6 +245,8 @@ RETRY_DETAILS438_SHA = '44202065599e3115ea2a87d4efac6e2bae712e5823a93cc19a945e93
 
 
 def before_retry_details438(raw):
+    from zh_hans_ui_20261231 import before_zh_hans_ui
+    raw = before_zh_hans_ui(raw)
     assert sha(raw) == RETRY_DETAILS438_SHA, 'changed retry catalogue'
     start = raw.index(b'    "%lld retry event(s) in this run"')
     assert sha(raw[start:start+60431]) == '7210521baa755b97c2be6c4e6734263e322704d4d01d3e560201ef28f3d5eaa2', 'changed retry messages'
@@ -280,6 +282,9 @@ def before_sidebar438(raw):
 
 def project_build438_localizable(path, text):
     """Project the exact 438 translation catalogue back to the locked 437 blob."""
+    if path == 'src/ios/Localizable.xcstrings':
+        from zh_hans_ui_20261231 import before_zh_hans_ui
+        text = before_zh_hans_ui(text)
     if path == 'src/ios/Localizable.xcstrings' and sha(text) == RETRY_DETAILS438_SHA:
         before_retry_details438(text if isinstance(text, bytes) else text.encode('utf-8'))
     elif path == 'src/ios/Localizable.xcstrings' and sha(text) == AUTO_GROUP438_SHA:

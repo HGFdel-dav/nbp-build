@@ -2,6 +2,12 @@
 // All effects below are synthetic in-memory storage, never device Keychain/API.
 import Foundation
 import CoreFoundation
+// Linux swiftc does not toll-free-convert Swift dictionaries to CFDictionary.
+// The test stubs need only Foundation key/value behavior; production source
+// remains unchanged and the fixture's casts resolve to the same dictionary.
+#if os(Linux)
+typealias CFDictionary = NSDictionary
+#endif
 /* ACTUAL_SECRET_TYPE */
 /* ACTUAL_KEY_POLICY */
 /* ACTUAL_KEY_TYPE */

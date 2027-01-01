@@ -1165,8 +1165,10 @@ enum UIKitPickerPresenter {
     /// ① 先等到"没人被 present / 没人正在关闭"；
     /// ② 再等 0.28 秒，让上一段转场的 CATransaction 真正跑完；
     /// ③ 弹完 0.45 秒后验一次 view.window，没挂上就关掉重来（最多 3 次）。
-    static func present(_ vc: UIViewController, attempt: Int = 0, retries: Int = 0) {
+    static func present(_ vc: UIViewController, attempt: Int = 0, retries: Int = 0,
+                        isRequestValid: @escaping () -> Bool = { true }) {
         DispatchQueue.main.async {
+            guard isRequestValid() else { return }
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             guard var top = scenes.flatMap({ $0.windows }).first(where: { $0.isKeyWindow })?.rootViewController else {
                 return
@@ -1179,23 +1181,24 @@ enum UIKitPickerPresenter {
                 || top.transitionCoordinator?.isAnimated == true
             if busy, attempt < 20 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                    present(vc, attempt: attempt + 1, retries: retries)
+                    present(vc, attempt: attempt + 1, retries: retries, isRequestValid: isRequestValid)
                 }
                 return
             }
             guard top.presentedViewController == nil, vc.presentingViewController == nil else {
                 if attempt < 20 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                        present(vc, attempt: attempt + 1, retries: retries)
+                        present(vc, attempt: attempt + 1, retries: retries, isRequestValid: isRequestValid)
                     }
                 }
                 return
             }
             // ② 静置一帧再弹：转场收尾的 CATransaction 通常还差最后几十毫秒。
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                guard isRequestValid() else { return }
                 guard vc.presentingViewController == nil, top.presentedViewController == nil else {
                     if attempt < 20 {
-                        present(vc, attempt: attempt + 1, retries: retries)
+                        present(vc, attempt: attempt + 1, retries: retries, isRequestValid: isRequestValid)
                     }
                     return
                 }
@@ -1204,11 +1207,11 @@ enum UIKitPickerPresenter {
                 top.present(vc, animated: true)
                 // ③ 验挂载：没挂上说明 container 又被拆了，关掉重来。
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                    guard vc.presentingViewController != nil else { return }
+                    guard isRequestValid(), vc.presentingViewController != nil else { return }
                     if vc.view.window == nil, retries < 3 {
                         vc.dismiss(animated: false)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                            present(vc, attempt: 0, retries: retries + 1)
+                            present(vc, attempt: 0, retries: retries + 1, isRequestValid: isRequestValid)
                         }
                     }
                 }

@@ -1146,7 +1146,7 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
         guard kind != .network, kind.mayTryAnotherKey else { return }
         // [T-multikey-log] Key rotation/parking was silent, so "some Key stopped
         // working" and "every request rotated" left nothing to read afterwards.
-        Self.logger.info("key failure instance=\(instanceId.prefix(8)) row=\(lease.id) kind=\(kind) cooldown=\(kind == .credential || kind == .quota ? "5m" : "-")")
+        Self.logger.info("key failure instance=\(CompactLifecycleTrace.fingerprint(instanceId)) slot=\(ProviderLeaseTrace.tag(instanceId, lease)) kind=\(kind) cooldown=\(kind == .credential || kind == .quota ? "5m" : "-")")
         if Thread.isMainThread {
             DispatchQueue.global(qos: .utility).async { self.recordFailure(lease: lease, kind: kind, for: instanceId) }
             return
@@ -1740,3 +1740,23 @@ final class ProviderMultiKeyManager: @unchecked Sendable {
         return (result, restored, kept)
     }
 }
+
+
+// BEGIN KEY_TRACE_439
+enum ProviderLeaseTrace {
+    private static let salt = UUID().uuidString
+    private static let log = AppLogger(category: "KeyTrace")
+    static func tag(_ instance: String, _ lease: ProviderKeyLease) -> String {
+        let material = [salt, instance, lease.id, lease.key].map { "\($0.utf8.count):\($0)" }.joined()
+        return CompactLifecycleTrace.fingerprint(material)
+    }
+    enum Phase: String { case selected, completed, cancelled, blocked, failed, unavailable }
+    static func emit(_ phase: Phase, request: String, ordinal: Int, instance: String,
+                     lease: ProviderKeyLease, reason: String) {
+        let session = CompactLifecycleTrace.fingerprint(ProviderTurnRun.current?.sessionForTrace ?? "unknown")
+        let site = CompactLifecycleTrace.fingerprint(instance)
+        let slot = tag(instance, lease)
+        log.info("session=\(session) provider=\(site) attempt=\(request) seq=\(ordinal) slot=\(slot) event=\(phase.rawValue) reason=\(reason)")
+    }
+}
+// END KEY_TRACE_439
